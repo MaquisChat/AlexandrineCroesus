@@ -1,10 +1,16 @@
 # Owner's answers
 
 Questions only the owner can answer. Each has a fallback, so the build never
-stops waiting. Fill in the **Answer** column when convenient.
+waits on an answer. (It does wait on hands-on testing at the Mac in some
+stages; see the design, section 16.)
 
-**Write institution names only. Never account numbers, card numbers, balances,
-passwords or tokens in this file.** It lives in the repository.
+**This repository is public as of 2026-12-10.** Until it is made private, give
+these answers in the conversation with your coding tool and leave the Answer
+column empty: naming the banks you use in public makes targeted scam messages
+easier.
+
+**Even in a private repository, write institution names only. Never account
+numbers, card numbers, balances, passwords or tokens in this file.**
 
 ## Already answered
 
@@ -19,8 +25,8 @@ passwords or tokens in this file.** It lives in the repository.
 
 | # | Question | Why it matters | If unanswered | Answer |
 |---|---|---|---|---|
-| 1 | Which US banks, card issuers and brokerages do you use? | Decides which file layouts are built first and whether the US connection covers them | Generic import with a mapping screen | |
-| 2 | Which French banks? For Crédit Agricole, Caisse d'Epargne or Banque Populaire, which regional bank? | Same; French connections are listed per regional bank | Generic import with a mapping screen | |
+| 1 | Which US banks, card issuers and brokerages do you use, and which download formats does each offer (CSV, OFX/QFX, QIF)? | Decides which file layouts are built first and whether the US connection covers them | Generic import with a mapping screen | |
+| 2 | Which French banks, and which download formats does each offer? For Crédit Agricole, Caisse d'Epargne or Banque Populaire, which regional bank? | Same; French connections are listed per regional bank | Generic import with a mapping screen | |
 | 3 | Are any French cards deferred-debit (*débit différé*)? | They need their own account so purchases are not counted twice | Assumed possible; handled when first seen | |
 
 ## Needed before stage 3 (the app)

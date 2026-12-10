@@ -36,7 +36,9 @@ So the app succeeds when the owner can:
 2. **Strategise**: set targets, see what is coming, compare what-if plans, and
    pay debts down in a sensible order.
 3. **Free up capital**: know how much is safely available to invest.
-4. Do all of this **without handing their financial life to a cloud service**.
+4. Do all of this **with the data kept on their own Mac**. The one exception is
+   a bank connection, if they switch one on: the connection service then sees
+   their bank activity (section 11.3).
 
 ## 3. How big this is
 
@@ -53,6 +55,16 @@ downloaded bank files, and every later stage adds one capability.
 
 Section 16 gives each stage's size and whether it needs the owner.
 
+**Effort, stated plainly.** By the rough sizes in section 16 this is at least
+31 working sessions with a coding tool: about 11 for the first release, about
+16 more for the core additions, and 4 or more for the optional stage. The large
+stages have no upper limit. How many sessions fit in a week of the owner's plan
+is unknown until stage 0 is done.
+
+**It does not end at the last stage.** Outside figures change (one of them
+quarterly), banks change their file layouts, and security fixes arrive. Each
+needs a short maintenance session and a new build (section 17).
+
 ## 4. The owner's setup (facts they gave)
 
 | Fact | Value |
@@ -62,7 +74,7 @@ Section 16 gives each stage's size and whether it needs the owner.
 | Currencies | USD and EUR |
 | Computer | Mac |
 | Phone | iPhone (for photographing receipts) |
-| Where the code lives | The repository `MaquisChat/AlexandrineCroesus` |
+| Where the code lives | The repository `MaquisChat/AlexandrineCroesus`. It is **public** as of 2026-12-10; making it private is recommended before any owner answers are written into it. |
 | How it gets built | AI coding tools, often in a Linux cloud session; the owner wants to be able to switch tools mid-build |
 
 Facts not yet known are listed in `docs/owner-answers.md`. Each has a stated
@@ -102,7 +114,8 @@ fallback, so no stage waits on an answer unless section 16 marks it "needs the o
 - Real financial data, or anything derived from it that still carries real
   amounts, dates or merchants, in the repository, in a cloud build session, in
   logs, or in test files.
-- The app writing sensitive data to disk unencrypted.
+- The app writing sensitive data to disk unencrypted, other than an export the
+  owner explicitly asks for in plain form.
 - False certainty: an invented credit score, a promised score gain, a "buy this".
 - Silent data damage: duplicated or dropped transactions that cannot be traced and undone.
 - Lock-in: data that cannot leave in open formats, or a build only one tool can continue.
@@ -112,8 +125,10 @@ fallback, so no stage waits on an answer unless section 16 marks it "needs the o
 1. **Local and encrypted.** Storage is on the Mac, encrypted at rest, unlocked by the owner.
 2. **Third parties are unavoidable for bank connections.** No route was found by
    which an individual in either country can reach their bank directly by
-   program. A licensed intermediary sits in the middle and sees the transactions
-   in transit. Downloaded files are the only fully local route. The app offers both.
+   program. A licensed intermediary sits in the middle and sees the
+   transactions; the US service's data provider also holds the bank sign-in and
+   keeps a copy (section 11.3). Downloaded files are the only fully local route.
+   The app offers both, and a connection is used only if the owner switches it on.
 3. **Banks do not report items.** Bank data is date, amount and a merchant
    description. Item detail exists only on receipts and invoices.
 4. **Individuals cannot pull their own credit report by program.** US reports are
@@ -133,7 +148,8 @@ fallback, so no stage waits on an answer unless section 16 marks it "needs the o
 | D. Extend Actual Budget | Fork the leading open-source budgeting app | Mature budgeting. Its ledger has no two-currency support, and it lacks credit, debt-planning and item features. | Rejected |
 
 The owner handed over the "how"; approach A is the designer's pick. Any of this
-can be overruled at review.
+can be overruled at review. The reasons against B and C rest on general
+knowledge of those platforms, not on sources read for this design.
 
 ## 8. Who decided what
 
@@ -178,10 +194,10 @@ warns loudly if they are not true.
 | Threat | Protection | Limits |
 |---|---|---|
 | Lost or stolen Mac, locked or asleep | Database and documents are encrypted; the key exists only while the app is unlocked | Deleted files, memory swap and disk snapshots rely on FileVault |
-| A copy of the app's data folder leaking through a backup or sync | Everything in the data folder is ciphertext | The passphrase is then the only barrier, so it must be strong (9.2) |
+| A copy of the app's data folder leaking through a backup or sync | Everything in the data folder is ciphertext, apart from the header, which holds no financial data | The passphrase is then the only barrier, so it must be strong (9.2) |
 | Someone at the Mac while Croesus is locked | Auto-lock on idle, sleep and screen lock; sensitive actions need the passphrase again | Only the Mac's own screen lock stops them replacing the app or copying files |
 | The interface being tricked into sending data out | The interface has no network access, cannot navigate away, and cannot hand an arbitrary address to the browser (9.5) | — |
-| The app's own code contacting an unexpected server | One network module with a built-in host list (9.5), proven by a test that watches every connection | Does not bind a compromised dependency; see next row |
+| The app's own code contacting an unexpected server | One network module with a built-in host list (9.5), checked by a test that watches every connection the Linux build makes | The test cannot run on the Mac build. Does not bind a compromised dependency; see next row. |
 | A poisoned dependency | Locked versions, a gate on every dependency change, audits, and building away from the owner's data (9.8) | Reduces the risk; cannot remove it. Operating-system sandboxing is a later hardening step (check 9). |
 | Sensitive data in logs or temporary files | A "no plaintext on disk" rule with a test that hunts for marker strings (9.3) | — |
 | Real data reaching the build side | Section 9.9 | Depends on people following it; the guards catch mistakes, not intent |
@@ -230,13 +246,15 @@ recovery key ───────HKDF──► key B ─┘                    
   destroyed and the vault session ends. The app delays sleep until the lock has
   completed. Triggers: idle (default 5 minutes; the maximum is 30), sleep,
   screen lock, a menu command.
-- **Auto-lock is held off** while a bank link or first download is in progress.
+- **The idle timer alone is held off** while a bank link or first download is in
+  progress. Sleep and screen lock always lock; the download resumes at the next unlock.
 - **The passphrase is asked for again**, in a fresh prompt owned by the core, to:
   change the passphrase, show or replace the recovery key, rotate keys, export,
   restore or delete a backup, link or replace a bank connection, or lengthen the
   idle time.
-- **Rotation.** A "rotate keys" action creates a new data key, vault key and
-  recovery key and re-encrypts everything, then lists older backups to delete.
+- **Rotation.** A "rotate keys" action creates a new data key, a new document
+  key (9.3) and a new recovery key and re-encrypts everything, then lists older
+  backups to delete.
   Changing the passphrase alone does **not** protect copies made earlier, and the
   app says so.
 
@@ -248,11 +266,12 @@ Data folder: `~/Library/Application Support/Croesus/`, readable by the owner onl
 |---|---|
 | `vault.json` | Unencrypted header: format version, vault identifier, salt, hashing settings, the two wrapped copies of the data key. No financial data. Written atomically; the previous version is kept. |
 | `croesus.db` | Encrypted database: everything structured, including logs and any learned categorisation data |
-| `vault/` | One encrypted file per document, randomly named, using an established streaming format (not a home-made one), each bound to its document record |
+| `vault/` | One encrypted file per document, randomly named, using an established streaming format (not a home-made one), each bound to its document record. Their keys come from a random **document key** stored inside the database. |
 | Backup destination | Chosen by the owner (9.6) |
 
 **No plaintext on disk.** The app itself never writes sensitive data unencrypted.
-Specifically:
+The single exception is an export the owner explicitly asks for in plain form
+(9.6). Specifically:
 
 - the interface keeps nothing between runs (no browser-style storage, no cache);
 - window restoration is off and the window is marked as protected content;
@@ -266,7 +285,11 @@ Specifically:
 
 A test seeds invented data with marker strings, runs a full import, recognition
 and viewing cycle, then searches the data folder, temporary folders and the
-app's system folders for the markers.
+app's system folders for the markers. The full cycle runs on Linux. On the Mac
+the same search runs after import and text recognition, without the viewing
+step, because the interface cannot be driven automatically there.
+
+A built-in **demo vault** of invented data exists for screenshots and bug reports.
 
 **The inbox folder** (`~/Croesus Inbox/`, outside `Documents`, which may sync to
 iCloud) is where receipts and invoices are dropped. Files there are plain until
@@ -324,18 +347,25 @@ How it is enforced, stated honestly:
 - Code checks ban networking anywhere else in the app's own code and ban
   alternative networking libraries.
 - **A test runs the whole app in a sealed network that records every connection
-  and name lookup, and fails on anything outside the list.**
+  and name lookup, and fails on anything outside the list.** It exists from
+  stage 3, when the list is still empty, and runs on the Linux build.
 - This binds the app's own code. It does **not** stop a compromised dependency
   from opening its own connection. Closing that gap means running the app
   inside the Mac's sandbox with networking moved to a small separate helper;
   that is a later hardening step, tested first on the owner's Mac (check 9).
 - Test-mode hosts exist only in test builds, which cannot be combined with a
-  release build and can open only invented-data vaults.
+  release build and can open only invented-data vaults. A test build accepts
+  only SimpleFIN's public demo credential, and only a separate Enable Banking
+  test application that reaches mock banks.
+- The only credentials that may ever exist on a build machine are those two:
+  the public demo token, and a throwaway key for the test application.
+  Recordings are made only from test modes and are scrubbed of credentials.
 
 The interface:
 
 - cannot open network connections, navigate away from the app, or open new windows;
 - has no file, shell or network abilities; its permitted commands are listed one by one;
+- has developer tools switched off in release builds;
 - opens outside links (a regulator's page, a source for a figure) by passing an
   identifier that the core looks up in a built-in table, never an address;
 - shows untrusted content (a receipt, an email, a PDF) only as a re-encoded
@@ -387,14 +417,21 @@ open; networking is off unless explicitly enabled.
 
 - **Where the app is built.** GitHub's Mac build service builds the app from a
   named commit and publishes it with its checksum. The owner downloads it and
-  approves it once in macOS settings. The app shows the commit it was built
+  approves it in macOS settings; each new download needs approving again.
+  The service is free while the repository is public; for a private repository
+  Mac build time is metered against a monthly allowance (check 17), so Mac
+  builds run on demand and for releases, not on every push. Build workflows
+  have read-only access to the repository. The app shows the commit it was built
   from. Building on the owner's own Mac remains possible but is not the default,
   because a build runs code from every dependency.
 - **Locked builds.** Exact versions committed; installs refuse to change them;
   package install scripts are off; build steps are pinned to exact revisions.
 - **A gate on dependency changes.** Any change to the locked versions needs a
   short dated note in `docs/decisions/`; the automated checks fail without one.
-  New versions are not adopted until they have been public for two weeks.
+  New versions are not adopted until they have been public for two weeks,
+  except a security fix, which is adopted at once with a note. Every dependency
+  change is listed for the owner in the progress log, and anything added to the
+  code that handles keys or the network is called out separately.
 - **A tripwire on sensitive files.** The host list, interface permissions, vault
   and network modules and build workflows cannot change without a decision note.
 - **Audits** for known vulnerabilities and licence problems on every push.
@@ -422,6 +459,13 @@ open; networking is off unless explicitly enabled.
 - **Safe diagnostic.** When a real file fails to import, "copy safe diagnostic"
   gives the stage that failed, the profile used, and the type and shape of each
   field, with no values.
+
+Receipts and emails have no layout-sample tool at first. Their readers start
+from invented receipts and invoices and from safe diagnostics. From stage 7 the
+app can also save a receipt's recognised text with every value regenerated.
+
+Development and debug builds of the app follow the same rule as the test
+server: they open only invented-data vaults.
 
 Every file under `fixtures/` must be reproducible by the generator script or
 listed in a manifest written by the layout-sample tool. The automated checks
@@ -530,6 +574,10 @@ A cloud environment for this repository already exists in Claude
 documentation sites. It holds no secrets or variables. It is one example of
 such a machine, not a requirement.
 
+Stage 4 additionally needs the build machine to reach the two bank services'
+hosts for their test modes, and a throwaway Enable Banking test application
+that the owner registers (the builder supplies the public key to upload).
+
 ## 11. Features
 
 ### 11.1 Getting data in: one pipeline
@@ -632,11 +680,12 @@ only). Plaid is on the later-additions list.
 Everything can be filtered by period, account, country and currency.
 
 **Two currencies.** Stored amounts are never converted. Combined views convert
-at display time from a local table of daily rates. The table is filled from the
-owner's own cross-currency transfers and manual entry from stage 2, and from
-the European Central Bank's daily file once the owner enables it (stage 4). If
-no rate exists within seven days of a date, the two currencies are shown side
-by side. The app never guesses a rate.
+at display time from a local table of daily rates. From stage 2 the table is
+filled from the owner's own cross-currency transfers, from manual entry, and
+from the European Central Bank's published rate file dropped in by hand. From
+stage 4 the app can download that file itself, if the owner enables it. If no
+rate exists within seven days of a date, the two currencies are shown side by
+side. The app never guesses a rate.
 
 | View | Shows | Stage |
 |---|---|---|
@@ -714,7 +763,8 @@ saved recognition output, so only the Swift helper itself needs the Mac.
 
 - **Targets:** one monthly amount per category, in a currency the owner picks
   for that category, with optional rollover. Spending in the other currency
-  counts against it at that day's rate. Simple targets arrive in stage 3;
+  counts against it at the rate for that day, or the nearest within seven days.
+  Where no such rate exists, that spending is shown beside the target, uncounted. Simple targets arrive in stage 3;
   rollover and everything below in stage 5.
 - **Goals:** "save X by date" and "keep X aside"; progress and the monthly amount needed.
 - **Schedules:** recurring items. The app proposes one when the same payee
@@ -761,7 +811,9 @@ Views and tools:
 - **Savings rate:** income minus spending, divided by income, for the period.
   Spending means expense categories including interest and fees; transfers
   between own accounts, loan principal and money moved into investments are not
-  spending. The definition is shown and adjustable.
+  spending. The definition is shown and adjustable. Until stage 6 a loan
+  payment counts wholly as debt repayment unless the owner splits it; the
+  interest share is separated automatically once debts exist.
 - **Emergency cushion:** a number of months, set by the owner, of average
   essential spending over the last six months. Essential categories are marked
   in the category list.
@@ -853,9 +905,9 @@ its own rules**, so suggestions never wait for the end.
 |---|---|
 | 3 | "42 transactions are waiting for review." |
 | 3 | "Restaurants are 30% above your six-month average." |
-| 3 | "Three subscriptions went up in price this year." |
 | 3 | "Your last backup off this Mac was 9 days ago." |
 | 4 | "BNP Paribas access expires in 9 days." |
+| 5 | "Three subscriptions went up in price this year." |
 | 5 | "Your savings rate was 8% this quarter against your 15% target." |
 | 5 | "You hold $1,400 above your cushion and coming bills." |
 | 6 | "The 0% offer on Card B ends in 45 days with $1,200 left." |
@@ -905,8 +957,14 @@ Design rules:
   notes it in the progress log.
 - **`justfile`** targets are the only way anything is run.
 - **`.devcontainer/` and `scripts/setup-linux.sh`** recreate the build machine anywhere.
-- **Automated checks** run on every push, including a Mac job that builds the
-  app and the text-recognition helper and runs them on invented data.
+- **Automated checks** run on every push on Linux. A Mac job that builds the
+  app and the text-recognition helper and runs them on invented data runs on
+  demand and for every release build.
+- **What passes between owner and builder** goes through the coding tool's
+  conversation and is then recorded in the repository by the builder: screen
+  designs under `docs/screens/`, the category list in `data/categories/`,
+  layout samples under `fixtures/`, and the owner's hands-on results as an
+  entry in `docs/progress.md`.
 - **Invented data** comes from a generator script.
 
 ## 14. Testing
@@ -917,8 +975,8 @@ Design rules:
 | Sample files | One file per bank layout and format; credit-report layouts; saved text-recognition output | Linux and Mac |
 | Published examples | Regulatory worked examples for card interest and loan schedules | Linux and Mac |
 | Storage | Key wrapping, wrong passphrase, tampered header, recovery key, rotation, lock, upgrade, backup and restore; a vault made on Linux opens on the Mac and the reverse | Linux and Mac |
-| No plaintext on disk | The marker-string search in 9.3 | Linux and Mac |
-| Network policy | The whole app run in a sealed network that records every connection (9.5) | Linux |
+| No plaintext on disk | The marker-string search in 9.3 | Linux in full; Mac without the viewing step |
+| Network policy | The whole app run in a sealed network that records every connection (9.5), from stage 3 | Linux only |
 | Connectors | Recorded test-mode responses with credentials scrubbed; SimpleFIN's public demo; Enable Banking's mock banks | Linux |
 | Malformed input | Readers for files, receipts, invoices and email given deliberately broken input | Linux |
 | Interface | Automated browser tests against the test server; they fail on any request to an outside address | Linux |
@@ -933,27 +991,30 @@ directly. `docs/research/verification.md` has the detail.
 
 | # | Check | Who | Before stage |
 |---|---|---|---|
-| 1 | Which banks, card issuers and account kinds the owner has in each country, and which file formats each offers | Owner | 2 |
-| 2 | That US banks are dropping OFX downloads and French banks offer CSV/OFX/QIF as described (from search summaries only) | Builder, from layout samples | 2 |
-| 3 | A downloaded, unsigned app opens on the owner's Mac after one approval in settings | Owner | 3 |
-| 4 | The Mac model, and its macOS version (structured document recognition needs macOS 26 or later) | Owner | 3 |
+| 1 | Which banks, card issuers and account kinds the owner has in each country, and which file formats each offers (owner questions 1–3). Fallback: the mapping screen. | Owner | 2 |
+| 2 | That US banks are dropping OFX downloads and French banks offer CSV/OFX/QIF as described (from search summaries only) | Builder, from layout samples | 3 |
+| 3 | A downloaded, unsigned app opens on the owner's Mac after approval in settings. If not: a paid Apple developer account (about $99 a year) or a build on the owner's own Mac. | Owner | during 0 |
+| 4 | The Mac model, and its macOS version (structured document recognition needs macOS 26 or later) (owner question 4) | Owner | 3 |
 | 5 | ECharts' flow and nested-block charts work under the strict content policy | Builder | 3 |
-| 6 | What return address Enable Banking accepts that cannot reach a real website | Builder, test mode | 4 |
-| 7 | *Import from iPhone* into the inbox folder works on the owner's devices, reads French well, and does not pass through iCloud | Owner | 7 |
-| 8 | Receipt layout conventions in each country; which emails carry structured order data | Builder, from layout samples | 7 |
+| 6 | What return address Enable Banking accepts that cannot reach a real website; which sign-in hosts belong on the list of addresses the app may hand to the browser | Builder, test mode | 4 |
+| 7 | *Import from iPhone* into the inbox folder works on the owner's devices, reads French well, and does not pass through iCloud. Fallback: drag and drop. | Owner | 7 |
+| 8 | Receipt layout conventions in each country; which emails carry structured order data | Builder, from invented samples and safe diagnostics | during 7 |
 | 9 | Whether the Mac's sandbox works with a locally approved build, to close the dependency gap in 9.5 | Builder with the owner | later |
-| 10 | Where the owner lives most of the year; whether they have US credit files and a US mailing address | Owner | 8 |
+| 10 | Where the owner lives most of the year (owner question 6) | Owner | 4 |
+| 10b | Whether the owner has US credit files and a US mailing address (owner question 13) | Owner | 8 |
 | 11 | AnnualCreditReport.com is reachable from where the owner is, and what each bureau's download looks like today (a real PDF? selectable text?) | Owner | 8 |
 | 12 | France has no credit score or positive register; how one checks one's own Banque de France file | Builder, from official French sources | 8 |
 | 13 | Current French home-loan figures (35%, 25 years) and the quarterly usury rate | Builder, from official sources | 8 |
 | 14 | How a French TAEG and a US APR are each defined | Builder, from official sources | 6 |
 | 15 | Every contribution limit and regulated rate | Builder, from official sources | 9 |
 | 16 | That the business aggregators (Powens, Bridge, Tink, TrueLayer, Salt Edge) have no personal tier, and whether any other service for individuals has appeared | Builder | 4 |
+| 17 | GitHub's current allowance and rate for Mac build time on a private repository | Builder | 0, if the repository is made private |
 
 ## 16. Stages
 
-Each stage ends with its tests passing, an entry in the progress log, and
-something the owner can see or run. Sizes are rough guesses, useful for
+Each stage ends with its tests passing and an entry in the progress log.
+Stages 0 and 3 onwards also end with something the owner can run; stages 1 and
+2 end with a short report, because there is no window yet. Sizes are rough guesses, useful for
 comparing stages with each other: S is about one working session with a coding
 tool, M two to three, L four or more.
 
@@ -961,16 +1022,16 @@ tool, M two to three, L four or more.
 
 | # | Stage | Size | Needs the owner | At the end |
 |---|---|---|---|---|
-| 0 | **Foundations.** Project skeleton, entry points, tool instructions, build-machine scripts, automated checks, invented-data generator | S | No | The checks pass and the repository explains itself |
+| 0 | **Foundations.** Project skeleton, entry points, tool instructions, build-machine scripts, automated checks, invented-data generator, and a bare Mac build to prove the download route (check 3) | S | Briefly: downloads and opens the bare app | The checks pass, the repository explains itself, and an empty app opens on the Mac |
 | 1 | **Encrypted vault.** Database, keys, unlock and lock, recovery key, rotation, upgrades, backup and restore. Ends with a security review. | M | No | A vault can be created, locked, restored; a wrong passphrase and a tampered header both fail |
-| 2 | **Ledger and file import.** Accounts, transactions, splits, two currencies, exchange-rate table, transfers; CSV, OFX/QFX, QIF; matching; review queue; undo; open-format export; the layout-sample tool | L | Answers check 1 | Invented bank files in every format import cleanly and without duplicates |
-| 3 | **The app and its charts.** Mac window, unlock and auto-lock, categories, payees, rules, simple targets, every view in 11.5, suggestion runner and first rules, the Mac build | L | Yes: approves screens, installs the app, imports their own files | The owner opens the app on the Mac and sees their spending visually |
+| 2 | **Ledger and file import.** Accounts, transactions, splits, two currencies, exchange-rate table, transfers; CSV, OFX/QFX, QIF; matching; review queue; undo; open-format export; the layout-sample tool | L | No (check 1 helps; fallback: mapping screen) | Invented bank files in every format import cleanly and without duplicates |
+| 3 | **The app and its charts.** Mac window, unlock and auto-lock, categories, payees, rules, simple targets, every view in 11.5, suggestion runner and first rules, network policy and its sealed-network test (the allowed list is still empty), the Mac build of the real app | L | Yes: approves screens, installs the app, imports their own files, makes layout samples | The owner opens the app on the Mac and sees their spending visually |
 
 ### Core additions
 
 | # | Stage | Size | Needs the owner | At the end |
 |---|---|---|---|---|
-| 4 | **Bank connections.** Connector interface, network policy and its test, SimpleFIN, Enable Banking, consent tracking, central-bank rates. Ends with a security review. | L | Yes: signs up, links banks | US and French accounts sync |
+| 4 | **Bank connections.** Connector interface, SimpleFIN, Enable Banking, consent tracking, automatic central-bank rates. Ends with a security review. | L | Yes: registers a throwaway Enable Banking test application for the builder; later signs up and links real banks | US and French accounts sync |
 | 5 | **Planning and capital figures.** Rollover, goals, schedules, bill calendar, forecast, scenarios; savings rate, cushion, investable surplus, balances by hand, net worth | M | No | The owner sets targets, compares plans, and sees how much is free to invest |
 | 6 | **Debts.** Debt records, schedules, payoff planner, pay-down-or-invest | M | Enters their debts | A payoff plan for every debt |
 | 7 | **Receipts and invoices.** Inbox folder, text-recognition helper, receipt and invoice readers, linking, item drill-down | L | Yes: tests iPhone import, makes layout samples | A photographed receipt shows as items in the spending view |
@@ -981,6 +1042,10 @@ tool, M two to three, L four or more.
 | # | Stage | Size | Needs the owner | At the end |
 |---|---|---|---|---|
 | 9 | **Investments.** Holdings, broker file import, other assets, returns, allocation, account types and limits | L | Confirms they want it | Investment performance alongside everything else |
+
+**The owner is the only tester of the real Mac app.** No coding tool runs it:
+interface tests run on Linux, and real bank links are made only by the owner.
+In stages 3, 4, 7 and 8 expect several rounds of download, try and report.
 
 ### Possible later additions (not in the stages; the owner opts in to each)
 
@@ -1003,7 +1068,7 @@ tool, M two to three, L four or more.
 
 **Once**
 
-- Approve the downloaded app in macOS settings; turn on FileVault if it is off.
+- Turn on FileVault if it is off.
 - Choose the passphrase (or accept the generated one); write down the recovery
   key and keep it somewhere safe; pick a backup destination off the Mac.
 - Answer the questions in `docs/owner-answers.md`.
@@ -1013,12 +1078,14 @@ tool, M two to three, L four or more.
 - Type in what no connection supplies: card limits, rates and statement dates;
   French loans; savings and investment balances.
 - On the Mac, run the layout-sample tool on one file per bank, and send the result.
+- Categorise the first import by hand. With a year or more of history and no
+  rules yet, expect hours, not minutes. Rules build up as this is done.
 
 **Recurring**
 
 | Task | How often |
 |---|---|
-| Work through the review queue | Weekly, a few minutes |
+| Work through the review queue | Weekly; a few minutes once rules have built up |
 | Re-approve each French bank | About every 180 days |
 | Download statement files for accounts with no connection | Monthly |
 | Photograph or drop in receipts and invoices | As they happen |
@@ -1026,7 +1093,9 @@ tool, M two to three, L four or more.
 | Log credit scores | When one is shown to them |
 | Update balances entered by hand | Monthly |
 | Delete downloaded statements and reports after importing them | Each time |
-| Download a new build when a fix or updated figures are ready | As needed; there is no auto-update |
+| Start a maintenance session with a coding tool (updated figures, changed bank layouts, security fixes) | At least quarterly; uses AI allowance |
+| Download the new build and approve it in macOS settings | After each maintenance session; there is no auto-update |
+| If the Mac is lost or a backup leaks: follow the in-app checklist to disable each bank connection on the service's own site | If it happens |
 | Lock the Mac's screen when leaving it | Always |
 
 ## 18. Left to the builder
