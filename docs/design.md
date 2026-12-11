@@ -1,9 +1,9 @@
 # Croesus — personal finance app: design
 
 - **Date:** 2026-12-10 (revised the same day after three independent reviews)
-- **Status:** draft, awaiting the owner's approval
+- **Status:** approved by the owner on 2026-12-11, when they asked for the build plan. Three questions put to them are still open and proceed on their stated fallbacks (`docs/progress.md`, first entry).
 - **Working name:** Croesus (after the repository; rename freely)
-- **Next document:** `docs/plan.md`, the step-by-step build plan, written only after this design is approved
+- **Next document:** `docs/plan.md`, the build plan, with step-by-step plans per stage under `docs/plans/`
 - **Research behind it:** `docs/research/` (seven reports and a fact-check)
 - **Owner's answers:** `docs/owner-answers.md` (questions only the owner can answer)
 
