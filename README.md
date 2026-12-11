@@ -3,22 +3,26 @@
 A single-user Mac app for one person's money in the United States and France.
 Everything is stored encrypted on the owner's own machine.
 
-**Status:** design drafted, awaiting the owner's approval. No app code yet.
+**Status:** design approved; build roadmap written; step-by-step plans for
+stages 0 to 2 are being finished. No app code yet. `docs/progress.md` has the latest.
 
 ## Where to start
 
 | Read | For |
 |---|---|
+| [AGENTS.md](AGENTS.md) | The working rules for any coding tool or person building this |
 | [docs/design.md](docs/design.md) | What is being built, why, and in what stages |
+| [docs/plan.md](docs/plan.md) | The build plan: ten stages, the contracts between them, every task |
+| docs/plans/ | Step-by-step plans for the stages (0 to 2 first; being finished) |
+| [docs/progress.md](docs/progress.md) | The log of what was done and what is next |
+| [docs/handoff-prompt.md](docs/handoff-prompt.md) | The message to paste into a coding tool to start or continue the build |
 | [docs/owner-answers.md](docs/owner-answers.md) | Questions only the owner can answer |
+| [docs/decisions/](docs/decisions/) | Dated notes on choices made along the way |
 | [docs/research/](docs/research/) | The research the design rests on, with confidence marks |
-
-Once the design is approved, `docs/plan.md` (the step-by-step build plan) and
-`docs/progress.md` (a log of what was done and what is next) are added, along
-with `AGENTS.md` for any coding tool that picks up the work.
 
 ## The one rule that matters most
 
 Never put real financial data, real bank exports, real credit reports or real
 keys into this repository, a cloud session, a test file, a prompt or a log.
-The design explains the safe ways to work (section 9.9).
+This repository is public. The design explains the safe ways to work
+(section 9.9).
