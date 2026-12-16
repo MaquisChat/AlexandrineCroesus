@@ -7,6 +7,7 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+age = { workspace = true }
 argon2 = { workspace = true }
 blake2 = { workspace = true }
 chacha20poly1305 = { workspace = true }

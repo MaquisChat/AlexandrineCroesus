@@ -10,6 +10,7 @@ rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
+age = "=0.13.0"
 argon2 = { version = "=0.6.0", features = ["zeroize"] }
 # Only to turn on its `zeroize` feature under `argon2`, which does not (note 0010).
 blake2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }

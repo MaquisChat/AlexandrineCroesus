@@ -1,10 +1,4 @@
 //! Fixed-size secret bytes that are wiped on drop, the operating system's randomness, and hex.
-// The vault code that uses these outside tests arrives in tasks 1.1b to 1.3b; once every item
-// here is used, this expectation is unfulfilled and must be removed.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by tasks 1.1b to 1.3b")
-)]
 
 use std::fmt;
 

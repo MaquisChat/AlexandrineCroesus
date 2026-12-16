@@ -1,3 +1,4 @@
 # Versions taken before they were 14 days old because they fix a security problem.
 # One per line: <cargo|npm> <package> <version> <number of the decision note that explains it>
 cargo serde_json 1.0.157 0005
+cargo p521 0.14.1 0011

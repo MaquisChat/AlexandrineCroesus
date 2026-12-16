@@ -22,12 +22,6 @@ fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> Error {
 
 /// Creates `path` and any missing parents (`create_dir_all`), each with mode `0o700`; a folder
 /// already at `path` is given mode `0o700`.
-// Used outside tests from task 1.6b on (through `swap::install`); remove this when clippy
-// reports it unfulfilled.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.6b")
-)]
 pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

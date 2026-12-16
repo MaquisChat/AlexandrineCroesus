@@ -103,7 +103,10 @@ and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 and the `test` target of the `justfile` from task 1.5a;
 `testkit::up_to_date_conn` from task 1.5b; `lockfile.rs`, `swap.rs`,
 `fsutil::remove_tree_marker_last` and the four `swap.*` failure points from
-task 1.6a), and `crates/core/src/settings.rs`
+task 1.6a; `session.rs`, `documents.rs` (the document key only),
+`create`, `unlock`, `peek` and `UnverifiedDescription` in `mod.rs`,
+`testkit::new_vault` and the point `create.staged_built` from task 1.6b),
+and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
 of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
@@ -444,3 +447,69 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   folder (`File::open` on the folder, then `sync_all`) and `File::try_lock`
   there; the Mac workflow of task 1.11b is the first place they run. No
   dependency changed.
+- 2026-12-16, task 1.6b: the plan's Step 2 named only E0425 (`new_vault`,
+  `unlock_at`, `create_at`, `peek`). Rust 1.97 gives exactly that, because
+  the tests import `crate::vault::*` and `crate::vault::testkit::*` (a glob
+  import cannot fail on a missing name), and also `unresolved imports`
+  (E0432) for the `pub use session::…` line. The plan text now says so.
+- 2026-12-16, task 1.6b, choices the plan left open, each in the plan's text
+  now and pinned by a test added to its list. `create_at` checks `now` with
+  `settings::time_text` in step 1, so a time with no RFC 3339 form is
+  `io.failed op=time` before anything is touched, never the panic in
+  `header::time_text`. The new header's bytes are read back with
+  `Header::from_json` and `verify_check` before they are written, so a
+  header that would not load (for example a `cipher_version` SQLCipher
+  reported outside the header's rule) is never installed; the session keeps
+  the header read back, whose times are to the whole second as in the file.
+  `unlock` of a folder whose `vault.json` is there but whose `croesus.db` is
+  missing is `vault.header_database_mismatch` (the code it would have given
+  anyway) and makes no empty database in its place: `db::open` creates a
+  missing file, which is right for `create` and wrong for `unlock`
+  (`unlock_with_a_missing_database_creates_nothing`). A stored idle lock
+  that cannot be read counts as shorter than any new value, so replacing it
+  needs a fresh `Reauth`, and the owner can always repair it by typing the
+  passphrase (`an_unreadable_idle_lock_is_replaced_only_with_reauth`); other
+  errors are returned. A `Reauth` of another vault is `vault.reauth_expired`,
+  as the plan says (`reauth_from_another_vault_is_refused`). `lock` ignores
+  an error from closing the database: dropping the connection that comes
+  back closes it again, and the keys are wiped and the lock file freed
+  regardless. `VaultSession` and `Reauth` have a `Debug` that prints no key.
+  The test `documents` `document_key_is_an_age_identity` pins the form the
+  plan records. Removing the database check, the idle-lock rule, the vault
+  comparison in `Reauth::check`, the header check or the `NotFound` before
+  the swap lock each makes one of the tests fail (checked).
+- 2026-12-16, task 1.6b, dead-code expectations. Removed, because create
+  now uses them: those on `swap::install` and `OldFolder` (the variant
+  `KeepAs` keeps one, outside tests, until restore in task 1.8b),
+  `fsutil::create_private_dir` and `RecoveryKey::expose`. The module-wide
+  ones on `db.rs`, `wrap.rs` and `secret.rs` named task 1.6b (or earlier
+  tasks) as their last first user; clippy did not report them unfulfilled,
+  but with each removed clippy names only these, which now carry their own:
+  `Migration::name` (outside tests; only the test
+  `every_migration_file_is_listed_in_order` reads it), `INTEGRITY` (in every
+  build until task 1.7) and `Purpose::Backup` (outside tests until task
+  1.8a). Nothing in `secret.rs` is unused any more. The module-wide one on
+  `header.rs` stays (`retire_previous`, task 1.6c). `swap::NEW`, `swap::OLD`
+  and `swap::exists` and `settings::IDLE_LOCK_SECONDS_KEY` became
+  `pub(crate)`, so `mod.rs` and `session.rs` name the folders and the setting
+  from one place. Clippy is clean with and without test targets and for the
+  core in release.
+- 2026-12-16, task 1.6b, for the review (1.12 item 7). The session holds the
+  data key in `SecretBytes` for as long as it is open, and `lock` wipes it
+  after closing the database; key A, key B and the database sub-key are
+  `SecretBytes` dropped inside `create_at`, `unlock_with` and `reauth_at`.
+  The document key: `age` 0.13.0 generates the X25519 identity into
+  `x25519-dalek`'s `StaticSecret` (its `zeroize` feature is on, so it is
+  wiped on drop), encodes it in a `SecretString` (wiped on drop) and wipes
+  its own intermediate copies; `new_document_key` copies the text from
+  there into a `Zeroizing<String>` of its exact size, and SQLite copies the
+  bound bytes into its own memory, which `cipher_memory_security` wipes.
+  What stays: `bech32` 0.12.0's `encode_lower` builds the lower-case text in
+  a `String` that grows from empty, so the smaller buffers it outgrows
+  (beginnings of the encoded document key) are freed unwiped, once per key
+  generated (read in its source that day). Also: `Identity::generate` draws
+  from the operating system through `UnwrapErr(SysRng)`, which panics if
+  the randomness fails, where the core's own draws return
+  `system.random_unavailable`; the plan's signature returns no `Result`, so
+  this is left for the review. Not run on a Mac: nothing new beyond the
+  locks and folder flushes of task 1.6a, which create and unlock now use.

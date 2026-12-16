@@ -1,12 +1,6 @@
 //! Sub-keys of the data key, key B from the recovery key, and the two wrapped copies of the
 //! data key. Each wrap is bound to the header values it depends on, so a changed header
 //! fails to unwrap (docs/design.md section 9.2).
-// The header (task 1.3b) and the vault functions (task 1.6b) are the first users outside tests;
-// once every item here is used, this expectation is unfulfilled and must be removed.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by tasks 1.3b and 1.6b")
-)]
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -45,6 +39,12 @@ pub(crate) fn lp(out: &mut Vec<u8>, field: &[u8]) {
 pub(crate) enum Purpose {
     Database,
     HeaderCheck,
+    // Backups (task 1.8a) are the first users outside tests; remove this when clippy reports it
+    // unfulfilled.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used outside tests by task 1.8a")
+    )]
     Backup,
 }
 

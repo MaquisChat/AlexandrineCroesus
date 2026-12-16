@@ -191,7 +191,7 @@ Nothing in this table has been run on a Mac yet.
 | `sha2` | =0.11.1; feature `zeroize` in the core | 2026-10-12 | Locked in stage 0 (note 0007); `zeroize` in the core since the review of tasks 1.1a to 1.4 (note 0010). `hkdf` 0.13.0 was locked in task 1.3a and removed by that review: HKDF-SHA256 is two `hmac` calls, so that its intermediate key can be wiped (notes 0010, 0011). |
 | `hmac` | =0.13.0, feature `zeroize` | 2026-03-29 | Locked and ran 2026-12-16 (task 1.3b, note 0011): HMAC-SHA256 for the header check; the backup manifest in task 1.8a. Since the review of tasks 1.1a to 1.4 also HKDF (task 1.3a's sub-keys and key B), with feature `zeroize` (note 0010). |
 | `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
-| `age` | =0.12.1 | 2026-07-14 | Ran here: encrypt to an X25519 recipient and decrypt |
+| `age` | =0.13.0 | 2026-12-01 | Locked and ran 2026-12-16 (task 1.6b, note 0011): generates the X25519 document key. 0.12.1 (2026-07-14), the version first checked here, is refused by `just audit` (RUSTSEC-2026-0387, RUSTSEC-2026-0620 in its dependencies); 0.13.0 marks X25519 key generation deprecated in favour of `age::pq` (stage 1 plan, problem 15). Brings `p521` 0.14.1, a security fix (RUSTSEC-2026-0662) excepted until it is 14 days old on 2026-12-24; `crypto-bigint`, `hpke`, `ml-kem` and `module-lattice` moved back for the 14-day rule. |
 | `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
 | `zxcvbn` | =3.1.1 | 2026-04-24 | Locked and ran 2026-12-16 (task 1.1a, note 0011). 3.1.2 (2026-11-29) is old enough but not taken: the stage 1 plan's scores were measured with 3.1.1. |
 | `unicode-normalization` | =0.1.26 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
@@ -462,7 +462,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: unit tests, including two keyboard forms of the same accented passphrase.
 - [x] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
   Proves it: settings below the floor or above the ceiling are refused before any hashing.
-- [ ] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
+- [x] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
   Proves it: changing any header field makes unlock fail; an interrupted write leaves a usable header.
 - [x] **1.4 Recovery key.** `vault/recovery.rs`. 256 bits with a copying check; forgiving input.
   Proves it: round trip; one wrong character is caught and located.

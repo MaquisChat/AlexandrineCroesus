@@ -19,7 +19,7 @@ pub const IDLE_LOCK_MIN_SECONDS: u32 = 60;
 /// The longest idle lock that can be set: 30 minutes (docs/design.md 9.2).
 pub const IDLE_LOCK_MAX_SECONDS: u32 = 1800;
 
-const IDLE_LOCK_SECONDS_KEY: &str = "idle_lock_seconds";
+pub(crate) const IDLE_LOCK_SECONDS_KEY: &str = "idle_lock_seconds";
 const BACKUP_DESTINATION_KEY: &str = "backup_destination";
 const LAST_BACKUP_AT_KEY: &str = "last_backup_at";
 

@@ -4,7 +4,20 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use time::OffsetDateTime;
+
+use crate::error::{Error, Result};
+use crate::log::LogCode;
+use crate::settings::time_text;
+use fsutil::{create_private_dir, sync_dir, write_private_file};
+use header::Header;
+use lockfile::{SwapLock, VaultLock};
+use secret::{SecretBytes, random_array};
+use swap::OldFolder;
+use wrap::Purpose;
+
 pub(crate) mod db; // settings.rs, log.rs and later stages' migrations reach it
+mod documents;
 pub mod fault;
 pub(crate) mod fsutil;
 mod header;
@@ -13,6 +26,7 @@ mod lockfile;
 mod passphrase;
 mod recovery;
 mod secret;
+mod session;
 mod swap;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -22,6 +36,7 @@ pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
 pub use recovery::RecoveryKey;
+pub use session::{REAUTH_FRESH_SECONDS, Reauth, VaultSession};
 pub use swap::{Repair, repair_interrupted};
 
 /// The header format this program writes and reads.
@@ -131,4 +146,288 @@ impl VaultPaths {
         path.push(suffix);
         PathBuf::from(path)
     }
+}
+
+/// What a header says before any key has checked it. Nothing in it is proven until an unlock
+/// succeeds: anyone who can write the file can change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnverifiedDescription {
+    pub vault_id: VaultId,
+    pub kind: VaultKind,
+    pub key_generation: u64,
+    pub created_at: OffsetDateTime,
+    pub passphrase_set_at: OffsetDateTime,
+}
+
+/// `create_at` at the present time (docs/plan.md section 5.4).
+pub fn create(
+    paths: &VaultPaths,
+    passphrase: &Passphrase,
+    kind: VaultKind,
+    kdf: KdfParams,
+) -> Result<(VaultSession, RecoveryKey)> {
+    create_at(paths, passphrase, kind, kdf, OffsetDateTime::now_utc())
+}
+
+/// Makes a new vault at `paths` and opens it. The vault is built whole in `<root>.rotating`
+/// and swapped in (task 1.6a), so an interruption leaves no vault or a whole one. In order:
+/// 1. a `Real` vault in a debug build is `RealVaultInDevBuild`; `kdf` must lie between the
+///    floor and the ceiling, `passphrase` must reach the strength floor, and `now` must have an
+///    RFC 3339 form. Nothing has been touched yet;
+/// 2. the swap lock, and the repair of an earlier swap beside the root;
+/// 3. the root must be absent or empty (`AlreadyExists` when it holds a vault, otherwise
+///    `FolderNotEmpty`);
+/// 4. in `<root>.rotating`, the private folder and its `vault/`; a random vault id, data key,
+///    hashing salt, recovery salt and recovery key;
+/// 5. the database: upgraded, the identity at key generation 1, the document key, the log row
+///    `vault.created`; its `cipher_version` read; closed;
+/// 6. `vault.json`: both wraps, sealed, read back and checked before it is written; the
+///    folder flushed (point `create.staged_built`);
+/// 7. `swap::install`;
+/// 8. the vault's own lock, then the swap lock freed; the database opened again.
+///
+/// When the root was absent, the rename that puts the new folder in place is itself the
+/// commit: a failure after it leaves a whole vault that opens with the passphrase, although its
+/// recovery key never reached the caller (docs/plans/stage-1-vault.md, problem 16).
+pub fn create_at(
+    paths: &VaultPaths,
+    passphrase: &Passphrase,
+    kind: VaultKind,
+    kdf: KdfParams,
+    now: OffsetDateTime,
+) -> Result<(VaultSession, RecoveryKey)> {
+    if cfg!(debug_assertions) && kind == VaultKind::Real {
+        return Err(Error::RealVaultInDevBuild);
+    }
+    kdf.check()?;
+    passphrase.check_strength()?;
+    time_text(now)?;
+
+    let swap_lock = SwapLock::acquire(paths)?;
+    swap::repair_siblings(paths, &swap_lock)?;
+
+    if !swap::is_empty_or_absent(paths.root())? {
+        return Err(if swap::holds_vault(paths.root()) {
+            Error::AlreadyExists
+        } else {
+            Error::FolderNotEmpty
+        });
+    }
+
+    let staged = VaultPaths::new(paths.sibling(swap::NEW));
+    create_private_dir(staged.root())?;
+    create_private_dir(&staged.documents())?;
+    let id = VaultId(random_array()?);
+    let data_key = SecretBytes::<32>::random()?;
+    let kdf_salt = random_array()?;
+    let recovery_salt = random_array()?;
+    let recovery_key = RecoveryKey::generate()?;
+
+    let db_key = wrap::subkey(&data_key, &id, Purpose::Database);
+    let cipher_version = build_database(&staged.database(), &db_key, &id, now)?;
+
+    let mut built = {
+        let key_a = kdf::derive_key_a(passphrase, &kdf_salt, &kdf)?;
+        let key_b = wrap::derive_key_b(recovery_key.expose(), &recovery_salt);
+        Header {
+            format: FORMAT,
+            vault_id: id,
+            kind,
+            key_generation: 1,
+            created_at: now,
+            passphrase_set_at: now,
+            kdf,
+            kdf_salt,
+            recovery_salt,
+            wrap_passphrase: wrap::wrap(
+                &key_a,
+                &data_key,
+                &wrap::aad_passphrase(FORMAT, &id, kind, &kdf, &kdf_salt),
+            )?,
+            wrap_recovery: wrap::wrap(
+                &key_b,
+                &data_key,
+                &wrap::aad_recovery(FORMAT, &id, kind, &recovery_salt),
+            )?,
+            cipher_version,
+            header_check: [0; 32],
+        }
+    };
+    built.seal(&data_key);
+    let bytes = built.to_json();
+    // The session keeps the header as the file holds it (times to the whole second), and a
+    // header that would not load or verify is never written.
+    let written = Header::from_json(&bytes)?;
+    written.verify_check(&data_key)?;
+    write_private_file(&staged.header(), &bytes)?;
+    sync_dir(&staged.documents())?;
+    sync_dir(staged.root())?;
+    fault::point("create.staged_built")?;
+
+    swap::install(paths, &swap_lock, OldFolder::Discard)?;
+
+    let vault_lock = VaultLock::acquire(paths)?;
+    drop(swap_lock);
+    let conn = db::open(&paths.database(), &db_key)?;
+    let session = VaultSession::new(
+        conn,
+        data_key,
+        written,
+        HeaderSource::Current,
+        paths.clone(),
+        vault_lock,
+    );
+    Ok((session, recovery_key))
+}
+
+/// Step 5 of `create_at`: the new database at `path`, closed again; returns what SQLCipher
+/// reports as its `cipher_version`.
+fn build_database(
+    path: &Path,
+    key: &SecretBytes<32>,
+    id: &VaultId,
+    now: OffsetDateTime,
+) -> Result<String> {
+    let mut conn = db::open(path, key)?;
+    // A new database holds no data, so the hook that asks for a backup cannot be reached.
+    db::migrate(&mut conn, db::MIGRATIONS, &mut |_| {
+        Err(Error::UpgradeNeedsBackup)
+    })?;
+    db::write_identity(&conn, id, 1)?;
+    let document_key = documents::new_document_key();
+    conn.execute(
+        "INSERT INTO secrets (name, value, updated_at) VALUES (?1, ?2, ?3)",
+        (
+            documents::DOCUMENT_KEY_NAME,
+            document_key.as_bytes(),
+            time_text(now)?,
+        ),
+    )
+    .map_err(db::map_sqlite)?;
+    drop(document_key);
+    crate::log::record_at(&conn, LogCode::VaultCreated, &[], now)?;
+    let cipher_version: String = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .map_err(db::map_sqlite)?;
+    conn.close().map_err(|(_, e)| db::map_sqlite(e))?;
+    Ok(cipher_version)
+}
+
+/// `unlock_at` at the present time (docs/plan.md section 5.4).
+pub fn unlock(paths: &VaultPaths, passphrase: &Passphrase) -> Result<VaultSession> {
+    unlock_at(paths, passphrase, OffsetDateTime::now_utc())
+}
+
+/// Opens the vault at `paths` with `passphrase`, bringing its database up to date with this
+/// build's migrations.
+pub fn unlock_at(
+    paths: &VaultPaths,
+    passphrase: &Passphrase,
+    now: OffsetDateTime,
+) -> Result<VaultSession> {
+    unlock_with(paths, passphrase, now, db::MIGRATIONS)
+}
+
+/// `unlock_at` with the migrations given. In order (R the root, O `<root>.old`, N
+/// `<root>.rotating`):
+/// 1. a debug build refuses a real vault (`swap::refuse_real_in_debug`);
+/// 2. none of R, O and N exists: `NotFound`, and no lock file is made beside it;
+/// 3. the swap lock (busy: `InUse`), and the repair beside the root;
+/// 4. R holds no vault: `NotFound`, and nothing has been created inside R;
+/// 5. the vault's own lock (busy: `InUse`), the repair inside the root, the swap lock freed;
+/// 6. `header::load`, which checks the hashing settings against the floor and ceiling; a
+///    `Real` header in a debug build is `RealVaultInDevBuild`;
+/// 7. key A, the passphrase wrap (`WrongPassphrase`), the header check (`HeaderTampered`);
+/// 8. the database: there must be one (`HeaderDatabaseMismatch`, and none is created); opened
+///    with its sub-key, upgraded (task 1.8b gives the hook a backup), its identity checked;
+/// 9. a header loaded from `vault.json.prev` is written back as `vault.json`; the session still
+///    reports `HeaderSource::Previous`.
+pub(crate) fn unlock_with(
+    paths: &VaultPaths,
+    passphrase: &Passphrase,
+    now: OffsetDateTime,
+    migrations: &[db::Migration],
+) -> Result<VaultSession> {
+    // Task 1.8b takes the backup before an upgrade at this time.
+    let _ = now;
+    swap::refuse_real_in_debug(paths)?;
+
+    let mut present = false;
+    for path in [
+        paths.root().to_path_buf(),
+        paths.sibling(swap::OLD),
+        paths.sibling(swap::NEW),
+    ] {
+        present |= swap::exists(&path)?;
+    }
+    if !present {
+        return Err(Error::NotFound);
+    }
+
+    let swap_lock = SwapLock::acquire(paths)?;
+    swap::repair_siblings(paths, &swap_lock)?;
+
+    if !swap::holds_vault(paths.root()) {
+        return Err(Error::NotFound);
+    }
+
+    let vault_lock = VaultLock::acquire(paths)?;
+    swap::repair_in_root(paths, &vault_lock)?;
+    drop(swap_lock);
+
+    let (found, source) = header::load(paths)?;
+    if cfg!(debug_assertions) && found.kind == VaultKind::Real {
+        return Err(Error::RealVaultInDevBuild);
+    }
+
+    let data_key = {
+        let key_a = kdf::derive_key_a(passphrase, &found.kdf_salt, &found.kdf)?;
+        let aad = wrap::aad_passphrase(
+            found.format,
+            &found.vault_id,
+            found.kind,
+            &found.kdf,
+            &found.kdf_salt,
+        );
+        wrap::unwrap(&key_a, &found.wrap_passphrase, &aad).ok_or(Error::WrongPassphrase)?
+    };
+    found.verify_check(&data_key)?;
+
+    if !swap::exists(&paths.database())? {
+        return Err(Error::HeaderDatabaseMismatch);
+    }
+    let mut conn = db::open(
+        &paths.database(),
+        &wrap::subkey(&data_key, &found.vault_id, Purpose::Database),
+    )?;
+    db::migrate(&mut conn, migrations, &mut |_| {
+        Err(Error::UpgradeNeedsBackup)
+    })?;
+    db::check_identity(&conn, &found.vault_id, found.key_generation)?;
+
+    if source == HeaderSource::Previous {
+        header::write_atomic(paths, &found)?;
+    }
+
+    Ok(VaultSession::new(
+        conn,
+        data_key,
+        found,
+        source,
+        paths.clone(),
+        vault_lock,
+    ))
+}
+
+/// What the header at `paths` says (`header::load`, with its fallback to `vault.json.prev`).
+/// It takes no lock, uses no key and writes nothing.
+pub fn peek(paths: &VaultPaths) -> Result<UnverifiedDescription> {
+    let (found, _) = header::load(paths)?;
+    Ok(UnverifiedDescription {
+        vault_id: found.vault_id,
+        kind: found.kind,
+        key_generation: found.key_generation,
+        created_at: found.created_at,
+        passphrase_set_at: found.passphrase_set_at,
+    })
 }

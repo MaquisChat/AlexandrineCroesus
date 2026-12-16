@@ -111,10 +111,6 @@ impl RecoveryKey {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used outside tests by tasks 1.6b and 1.6c")
-    )]
     pub(crate) fn expose(&self) -> &[u8; 32] {
         self.key.expose()
     }

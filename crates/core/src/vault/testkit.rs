@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use super::db;
 use super::header::Header;
 use super::secret::SecretBytes;
+use super::{KdfParams, Passphrase, RecoveryKey, VaultKind, VaultPaths, VaultSession, create_at};
 
 /// Invented passphrases; each scores 19.27 in `zxcvbn` 3.1.1.
 pub const P1: &str = "invented fixture passphrase only";
@@ -27,6 +28,19 @@ pub fn seq<const N: usize>(start: u8) -> [u8; N] {
 /// 2026-12-01T00:00:00Z, the time of the known set K.
 pub fn t0() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(1_796_083_200).unwrap()
+}
+
+/// `(s, rk)` of the test conventions: a new invented vault at the floor, with `P1`, made at
+/// `t0()` in `dir`, which must be absent or empty.
+pub fn new_vault(dir: &Path) -> (VaultSession, RecoveryKey) {
+    create_at(
+        &VaultPaths::new(dir),
+        &Passphrase::new(P1),
+        VaultKind::Invented,
+        KdfParams::FLOOR,
+        t0(),
+    )
+    .unwrap()
 }
 
 /// The header of the known set K, parsed from `testdata/header-k.json`.

@@ -852,8 +852,8 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 ### Task 1.6b: Create, unlock, lock and Reauth
 **Files:**
 - Create: `crates/core/src/vault/session.rs`, `crates/core/src/vault/documents.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`mod documents; mod session;`, the `pub use session::…` line as far as this task goes, and the functions below), `crates/core/src/vault/testkit.rs`, `crates/core/src/vault/fault.rs` (append `"create.staged_built"`), `Cargo.toml` and `crates/core/Cargo.toml` (`age`), `Cargo.lock`, `docs/decisions/young-versions.txt` (if `p521` 0.14.1 is still younger than 14 days), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.3, whose proof `any_changed_header_field_makes_unlock_fail` is this task's; section 4: `age`)
-- Test: unit tests in `session.rs`
+- Modify: `crates/core/src/vault/mod.rs` (`mod documents; mod session;`, the `pub use session::…` line as far as this task goes, and the functions below), `crates/core/src/vault/testkit.rs`, `crates/core/src/vault/fault.rs` (append `"create.staged_built"`), `crates/core/src/vault/swap.rs` (`NEW`, `OLD` and `exists` become `pub(crate)`), `crates/core/src/settings.rs` (`IDLE_LOCK_SECONDS_KEY` becomes `pub(crate)`), the dead-code expectations that this task fulfils (`swap.rs`, `fsutil.rs`, `recovery.rs`, `db.rs`, `wrap.rs`, `secret.rs`), `Cargo.toml` and `crates/core/Cargo.toml` (`age`), `Cargo.lock`, `docs/decisions/young-versions.txt` (if `p521` 0.14.1 is still younger than 14 days), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.3, whose proof `any_changed_header_field_makes_unlock_fail` is this task's; section 4: `age`)
+- Test: unit tests in `session.rs` and `documents.rs`
 
 **Interfaces:**
 - Consumes: everything from 1.1a to 1.6a.
@@ -887,12 +887,12 @@ pub(crate) fn new_document_key() -> zeroize::Zeroizing<String>;   // age::x25519
 pub fn new_vault(dir: &Path) -> (VaultSession, RecoveryKey);
 ```
 `create_at`, in order (N = `<root>.rotating`, built through `VaultPaths::new(paths.sibling(".rotating"))`):
-1. `VaultKind::Real` in a debug build → `RealVaultInDevBuild`. Then `kdf.check()` and `passphrase.check_strength()`. Nothing has been touched yet.
+1. `VaultKind::Real` in a debug build → `RealVaultInDevBuild`. Then `kdf.check()`, `passphrase.check_strength()` and `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time`, not a panic in the header code). Nothing has been touched yet.
 2. `SwapLock`; `swap::repair_siblings`.
 3. The root must pass `swap::is_empty_or_absent`. If not: `AlreadyExists` when `swap::holds_vault`, otherwise `FolderNotEmpty`.
 4. In N: the private folder and its `vault/`; a random vault id, data key, hashing salt, recovery salt and recovery key.
 5. `N/croesus.db`: `db::open` with the database sub-key; `db::migrate` with `db::MIGRATIONS`; `write_identity(id, 1)`; the row `("document-key", new_document_key() bound and read back as bytes, now as RFC 3339)` in `secrets`; `log::record_at(conn, LogCode::VaultCreated, &[], now)`; read `PRAGMA cipher_version`; close.
-6. `N/vault.json`: the header with `key_generation` 1, `created_at = passphrase_set_at = now`, both wraps and that `cipher_version`, sealed, written with `write_private_file`. Flush N and `N/vault`. Point `create.staged_built`.
+6. `N/vault.json`: the header with `key_generation` 1, `created_at = passphrase_set_at = now`, both wraps and that `cipher_version`, sealed. Its bytes are read back with `Header::from_json` and `verify_check` before they are written with `write_private_file`; the session keeps the header read back (times to the whole second, as the file holds them). Flush N and `N/vault`. Point `create.staged_built`.
 7. `swap::install(paths, &swap_lock, OldFolder::Discard)`.
 8. `VaultLock` on the root; only then release the `SwapLock`. Open `croesus.db` again and return the session (`HeaderSource::Current`) with the recovery key.
 
@@ -906,12 +906,13 @@ When the root was absent, the rename of the staged folder into place is itself t
 5. `VaultLock` (busy → `InUse`); `swap::repair_in_root`; release the `SwapLock`.
 6. `header::load` (this checks floor and ceiling). A `Real` header in a debug build → `RealVaultInDevBuild`.
 7. `derive_key_a`; `wrap::unwrap` with `aad_passphrase` (`None` → `WrongPassphrase`); `verify_check` (`HeaderTampered`).
-8. `db::open` with the database sub-key; `db::migrate(&mut conn, migrations, &mut |_| Err(Error::UpgradeNeedsBackup))` (task 1.8b replaces this hook; with one migration file it cannot fire); `db::check_identity(id, key_generation)`.
+8. `croesus.db` missing → `HeaderDatabaseMismatch`, and no empty database is made in its place. `db::open` with the database sub-key; `db::migrate(&mut conn, migrations, &mut |_| Err(Error::UpgradeNeedsBackup))` (task 1.8b replaces this hook; with one migration file it cannot fire); `db::check_identity(id, key_generation)`.
 9. Header upkeep. When the header came from `Previous`: `header::write_atomic(paths, &header)`, which puts the header just verified in place of the damaged `vault.json`; the session still reports `HeaderSource::Previous`. (Task 1.6c adds the second half of this step.)
 10. (Task 1.7 adds `sweep_orphans` here.)
 
-`set_idle_lock_seconds`: a value outside 60 to 1800 → `SettingOutOfRange { key: "idle_lock_seconds" }`; a value above the present one needs `Some(reauth)` (`ReauthRequired`) that passes `Reauth::check`; a value at or below the present one needs neither.
-- [ ] **Step 1: Write the failing test**
+`set_idle_lock_seconds`: a value outside 60 to 1800 → `SettingOutOfRange { key: "idle_lock_seconds" }`; a value above the present one needs `Some(reauth)` (`ReauthRequired`) that passes `Reauth::check`; a value at or below the present one needs neither. A present value that cannot be read (`settings::idle_lock_seconds` gives `SettingOutOfRange`) counts as shorter than any new one, so replacing it needs a `reauth`; any other error is returned.
+`lock` closes the connection (an error from closing is ignored: dropping the connection closes it again), then wipes the data key, then frees `vault.lock`. `VaultSession`'s `Debug` prints the vault id, kind, key generation and header source, never a key.
+- [x] **Step 1: Write the failing test**
 ```rust
 #[test] fn create_then_unlock_round_trip() { let (s, _rk) = new_vault(&root);
     assert_eq!((s.kind(), s.key_generation(), s.header_source()), (VaultKind::Invented, 1, HeaderSource::Current)); s.lock(); assert_private(&root);
@@ -963,11 +964,18 @@ When the root was absent, the rename of the staged folder into place is itself t
     assert!(matches!(s.set_idle_lock_seconds(600, None, t0()), Err(Error::ReauthRequired)));
     s.set_idle_lock_seconds(600, Some(&r), t0()).unwrap(); assert_eq!(settings::idle_lock_seconds(s.conn()).unwrap(), 600);
     for bad in [59, 1801] { assert!(matches!(s.set_idle_lock_seconds(bad, Some(&r), t0()), Err(Error::SettingOutOfRange { key: "idle_lock_seconds" }))); } }
+// Added by task 1.6b, one for each choice above that the plan had left open (note 0010):
+#[test] fn an_unreadable_idle_lock_is_replaced_only_with_reauth() { /* settings::set(conn, "idle_lock_seconds", "9999"); set_idle_lock_seconds(120, None) is
+       Err(ReauthRequired); with Some(&r) it is Ok and the setting reads 120 */ }
+#[test] fn reauth_from_another_vault_is_refused() { /* a Reauth of vault A: check(&A) is Ok, check(&B) and B.set_idle_lock_seconds(600, Some(&r)) are Err(ReauthExpired) */ }
+#[test] fn unlock_with_a_missing_database_creates_nothing() { /* new vault, locked; croesus.db deleted: unlock_at is Err(HeaderDatabaseMismatch) and croesus.db is still absent */ }
+// documents.rs
+#[test] fn document_key_is_an_age_identity() { /* new_document_key() is 74 characters, starts "AGE-SECRET-KEY-", parses with Identity::from_str, and two differ */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `new_vault` in this scope` (E0425), and the same kind of error for `unlock_at`, `create_at` and `peek`.
-- [ ] **Step 3: Implement the Produces list** following the two ordered lists above. `new_document_key` is the only place in the workspace with `#[allow(deprecated)]`. Its text is 74 characters and starts `AGE-SECRET-KEY-` (seen with `age` 0.13.0).
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add vault create, unlock, lock and reauthentication"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `new_vault` in this scope` (E0425), and the same kind of error for `unlock_at`, `create_at` and `peek` (the tests import `crate::vault::*` and `crate::vault::testkit::*`); the `pub use session::…` line gives `unresolved imports` (E0432).
+- [x] **Step 3: Implement the Produces list** following the two ordered lists above. `new_document_key` is the only place in the workspace with `#[allow(deprecated)]`. Its text is 74 characters and starts `AGE-SECRET-KEY-` (seen with `age` 0.13.0).
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add vault create, unlock, lock and reauthentication"`
 
 ### Task 1.6c: Recover, change passphrase, replace the recovery key
 **Files:**

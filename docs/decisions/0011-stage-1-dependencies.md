@@ -21,6 +21,11 @@
 - **2026-12-16, task 1.5a. One licence exception**: `sqlcipher-src` may carry
   `blessing` and `WTFPL` (SQLite's public-domain text; libtomcrypt files that
   are not compiled). The general allow list is unchanged.
+- **2026-12-16, task 1.6b. `age` is locked at 0.13.0, not 0.12.1**, which
+  `just audit` refuses; with it `p521` 0.14.1, a security fix younger than
+  14 days. Documents stay X25519 files: `Identity::generate` is marked
+  deprecated in favour of `age::pq`, and the one call carries
+  `#[allow(deprecated)]`.
 
 ## Crates
 
@@ -45,6 +50,7 @@ Publication times as the crates.io index gave them on the day of the task
 | `time` (features `formatting`, `parsing`) | 0.3.55 | 2026-08-01T08:08:34Z | Times passed in, written and read as RFC 3339 | 1.3b |
 | `tempfile` (dev only) | 3.27.0 | 2026-03-11T00:20:04Z | Temporary folders in tests | 1.3b |
 | `rusqlite` (features `bundled-sqlcipher`, `backup`) | 0.43.0 | 2026-11-15T09:44:41Z | The encrypted database (SQLCipher 4.20.0 community, SQLite 3.54.1, bundled through `sqlcipher-src` 420.0.0) | 1.5a |
+| `age` (default features: `legacy`) | 0.13.0 | 2026-12-01T18:54:52Z | The document key (task 1.6b) and document files (task 1.7). Plan section 4 named 0.12.1, which `just audit` refuses (RUSTSEC-2026-0387 in `crypto-bigint` 0.5.5, RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3, no fix in its range). The feature `legacy` is what generates and encrypts to X25519 keys in 0.13.0; `plugin` (which runs other programs) and `ssh` stay off | 1.6b |
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
@@ -71,6 +77,10 @@ Task 1.3b, read in the crates.io index on 2026-12-16: `hmac` 0.13.0,
 `serde`, 1.0.229 is yanked and 1.0.230 (2026-12-08) is too young, so 1.0.228
 is the newest that qualifies. `serde_json` 1.0.157 is the newest version and
 the security exception above. Section 4's rule and the stage plan agree.
+
+Task 1.6b, read in the crates.io index on 2026-12-16: `age` 0.13.0 is the
+newest version (after 0.12.1 and 0.11.5), so section 4's rule and the stage
+plan agree once 0.12.1 is refused.
 
 Task 1.5a, read in the crates.io index on 2026-12-16: `rusqlite` 0.44.0
 (2026-12-10T13:41:03Z, with `libsqlite3-sys` 0.41.0) is too young, so 0.43.0
@@ -240,6 +250,96 @@ Windows: they are in the lock, but `cargo tree` for Linux shows neither of the
 first two, and the build script calls `vcpkg` only under Microsoft's
 compiler.
 
+## Task 1.6b: what the lock gained
+
+`Cargo.lock` went from 455 packages to 525 (70 new; none removed).
+`cargo fetch` chose five versions younger than 14 days; `just guards` printed
+a `try:` line for each. Four moved back: `crypto-bigint` 0.7.12 → 0.7.11,
+`hpke` 0.15.3 → 0.15.2, `ml-kem` 0.3.7 → 0.3.4, `module-lattice` 0.2.7 →
+0.2.4. For the fifth, `cargo update -p p521@0.14.1 --precise 0.13.3` was
+refused (`hpke` 0.15.2 asks for `p521` 0.14), and `p521` 0.14.1
+(2026-12-10T00:52:03Z) is the security fix the stage plan expected:
+RUSTSEC-2026-0662 (read in the advisory database that day: `p521` 0.14.0
+and its release candidates can leak an ECDSA private key through the prehash
+signing path; patched in 0.14.1 and later). It is excepted by the line
+`cargo p521 0.14.1 0011` in `young-versions.txt` until it turns 14 days old
+on 2026-12-24T00:52:03Z. The second run of `just guards` printed no `try:`
+line. `just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed two warnings, not
+silenced: `basic-toml` 0.1.10 (RUSTSEC-2026-0374, unmaintained; new, under
+`i18n-config`, which `age`'s message macros use at build time) and `chrono`
+0.4.45 (RUSTSEC-2026-0543), as before. No licence was added to `deny.toml`
+(`self_cell` is "Apache-2.0 OR GPL-2.0-only" and passes as Apache-2.0).
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| age, age-core | 0.13.0 | 2026-12-01 | MIT OR Apache-2.0 |
+| arc-swap | 1.9.5 | 2026-11-09 | MIT OR Apache-2.0 |
+| base16ct | 1.0.0 | 2026-01-03 | Apache-2.0 OR MIT |
+| basic-toml | 0.1.10 | 2025-03-03 | MIT OR Apache-2.0 |
+| bech32 | 0.12.0 | 2026-06-12 | MIT |
+| cookie-factory | 0.3.3 | 2024-03-21 | MIT |
+| cpubits | 0.1.1 | 2026-04-28 | MIT OR Apache-2.0 |
+| crypto-bigint | 0.7.11 | 2026-11-08 | Apache-2.0 OR MIT |
+| curve25519-dalek | 5.1.0 | 2026-11-29 | BSD-3-Clause |
+| curve25519-dalek-derive | 0.1.1 | 2023-10-31 | MIT/Apache-2.0 |
+| der | 0.8.3 | 2026-10-25 | Apache-2.0 OR MIT |
+| elliptic-curve | 0.14.3 | 2026-10-25 | Apache-2.0 OR MIT |
+| ff | 0.14.0 | 2026-05-30 | MIT/Apache-2.0 |
+| fiat-crypto | 0.3.0 | 2025-06-04 | MIT OR Apache-2.0 OR BSD-1-Clause |
+| find-crate | 0.6.3 | 2021-01-05 | Apache-2.0 OR MIT |
+| fluent | 0.17.0 | 2025-05-23 | Apache-2.0 OR MIT |
+| fluent-bundle | 0.16.0 | 2025-05-22 | Apache-2.0 OR MIT |
+| fluent-langneg | 0.13.1 | 2025-10-24 | Apache-2.0 OR MIT |
+| fluent-syntax | 0.12.0 | 2025-05-22 | Apache-2.0 OR MIT |
+| futures | 0.3.34 | 2026-08-11 | MIT OR Apache-2.0 |
+| group | 0.14.0 | 2026-06-01 | MIT/Apache-2.0 |
+| hkdf | 0.13.0 | 2026-03-30 | MIT OR Apache-2.0 |
+| hpke | 0.15.2 | 2026-11-26 | MIT/Apache-2.0 |
+| i18n-config, i18n-embed | 0.4.8, 0.16.0 | 2025-07-09 | MIT |
+| i18n-embed-fl | 0.10.1 | 2026-07-23 | MIT |
+| i18n-embed-impl | 0.8.4 | 2024-10-23 | MIT |
+| intl-memoizer | 0.5.3 | 2025-05-22 | Apache-2.0 OR MIT |
+| intl_pluralrules | 7.0.2 | 2022-10-19 | Apache-2.0/MIT |
+| io_tee | 0.1.1 | 2021-08-17 | MIT OR Apache-2.0 |
+| keccak | 0.2.2 | 2026-08-21 | Apache-2.0 OR MIT |
+| kem | 0.3.0 | 2026-04-03 | Apache-2.0 OR MIT |
+| mime_guess | 2.0.5 | 2024-06-29 | MIT |
+| ml-kem, module-lattice | 0.3.4, 0.2.4 | 2026-10-31 | Apache-2.0 OR MIT |
+| nom | 8.0.0 | 2025-01-26 | MIT |
+| p256, p384 | 0.14.0 | 2026-07-03, 2026-07-06 | Apache-2.0 OR MIT |
+| p521 | 0.14.1 | 2026-12-10 | Apache-2.0 OR MIT |
+| pbkdf2 | 0.13.0 | 2026-04-21 | MIT OR Apache-2.0 |
+| pin-project, pin-project-internal | 1.2.0 | 2026-11-19 | Apache-2.0 OR MIT |
+| pkcs8 | 0.11.0 | 2026-04-27 | Apache-2.0 OR MIT |
+| primefield | 0.14.0 | 2026-06-24 | Apache-2.0 OR MIT |
+| primeorder | 0.14.0 | 2026-07-03 | Apache-2.0 OR MIT |
+| proc-macro-error3, proc-macro-error-attr3 | 3.1.1 | 2026-08-30 | MIT OR Apache-2.0 |
+| rust-embed, rust-embed-impl, rust-embed-utils | 8.14.0 | 2026-11-11 | MIT |
+| salsa20 | 0.11.0 | 2026-03-30 | MIT OR Apache-2.0 |
+| scrypt | 0.12.0 | 2026-04-22 | MIT OR Apache-2.0 |
+| sec1 | 0.8.1 | 2026-03-31 | Apache-2.0 OR MIT |
+| secrecy | 0.10.3 | 2024-10-09 | Apache-2.0 OR MIT |
+| self_cell | 1.3.0 | 2026-07-16 | Apache-2.0 OR GPL-2.0-only |
+| sha3 | 0.12.0 | 2026-05-15 | MIT OR Apache-2.0 |
+| shake, turboshake | 0.1.0, 0.7.1 | 2026-05-15 | MIT OR Apache-2.0 |
+| spki | 0.8.1 | 2026-10-05 | Apache-2.0 OR MIT |
+| sponge-cursor | 0.1.0 | 2026-05-08 | MIT OR Apache-2.0 |
+| subtle | 2.6.1 | 2024-06-24 | BSD-3-Clause |
+| toml | 0.5.11 | 2023-01-20 | MIT/Apache-2.0 |
+| type-map | 0.5.1 | 2025-05-22 | MIT/Apache-2.0 |
+| unic-langid, unic-langid-impl | 0.9.6 | 2025-05-09 | MIT OR Apache-2.0 |
+| unicase | 2.10.0 | 2026-10-05 | MIT OR Apache-2.0 |
+| wnaf | 0.14.1 | 2026-09-03 | Apache-2.0 OR MIT |
+| x-wing | 0.1.1 | 2026-10-01 | Apache-2.0 OR MIT |
+| x25519-dalek | 3.0.0 | 2026-07-06 | BSD-3-Clause |
+
+`fiat-crypto`, `pkcs8` and `spki` are in the lock but in neither the Linux
+nor the Mac (`aarch64-apple-darwin`) tree of the core; `curve25519-dalek-derive`
+is in the Linux tree only. `hkdf` 0.13.0, which the review of tasks 1.1a to
+1.4 removed from the core, is back in the lock under `age` and `age-core`;
+the core's own code still does not use it.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -273,6 +373,18 @@ SQLCipher uses the system's crypto library: OpenSSL's `libcrypto` on Linux
 libtomcrypt files in `sqlcipher-src` are compiled only for WebAssembly.
 SQLite has no network code. None opens a connection.
 
+Task 1.6b: `age` (with `age-core`, `x25519-dalek`, `curve25519-dalek`,
+`bech32`, `secrecy`, `hpke` and the curve and post-quantum crates under it)
+generates the document key, and from task 1.7 encrypts and decrypts every
+document, so it is vault code; note 0010 says what it wipes and what stays.
+Its feature `plugin`, which starts other programs, is off. `i18n-embed`,
+`fluent` and `rust-embed` carry `age`'s error messages: in a debug build
+`rust-embed` reads them at run time from `age`'s own source folder (its
+feature `debug-embed` is off); a release build has them compiled in. Those
+are translation files, not vault data. `futures` comes through
+`cookie-factory`'s default feature `async`, and `pin-project` with `age`'s
+stream types. None opens a connection.
+
 Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
 the direct line changes no code path. Removing `hkdf` removes one crate from
 the vault code. None of the changes opens a connection.
@@ -293,10 +405,14 @@ the vault code. None of the changes opens a connection.
   (note 0010 lists it as residue).
 - `age` 0.12.1 and `serde_json` 1.0.154: refused by `just audit` (the stage
   plan's table).
+- `age` with `default-features = false` (task 1.6b): without `legacy`,
+  0.13.0 neither generates nor encrypts to X25519 keys, the format this
+  stage decided on.
 
 ## What changes because of it
 
 The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
 `[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`,
-`deny.toml` (the exception for `sqlcipher-src`, task 1.5a), and the rows of
-`docs/plan.md` section 4. The owner sees nothing.
+`deny.toml` (the exception for `sqlcipher-src`, task 1.5a),
+`docs/decisions/young-versions.txt` (the line for `p521`, task 1.6b) and the
+rows of `docs/plan.md` section 4. The owner sees nothing.

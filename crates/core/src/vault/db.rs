@@ -6,14 +6,6 @@
 //! the database are numbered files in `crates/core/migrations/`, applied in order, each in one
 //! transaction, tracked by `PRAGMA user_version`. The database holds the vault identifier and
 //! key generation, so a header and a database from different vaults are detected.
-// The settings and the log (task 1.5b) and the vault functions (task 1.6b) are the first users
-// outside tests; once every item here is used, this expectation is unfulfilled and must be
-// removed.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by tasks 1.5b and 1.6b")
-)]
-
 use std::path::Path;
 
 use rusqlite::OptionalExtension;
@@ -30,6 +22,13 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Migration {
     pub number: u32,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read only by the test every_migration_file_is_listed_in_order"
+        )
+    )]
     pub name: &'static str,
     pub sql: &'static str,
 }
@@ -49,7 +48,7 @@ pub(crate) const NOT_SQLITE: i32 = -1;
 pub(crate) const SETTING_DIFFERS: i32 = -2;
 /// An integrity check failed.
 // `verify` (task 1.7) is its first user; remove this when clippy reports it unfulfilled.
-#[cfg_attr(test, expect(dead_code, reason = "first used by task 1.7"))]
+#[expect(dead_code, reason = "first used by task 1.7")]
 pub(crate) const INTEGRITY: i32 = -3;
 
 /// SQLite's result code when a file is not a database, as after a wrong key.

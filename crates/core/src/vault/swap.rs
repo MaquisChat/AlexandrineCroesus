@@ -29,8 +29,8 @@ pub(crate) const MARKER: &str = "COMPLETE";
 pub(crate) const IGNORED: [&str; 2] = ["vault.lock", ".DS_Store"];
 
 /// The suffixes of N, O and T.
-const NEW: &str = ".rotating";
-const OLD: &str = ".old";
+pub(crate) const NEW: &str = ".rotating";
+pub(crate) const OLD: &str = ".old";
 const TRASH: &str = ".trash";
 
 /// What a repair did.
@@ -91,16 +91,16 @@ pub(crate) fn refuse_real_in_debug(paths: &VaultPaths) -> Result<()> {
 }
 
 /// What `install` does with the folder it replaces.
-// Create (task 1.6b) is the first user outside tests; remove this when clippy reports it
-// unfulfilled.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.6b")
-)]
 pub(crate) enum OldFolder<'a> {
     /// Delete it once the new folder is in place.
     Discard,
     /// Keep it whole under this path; the folder that holds the path is created if missing.
+    // Restore (task 1.8b) is the first user outside tests; remove this when clippy reports it
+    // unfulfilled.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used outside tests by task 1.8b")
+    )]
     KeepAs(&'a Path),
 }
 
@@ -113,10 +113,6 @@ pub(crate) enum OldFolder<'a> {
 /// 4. if O exists, O → T or O → `dest`: the commit (point `swap.committed`); when R was
 ///    absent, step 3 was the commit;
 /// 5. T deleted, `R/COMPLETE` removed, R flushed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.6b")
-)]
 pub(crate) fn install(paths: &VaultPaths, _held: &SwapLock, old: OldFolder<'_>) -> Result<()> {
     let root = paths.root();
     let parent = parent_of(root);
@@ -261,7 +257,7 @@ fn io_error(op: &'static str, e: io::Error) -> Error {
 }
 
 /// Something (a folder, a file or a link) is at `path`.
-fn exists(path: &Path) -> Result<bool> {
+pub(crate) fn exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e)
