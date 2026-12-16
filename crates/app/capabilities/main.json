@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The main window may call nothing. Stage 3 lists its commands here one by one.",
+  "windows": ["main"],
+  "permissions": []
+}

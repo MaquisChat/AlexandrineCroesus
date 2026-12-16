@@ -1,0 +1,19 @@
+{
+  "productName": "Croesus",
+  "identifier": "local.croesus.desktop",
+  "build": { "frontendDist": "../../ui/dist" },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [{ "label": "main", "title": "Croesus", "width": 1100, "height": 760 }],
+    "security": {
+      "csp": "default-src 'self'",
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": ["app"],
+    "icon": ["icons/icon.png"],
+    "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" }
+  }
+}

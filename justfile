@@ -19,7 +19,8 @@ test:
     pnpm --dir ui run test
 
 # Format check, clippy with warnings as errors, TypeScript type check.
-lint:
+# Needs the built interface: clippy compiles the app shell, which embeds ui/dist/.
+lint: ui-build
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     pnpm --dir ui run typecheck
@@ -31,6 +32,27 @@ fmt:
 # Build the interface bundle and the command-line tool.
 build: ui-build
     cargo build --locked --release --package croesus-cli
+
+# Build the window app for this machine (a .app bundle on a Mac).
+build-app: ui-build
+    TAURI_APP_PATH=crates/app ui/node_modules/.bin/tauri build {{ if os() == "macos" { "--target universal-apple-darwin --bundles app" } else { "" } }} -- --locked
+
+# Start the built app on a virtual display; it must stay up ten seconds and load the bundled page (Linux).
+smoke-app:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    out="$(mktemp)"
+    xvfb-run -a timeout 10 target/release/croesus-app > "$out"
+    status=$?
+    if [ "$status" -ne 124 ]; then
+        echo "smoke-app: the app stopped early with status $status" >&2
+        exit 1
+    fi
+    if ! grep -qx 'croesus-app: page loaded tauri://localhost/' "$out"; then
+        echo "smoke-app: the bundled page did not load" >&2
+        exit 1
+    fi
+    echo "smoke-app: the window stayed up for ten seconds and loaded the bundled page"
 
 # Run the app in development mode against a fresh invented vault.
 dev:

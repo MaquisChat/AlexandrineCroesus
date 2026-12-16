@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/fixturegen"]
+members = ["crates/core", "crates/cli", "crates/fixturegen", "crates/app"]
 default-members = ["crates/core", "crates/cli", "crates/fixturegen"]
 
 [workspace.package]
@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 croesus-core = { path = "crates/core" }
 sha2 = "=0.11.1"
+tauri = "=2.13.0"
+tauri-build = "=2.8.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

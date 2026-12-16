@@ -799,7 +799,7 @@ As built (note 0008), the workflow also sets `CROESUS_DEFAULT_BRANCH: ${{ github
 - Consumes: `ui/dist/` (0.3); `just guards` (0.1b).
 - Produces: binary `croesus-app` (product name `Croesus`, bundle identifier `local.croesus.desktop`), which prints `croesus-app: page loaded <address>` on standard output each time a page finishes loading; targets `just build-app` and `just smoke-app` (this task adds both; `smoke-app` is new to `docs/plan.md` 5.2).
 
-- [ ] **Step 1: Write the failing test.** The test is a smoke run. Add to the `justfile`, and change the `lint` header to `lint: ui-build` (clippy now compiles the shell, which embeds `ui/dist/`):
+- [x] **Step 1: Write the failing test.** The test is a smoke run. Add to the `justfile`, and change the `lint` header to `lint: ui-build` (clippy now compiles the shell, which embeds `ui/dist/`):
 ```just
 # Build the window app for this machine (a .app bundle on a Mac).
 build-app: ui-build
@@ -821,8 +821,8 @@ smoke-app:
     fi
     echo "smoke-app: the window stayed up for ten seconds and loaded the bundled page"
 ```
-- [ ] **Step 2: Run it and see it fail** — `just smoke-app`. Expected: `smoke-app: the app stopped early with status 127`.
-- [ ] **Step 3: Write the crate and its settings** (all ran on Linux; the `macOS` block and the Mac half of `build-app` are unconfirmed until task 0.8). In the root `Cargo.toml` add `"crates/app"` to `members` only, and `tauri = "=2.13.0"` and `tauri-build = "=2.8.0"` to `[workspace.dependencies]`. `crates/app/Cargo.toml` has the same `[package]` lines as core with `name = "croesus-app"`, `[build-dependencies] tauri-build = { workspace = true }`, `[dependencies] tauri = { workspace = true }` (default features) and the `[lints]` table. `crates/app/build.rs` calls `tauri_build::build()`. `crates/app/tauri.conf.json`:
+- [x] **Step 2: Run it and see it fail** — `just smoke-app`. Expected: `smoke-app: the app stopped early with status 127`.
+- [x] **Step 3: Write the crate and its settings** (all ran on Linux; the `macOS` block and the Mac half of `build-app` are unconfirmed until task 0.8). In the root `Cargo.toml` add `"crates/app"` to `members` only, and `tauri = "=2.13.0"` and `tauri-build = "=2.8.0"` to `[workspace.dependencies]`. `crates/app/Cargo.toml` has the same `[package]` lines as core with `name = "croesus-app"`, `[build-dependencies] tauri-build = { workspace = true }`, `[dependencies] tauri = { workspace = true }` (default features) and the `[lints]` table. `crates/app/build.rs` calls `tauri_build::build()`. `crates/app/tauri.conf.json`:
 ```json
 {
   "productName": "Croesus",
@@ -857,13 +857,13 @@ fn main() {
 }
 ```
 The icon: `scripts/make-placeholder-icon.mjs` takes the output path as its one argument and writes a PNG of 512 × 512 pixels, 8-bit RGBA (header bytes after the two sizes: 8, 6, 0, 0, 0), every pixel `1F 3A 5F FF`, each row preceded by filter byte 0, one data block made with `deflateSync(raw, { level: 9 })`, block checksums from `crc32`, both imported from `node:zlib`. Run it once with `pnpm --dir ui exec node ../scripts/make-placeholder-icon.mjs ../crates/app/icons/icon.png` and commit the picture (ran: 1,821 bytes; the build fails without an RGBA icon).
-- [ ] **Step 4: Lock the versions.**
+- [x] **Step 4: Lock the versions.**
   1. Add `"@tauri-apps/cli": "2.13.0"` to `devDependencies` in `ui/package.json` and run `pnpm --dir ui install`. Before the date above pnpm refuses with `ERR_PNPM_NO_MATURE_MATCHING_VERSION` (ran). The package has no install script; its program arrives as an optional package for the machine's own system.
   2. Run `cargo fetch` once without `--locked`. It adds about 400 packages to `Cargo.lock` at their newest versions.
   3. Run `just guards`. For every `try:` line, run the printed `cargo update -p NAME@VERSION --precise OLDER`. Repeat until no `try:` line is left. (Ran with a cutoff of 2026-11-28T14:00:00Z: 33 versions moved back this way; crates released together, such as `serde`, `serde_core` and `serde_derive`, move together.)
   4. A line `no older version in the … series qualifies` means waiting. On 2026-12-11 there were two cases: `windows-link` and `windows-sys` 0.101.0 (published 2026-11-30T18:04:42Z), and `pin-project-lite` 0.2.19 (published 2026-12-02T16:29:14Z; every earlier 0.2 version is withdrawn, and it is in the graph on all three targets). So `just guards` cannot pass before **2026-12-16T16:29:14Z** unless one of them is a security fix. Check the advisory database (`cargo audit` reads it from github.com/rustsec/advisory-db). If no published advisory is fixed by that exact version, do not write an exception: wait, and work on 0.5a, 0.5b and 0.6 meanwhile.
-- [ ] **Step 5: Run it and see it pass** — `just build-app` (about two minutes cold; the program is `target/release/croesus-app`), then `just smoke-app` prints `smoke-app: the window stayed up for ten seconds and loaded the bundled page`. `just lint`, `just test` and `just guards` pass. (Ran: a screenshot of the virtual display showed "Croesus" and "Empty shell." under this content policy.)
-- [ ] **Step 6: Commit.** Write `docs/decisions/0005-app-shell-lock.md`: decisions D6 to D10; `tauri`, `tauri-build` and `@tauri-apps/cli` with their publication dates; how many packages each lock file gained; every version moved back in step 4 with the version skipped and its publication date; anything waited for; and that nothing added touches keys or the network. In `docs/plan.md` add the row `just smoke-app` — "Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux)" to section 5.2, set the `@tauri-apps/cli` row in section 4 to the date you ran it, and tick 0.4. Then `git add Cargo.toml Cargo.lock crates/app ui/package.json ui/pnpm-lock.yaml scripts/make-placeholder-icon.mjs justfile docs/decisions/0005-app-shell-lock.md docs/plan.md` and `git commit -m "Add the bare app shell with a strict content policy and no commands"`.
+- [x] **Step 5: Run it and see it pass** — `just build-app` (about two minutes cold; the program is `target/release/croesus-app`), then `just smoke-app` prints `smoke-app: the window stayed up for ten seconds and loaded the bundled page`. `just lint`, `just test` and `just guards` pass. (Ran: a screenshot of the virtual display showed "Croesus" and "Empty shell." under this content policy.)
+- [x] **Step 6: Commit.** Write `docs/decisions/0005-app-shell-lock.md`: decisions D6 to D10; `tauri`, `tauri-build` and `@tauri-apps/cli` with their publication dates; how many packages each lock file gained; every version moved back in step 4 with the version skipped and its publication date; anything waited for; and that nothing added touches keys or the network. In `docs/plan.md` add the row `just smoke-app` — "Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux)" to section 5.2, set the `@tauri-apps/cli` row in section 4 to the date you ran it, and tick 0.4. Then `git add Cargo.toml Cargo.lock crates/app ui/package.json ui/pnpm-lock.yaml scripts/make-placeholder-icon.mjs justfile docs/decisions/0005-app-shell-lock.md docs/plan.md` and `git commit -m "Add the bare app shell with a strict content policy and no commands"`.
 
 ### Task 0.5c: Guard on the network boundary
 Needs task 0.4: the guard asks cargo about `croesus-app`.

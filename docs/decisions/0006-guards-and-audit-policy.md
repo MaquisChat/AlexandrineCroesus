@@ -51,7 +51,7 @@ as much as changing a lock file does.
   hybrid-array, libc, typenum) offers both. The plan listed five more
   (`Apache-2.0 WITH LLVM-exception`, `BSD-3-Clause`, `MPL-2.0`, `Unicode-3.0`,
   `Zlib`) for the app shell's graph; each is added, with the crates that need
-  it, when task 0.4 brings that graph in. The workspace's own crates are not
+  it, when task 0.4 brings that graph in. (Done the same day: note 0005.) The workspace's own crates are not
   published and are exempt.
 - *Bans.* Ten networking crates are refused anywhere in the graph (reqwest,
   hyper, ureq, curl, isahc, attohttpc, surf, minreq, tungstenite,

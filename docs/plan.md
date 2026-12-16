@@ -200,7 +200,7 @@ Nothing in this table has been run on a Mac yet.
 | `vite` / `@vitejs/plugin-react` | 8.4.0 / 6.3.0 | 2026-11-26 / 2026-11-09 | Ran here |
 | `typescript` | 7.0.2 | 2026-07-08 | Ran here (`tsc --noEmit`) |
 | `vitest` / `jsdom` / `@testing-library/react` | 5.1.2 / 27.4.0 / 16.3.3 | | Ran here: one component test passed |
-| `@tauri-apps/cli`, `@tauri-apps/api` | 2.13.0 | 2026-11-28 | Looked up only. Lockable from 2026-12-12. |
+| `@tauri-apps/cli`, `@tauri-apps/api` | 2.13.0 | 2026-11-28 | `@tauri-apps/cli` locked and ran on 2026-12-16 (task 0.4, note 0005): built the shell and passed the smoke run. `@tauri-apps/api` looked up only (stage 3). |
 | `echarts` | 6.1.0 | 2026-05-19 | Looked up only (check 5) |
 | Playwright | whatever the build machine has | | The cloud machine ships 1.63.0 with its own Chromium and cannot download another. Lock `@playwright/test` to the machine's version and read the browser path from `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when set. |
 
@@ -249,15 +249,17 @@ It may not change one without a decision note and a matching edit here.
 
 | Target | Does |
 |---|---|
-| `just setup` | Installs locked dependencies for Rust and the interface. Changes no lock file. |
+| `just setup` | Installs locked dependencies for Rust and the interface and switches on the commit hook. Changes no lock file. |
 | `just test` | Rust tests for core, cli and fixturegen; interface unit tests |
-| `just lint` | `cargo fmt --check`, `cargo clippy -D warnings`, TypeScript type check |
+| `just lint` | `cargo fmt --check`, `cargo clippy -D warnings` (whole workspace, app shell included, so it builds the interface bundle first), TypeScript type check |
 | `just fmt` | Formats everything |
-| `just guards` | Every `scripts/check-*.sh` |
+| `just guards` | Proves every guard on planted violations, then runs every `scripts/check-*.sh` |
 | `just audit` | `cargo deny check`, `cargo audit` |
+| `just lock-report` | Every locked package with the time it was published, for decision notes |
 | `just fixtures` / `just fixtures-check` | Regenerates `fixtures/`; regenerates into a temporary folder and compares |
 | `just build` | Builds the interface bundle and the command-line tool |
 | `just build-app` | Builds the window app for the current machine |
+| `just smoke-app` | Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux) |
 | `just dev` | Runs the app in development mode against a fresh invented vault |
 | `just e2e` | Browser tests against the test server (stage 3) |
 | `just ci` | `lint`, `test`, `guards`, `audit`, `fixtures-check`: what runs on every push |
@@ -420,7 +422,7 @@ an empty app opens on the owner's Mac.
   Files: `ui/` (`package.json`, `pnpm-lock.yaml`, `.npmrc`, `vite.config.ts`, `tsconfig.json`, `index.html`, `src/`).
   Proves it: `just test` runs one component test; `just build` writes `ui/dist/`.
   Done when: install scripts are off, the lock file is honoured, and the bundle check finds no outside address beyond the allowed inert strings.
-- [ ] **0.4 Bare app shell.**
+- [x] **0.4 Bare app shell.**
   Files: `crates/app/` (`Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `icons/`, `src/main.rs`).
   Proves it: `just build-app`; a smoke run under a virtual display stays up for ten seconds.
   Done when: the window shows the bundled page, with a strict content policy, no commands, no plug-ins.
