@@ -42,10 +42,6 @@ impl Passphrase {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used outside tests by task 1.2")
-    )]
     pub(crate) fn expose(&self) -> &[u8] {
         self.text.as_bytes()
     }

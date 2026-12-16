@@ -184,7 +184,8 @@ Nothing in this table has been run on a Mac yet.
 | `just` | 1.21 or newer | | Ran here (1.21.0 from Ubuntu). Use only features that exist in 1.21. |
 | `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. Locked 2026-12-16 (note 0005); the whole lock passed the 14-day rule only from 2026-12-16T16:29:14Z, because of `pin-project-lite`. Needs `icons/icon.png` (RGBA) or the build fails. |
 | `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Ran here. Reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` on Linux. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
-| `argon2` | =0.6.0 | 2026-08-27 | Ran here: 64 MiB, 3 passes, 4 lanes took about 0.15 s |
+| `argon2` | =0.6.0 | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). |
+| `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
 | `chacha20poly1305` | =0.11.0 | 2026-06-28 | Ran here: XChaCha20-Poly1305 with associated data |
 | `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | Ran here |
 | `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
@@ -455,7 +456,7 @@ passphrase and a tampered header both fail; a security review is done.
 
 - [ ] **1.1 Secret types and passphrases.** `vault/secret.rs`, `vault/passphrase.rs`, `data/wordlists/`. Wiped on drop; NFC; six-word generator; a strength floor for self-chosen passphrases.
   Proves it: unit tests, including two keyboard forms of the same accented passphrase.
-- [ ] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
+- [x] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
   Proves it: settings below the floor or above the ceiling are refused before any hashing.
 - [ ] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
   Proves it: changing any header field makes unlock fail; an interrupted write leaves a usable header.

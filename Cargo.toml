@@ -10,7 +10,9 @@ rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
+argon2 = "=0.6.0"
 croesus-core = { path = "crates/core" }
+libc = "=0.2.191"
 rand = "=0.10.4"
 sha2 = "=0.11.1"
 tauri = "=2.13.0"
@@ -22,3 +24,9 @@ zxcvbn = "=3.1.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# Tests hash at the real Argon2id floor: 0.13 s per hash optimised, 1.8 s without (note 0010).
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

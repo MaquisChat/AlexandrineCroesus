@@ -23,6 +23,8 @@ Publication times as the crates.io index gave them on the day of the task
 | `rand` | 0.10.4 | 2026-11-15T13:54:26Z | `rand::rngs::SysRng`, the operating system's randomness | 1.1a |
 | `unicode-normalization` | 0.1.26 | 2026-10-16T23:28:29Z | NFC | 1.1a |
 | `zxcvbn` | 3.1.1 | 2026-04-24T16:38:30Z | Strength floor for typed passphrases | 1.1a |
+| `argon2` | 0.6.0 | 2026-08-27T16:54:18Z | Key A (Argon2id) | 1.2 |
+| `libc` | 0.2.191 | 2026-10-16T22:56:46Z | Not in plan section 4 until this task. Physical memory size (`sysconf`); the core-file limit (task 1.10) | 1.2 |
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b.
@@ -71,9 +73,40 @@ Already in the lock and now also used by the core: `getrandom` 0.4.3 (under
 `chrono` 0.4.45 is unmaintained (RUSTSEC-2026-0543), as in stage 0. No
 licence was added to `deny.toml`.
 
+## Task 1.2: what the lock gained
+
+`Cargo.lock` went from 428 packages to 435 (7 new). `libc` 0.2.191 was
+already in the lock (under `getrandom` and others); `argon2` brings its
+default features (`alloc`, `getrandom`, `password-hash`), as the plan's line
+`argon2 = "=0.6.0"` asks. `cargo fetch` chose `ctutils` 0.4.9
+(2026-12-06T20:20:55Z, too young); `just guards` printed one `try:` line and
+`cargo update -p ctutils@0.4.9 --precise 0.4.8` moved it back. The second run
+printed none.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| argon2 | 0.6.0 | 2026-08-27 | MIT OR Apache-2.0 |
+| base64ct | 1.8.3 | 2026-01-12 | Apache-2.0 OR MIT |
+| blake2 | 0.11.0 | 2026-08-26 | MIT OR Apache-2.0 |
+| cmov | 0.5.4 | 2026-05-28 | Apache-2.0 OR MIT |
+| ctutils | 0.4.8 | 2026-11-02 | Apache-2.0 OR MIT |
+| password-hash | 0.6.1 | 2026-04-08 | MIT OR Apache-2.0 |
+| phc | 0.6.1 | 2026-03-09 | Apache-2.0 OR MIT |
+
+`digest` 0.11.3 now also uses `ctutils`. `just audit` ended `advisories ok,
+bans ok, licenses ok, sources ok`; `cargo audit` found no vulnerability and
+printed the same single warning as in task 1.1a (`chrono` 0.4.45,
+RUSTSEC-2026-0543, unmaintained), not silenced. No licence was added to
+`deny.toml`.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
 system's randomness through `getrandom`; `zeroize` wipes key material;
 `unicode-normalization` and `zxcvbn` see the passphrase (note 0010 says what
 `zxcvbn` keeps). None opens a connection.
+
+Task 1.2: `argon2` (with `blake2`, `password-hash`, `phc`, `base64ct`,
+`ctutils`, `cmov`) turns the passphrase into key A, so it is vault code; note
+0010 says which of its state it leaves unwiped. `libc` is called once, for
+`sysconf`. None opens a connection.

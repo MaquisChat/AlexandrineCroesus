@@ -284,7 +284,7 @@ pub(crate) fn physical_memory_kib() -> Option<u64>;               // libc::sysco
 pub(crate) fn memory_cap_kib(physical_kib: Option<u64>) -> u32;   // min(1_048_576, physical / 8), never below 65_536; None -> 65_536
 pub(crate) fn calibrate_with(cap_kib: u32, measure: &mut dyn FnMut(&KdfParams) -> Result<std::time::Duration>) -> Result<KdfParams>;
 ```
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 #[test] fn key_a_known_answer() { assert_eq!(to_hex(derive_key_a(&Passphrase::new(P1), &seq(0x10), &KdfParams::FLOOR).unwrap().expose()),
     "342d29cfd10c3e96f53760475b325fac1e179a6253deff9fec5f514d4be0bcf0"); }
@@ -307,8 +307,8 @@ pub(crate) fn calibrate_with(cap_kib: u32, measure: &mut dyn FnMut(&KdfParams) -
     assert_eq!(run(1_048_576, &|_| 700), KdfParams::FLOOR); }
 #[test] fn real_calibration_stays_between_floor_and_ceiling() { calibrate().unwrap().check().unwrap(); }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::kdf` does not compile: `cannot find function `derive_key_a` in this scope` (E0425), and the same kind of error for `KdfParams` and the other names.
-- [ ] **Step 3: Implement the Produces list in `kdf.rs`.** Hashing: `argon2::Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(memory_kib, passes, lanes, Some(32))?)` then `hash_password_into(passphrase, salt, &mut out)`; never `Params::default()` or `Argon2::default()`. An error from the library after `check()` has passed becomes `Error::KdfFailed`. `calibrate()` is `calibrate_with(memory_cap_kib(physical_memory_kib()), …)` timing one real hash of a fixed dummy passphrase. `calibrate_with`:
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::kdf` does not compile: `cannot find function `derive_key_a` in this scope` (E0425), and the same kind of error for `KdfParams` and the other names.
+- [x] **Step 3: Implement the Produces list in `kdf.rs`.** Hashing: `argon2::Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(memory_kib, passes, lanes, Some(32))?)` then `hash_password_into(passphrase, salt, &mut out)`; never `Params::default()` or `Argon2::default()`. An error from the library after `check()` has passed becomes `Error::KdfFailed`. `calibrate()` is `calibrate_with(memory_cap_kib(physical_memory_kib()), …)` timing one real hash of a fixed dummy passphrase. `calibrate_with`:
 ```text
 1. p = FLOOR; t = measure(p).
 2. While t < 500 ms and p.memory_kib × 2 <= cap: q = p with memory doubled; tq = measure(q).
@@ -323,8 +323,8 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 ```
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::kdf`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add passphrase hashing with floor, ceiling and calibration"`
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::kdf`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add passphrase hashing with floor, ceiling and calibration"`
 
 ### Task 1.3a: Sub-keys and wrapped keys
 **Files:**

@@ -29,6 +29,11 @@ commit carries it.
   only**, and is 15.0 (`zxcvbn` `guesses_log10`), the planner's choice; the
   owner may change it. A generated passphrase carries 77 bits by construction
   and is exempt; only a generated one can be read back (`reveal_generated`).
+- **2026-12-16, task 1.2. Test builds optimise `argon2` and `blake2`.**
+  Reason: tests hash at the real floor; 0.13 s instead of 1.8 s per hash.
+- **2026-12-16, task 1.2. Unsafe code is allowed in exactly three functions**
+  (`physical_memory_kib`, `harden_process`, `core_dump_limit`), each a single
+  `libc` call with a `SAFETY` line; the workspace lint stays `deny`.
 
 ## Why
 
@@ -46,7 +51,9 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 ## What changes because of it
 
 `crates/core/src/error.rs` and `crates/core/src/vault/` (`mod.rs`,
-`secret.rs`, `passphrase.rs`, `testkit.rs`). The owner sees nothing yet.
+`secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2); the two
+`[profile.dev.package.*]` tables in the root `Cargo.toml`. The owner sees
+nothing yet.
 
 ## Dated lines
 
@@ -62,3 +69,18 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
   characters) and does not wipe them. The check runs only when a passphrase
   is being set. `Passphrase` itself sizes its buffer before normalising, so it
   never grows and leaves no unwiped copy.
+- 2026-12-16, task 1.2: `kdf.rs` uses `Passphrase::expose`, so its
+  `expect(dead_code)` is gone; the one on `secret.rs` stays (`random`,
+  `random_array`, `to_hex` and `from_hex` are still used only by tests).
+  Measured on the cloud machine: one hash at the floor 0.135 s in a test
+  build; `calibrate()` chose 262,144 KiB, 3 passes, 4 lanes (cap 1,048,576 KiB
+  of 16,473,156 KiB physical) in 1.07 s.
+- 2026-12-16, task 1.2, for the review (1.12 item 7): `argon2` 0.6.0 as
+  locked (its default features, no `zeroize`) does not wipe its own state.
+  Read in its source that day: without the `zeroize` feature the first hash of
+  the inputs (64 bytes) and the XOR of the last blocks (1 KiB) stay on the
+  stack; with or without it the memory blocks (`memory_kib` KiB) are freed
+  unwiped. Any of the three gives key A without the passphrase. Not changed here, because the plan
+  locks the line `argon2 = "=0.6.0"`; the review decides between turning on
+  `zeroize` and hashing into memory the core wipes
+  (`hash_password_into_with_memory`).
