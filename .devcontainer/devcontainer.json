@@ -1,9 +1,9 @@
 {
   "name": "Croesus build machine (Ubuntu 24.04)",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae",
   "features": {
-    "ghcr.io/devcontainers/features/rust:1": { "version": "1.97.0", "profile": "minimal", "components": "rustfmt,clippy" },
-    "ghcr.io/devcontainers/features/node:2": { "version": "22", "pnpmVersion": "10.28.0" }
+    "ghcr.io/devcontainers/features/rust@sha256:c0ec86ca53160fc71bbf9810d9c87848bf57d235c926e02f56d86da9601928d2": { "version": "1.97.0", "profile": "minimal", "components": "rustfmt,clippy" },
+    "ghcr.io/devcontainers/features/node@sha256:20ac718cc67e7999a9d3fbb8387f1a3a5d53ecbd41fe7c075ebadb8e9b431b17": { "version": "22", "pnpmVersion": "10.28.0" }
   },
   "postCreateCommand": "bash scripts/setup-linux.sh && just setup"
 }

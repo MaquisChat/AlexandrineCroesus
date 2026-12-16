@@ -432,7 +432,7 @@ an empty app opens on the owner's Mac.
   Files: `crates/fixturegen/`, `fixtures/README.md`, `fixtures/manifest.json`.
   Proves it: `just fixtures-check`; a test shows the same seed gives identical bytes.
   Done when: the generator, its name tables, marker strings and the manifest exist. Bank files come in stage 2.
-- [ ] **0.7 Checks on every push.**
+- [x] **0.7 Checks on every push.**
   Files: `.github/workflows/ci.yml`, a decision note recording each pinned action revision.
   Proves it: a push runs `just ci` on Linux and it passes.
   Done when: the workflow has read-only access and every action is pinned to a full revision.

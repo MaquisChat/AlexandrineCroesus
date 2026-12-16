@@ -63,3 +63,24 @@ catches a push made from a machine where someone skipped it.
 
 Every push now shows a green or red mark on GitHub. Changing either workflow
 needs a note.
+
+## 2026-12-16: what the first runs showed
+
+- `ci`, run 49836067537 on commit `ee30e31`: green in about a minute and a
+  quarter.
+- `devcontainer`, run 49836142405, started by hand: green in under three
+  minutes. Inside the container: rustc 1.97.0, Node 22.24.0, pnpm 10.28.0,
+  just 1.21.0, cargo-deny 0.22.0, cargo-audit 0.23.0; every test, guard and
+  audit passed.
+- The container is now pinned by digest instead of by tag:
+  - base image `mcr.microsoft.com/devcontainers/base:ubuntu-24.04`, a
+    multi-system image index,
+    `sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae`;
+  - feature `rust` 1.6.1,
+    `sha256:c0ec86ca53160fc71bbf9810d9c87848bf57d235c926e02f56d86da9601928d2`;
+  - feature `node` 2.1.2,
+    `sha256:20ac718cc67e7999a9d3fbb8387f1a3a5d53ecbd41fe7c075ebadb8e9b431b17`.
+
+  The digests were read from the registries on 2026-12-16 and match what the
+  green run used (the run's log names the base image digest and both feature
+  versions). This settles decision D18's "tags to be replaced by digests".

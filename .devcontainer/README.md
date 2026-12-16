@@ -7,9 +7,14 @@ testing Croesus: Ubuntu 24.04, Rust 1.97.0, Node 22 and pnpm 10.28.0, then
 Opening it downloads a base image from Microsoft's container registry
 (`mcr.microsoft.com`) and two "features" from GitHub's (`ghcr.io`).
 
-**Status:** checked by the hand-started workflow `devcontainer` (see
-`.github/workflows/devcontainer.yml` and `docs/decisions/`). Until that
-workflow has run green, treat this file as unconfirmed.
+**Status:** confirmed on 2026-12-16. The hand-started workflow `devcontainer`
+(`.github/workflows/devcontainer.yml`) built this container on a fresh GitHub
+machine and ran `just ci` inside it, green. The base image and both features
+are now pinned to the digests that run used (base image index
+`sha256:d94c97dd…`, rust feature 1.6.1, node feature 2.1.2; full digests in
+`devcontainer.json` and `docs/decisions/0008-ci-workflow.md`). To move to
+newer ones, change the digests, start the workflow by hand, and record the
+result in a decision note.
 
 To use it: open the repository in an editor that supports development
 containers (for example VS Code with the Dev Containers extension), choose
