@@ -1,4 +1,4 @@
-# UNCONFIRMED UNTIL THE FIRST RUN: nothing below had run on a Mac when this file was written.
+# First ran green on 2026-12-16 (note 0009).
 # Started by hand (or by a tag starting v). Changing this file needs a note in docs/decisions/.
 name: mac-build
 on:

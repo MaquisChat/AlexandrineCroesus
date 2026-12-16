@@ -47,18 +47,45 @@ bytes).
 
 ## Unconfirmed until the first run
 
-Nothing below had run on a Mac when this note was written:
+Nothing below had run on a Mac when this note was written. Struck points
+were confirmed by the first run (next section).
 
-- the machine name `macos-26` and what it has installed (Node 22, rustup,
-  Apple's command-line tools, Rosetta);
-- `scripts/setup-mac.sh`;
-- the Mac half of `just build-app` (`--target universal-apple-darwin
-  --bundles app`), read in the Tauri 2.13.0 command-line source, not run;
-- the bundle path `target/universal-apple-darwin/release/bundle/macos/Croesus.app`;
-- signing without a certificate, and `codesign --verify` accepting it;
-- whether a window can start on the build machine, for each chip, and the
-  page address there;
+- ~~the machine name `macos-26` and what it has installed (Node 22, rustup,
+  Apple's command-line tools, Rosetta)~~;
+- ~~`scripts/setup-mac.sh`~~;
+- ~~the Mac half of `just build-app` (`--target universal-apple-darwin
+  --bundles app`), read in the Tauri 2.13.0 command-line source, not run~~;
+- ~~the bundle path `target/universal-apple-darwin/release/bundle/macos/Croesus.app`~~;
+- ~~signing without a certificate, and `codesign --verify` accepting it~~;
+- ~~whether a window can start on the build machine, for each chip, and the
+  page address there~~;
 - whether a downloaded build opens on the owner's Mac (design check 3).
+  Still open: only the owner can confirm it (task 0.8 step 7).
+
+## 2026-12-16: the first run
+
+Run 49848237734 on commit c011ad2 was green at the first attempt, in about
+four and a half minutes. What its log shows:
+
+- the machine was the image `macos-26-arm64`, version 20261207.0551.1; Node
+  22.23.5 came from the machine's cache; pnpm 10.28.0 installed the
+  interface from the lock without changes;
+- `scripts/setup-mac.sh` printed "installed just 1.21.0" after the checksum
+  matched;
+- `just build-app` built both halves (about two minutes, then a minute and
+  a half) and made the bundle at the expected path;
+- `lipo -archs` printed `x86_64 arm64`;
+- `codesign --verify --deep --strict` printed "valid on disk" and
+  "satisfies its Designated Requirement" for the ad-hoc signature;
+- the smoke step started each half for ten seconds, the Intel half through
+  Rosetta, and each printed `croesus-app: page loaded tauri://localhost/`,
+  so the page address on a Mac is `tauri://localhost/`;
+- the zipped app (SHA-256 `5cc589fa…55640`, printed in the log and saved
+  beside the zip) was kept as the download `Croesus-mac-<commit>`.
+
+Nothing needed correcting. The notice at the top of `scripts/setup-mac.sh`
+and the "UNCONFIRMED" line at the top of the workflow were replaced by one
+line each saying when they first ran.
 
 ## Why
 

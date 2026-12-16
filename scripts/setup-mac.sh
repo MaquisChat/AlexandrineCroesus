@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# NOT YET RUN ON A MAC. Written on Linux; docs/plans/stage-0-foundations.md task 0.8 runs it for the
-# first time on GitHub's Mac build machine and corrects it. Remove this notice only after it has run cleanly.
+# First ran cleanly on GitHub's Mac build machine on 2026-12-16 (note 0009).
 # Prepares a Mac to build Croesus. Expects Apple's command-line developer tools, rustup and Node 22.
 set -euo pipefail
 [ "$(uname -s)" = "Darwin" ] || { echo "setup-mac: this script is for macOS." >&2; exit 1; }
