@@ -979,7 +979,7 @@ When the root was absent, the rename of the staged folder into place is itself t
 
 ### Task 1.6c: Recover, change passphrase, replace the recovery key
 **Files:**
-- Modify: `crates/core/src/vault/mod.rs` (the three functions below; `PassphraseChanged` and `EARLIER_COPIES_WARNING` join the `pub use session::…` line), `crates/core/src/vault/session.rs`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.6)
+- Modify: `crates/core/src/vault/mod.rs` (the three functions below; `PassphraseChanged` and `EARLIER_COPIES_WARNING` join the `pub use session::…` line; `unlock_with` split into the steps it now shares with `recover_at`), `crates/core/src/vault/session.rs`, `crates/core/src/vault/header.rs` (its module-wide dead-code expectation, fulfilled once `retire_previous` is used), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.6)
 - Test: unit tests in `session.rs`
 
 **Interfaces:**
@@ -996,17 +996,21 @@ pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not prote
 impl VaultSession {
     pub fn change_passphrase(&mut self, reauth: &Reauth, new: &Passphrase, now: OffsetDateTime) -> Result<PassphraseChanged>;
     pub fn replace_recovery_key(&mut self, reauth: &Reauth, now: OffsetDateTime) -> Result<RecoveryKey>; }
+// Steps 2 to 4 of the pattern below, shared by the three (task 1.6c): returns the header as vault.json holds it.
+pub(super) struct NewKeys<'a> { pub passphrase: Option<&'a SecretBytes<32>>, pub recovery: Option<&'a SecretBytes<32>> }
+pub(super) fn replace_header(paths: &VaultPaths, conn: &rusqlite::Connection, next: &Header, keys: NewKeys<'_>, code: LogCode, now: OffsetDateTime) -> Result<Header>;
 ```
-All three changes follow one pattern, after `reauth.check` (the two session methods) and `new.check_strength()` (where a passphrase is set):
+All three changes follow one pattern, after `reauth.check` (the two session methods), `new.check_strength()` (where a passphrase is set) and `settings::time_text(now)` (all three, as in `create_at`: a time with no RFC 3339 form is `io.failed op=time` before anything is written, never the panic in `header::time_text`):
 1. Copy the current header. Make a new random salt and nonce for the wrap that changes (`recover_at` changes both wraps and makes a new recovery key; the hashing settings stay as they are). Set `passphrase_set_at = now` when the passphrase wrap changes. `seal`. `key_generation` does not change in this task.
 2. `header::write_atomic`.
-3. Load the file again and unwrap it with the new secret: proof that the new header opens before the old one is given up.
+3. Load the file again and unwrap it with the new secret: proof that the new header opens before the old one is given up. The file read is `vault.json` itself, not `header::load` (whose fallback would read the old copy); the keys are key A and key B made in step 1, so no second hash is needed; every wrap that changed is opened and `verify_check` run, as an unlock would; a wrap that does not open is `HeaderTampered`.
 4. `header::retire_previous`; `log::record_at` with `PassphraseChanged`, `RecoveryKeyReplaced` or `RecoveryUsed`.
 
-`recover_at`, in order: `new_passphrase.check_strength()`; steps 1 to 6 of `unlock_with`; `derive_key_b`, `wrap::unwrap` with `aad_recovery` (`None` → `WrongRecoveryKey`), `verify_check`; step 8 of `unlock_with`; the pattern above; steps 9 and 10 of `unlock_with`.
+The two session methods keep the header read back in step 3. When a step fails, the file may hold the old header or the new one; the session then takes what `header::load` gives, if it passes `verify_check` with the session's data key, so that `reauth` asks for the passphrase the next unlock will ask for.
+`recover_at`, in order: `new_passphrase.check_strength()` and `settings::time_text(now)`; steps 1 to 6 of `unlock_with`; `derive_key_b`, `wrap::unwrap` with `aad_recovery` (`None` → `WrongRecoveryKey`), `verify_check`; step 8 of `unlock_with`; the pattern above; steps 9 and 10 of `unlock_with`, for the header just written (step 9 then has nothing left to do). The session reports the `HeaderSource` the header was first loaded from, as `unlock` does. `unlock_with`'s steps 1 to 6, 8 and 9 are the functions `open_folder`, `open_database` and `header_upkeep` in `mod.rs`, so `recover_at` runs the same code.
 `test_recovery_key`, in order: `swap::refuse_real_in_debug`; `header::load`, and a `Real` header in a debug build → `RealVaultInDevBuild`; `derive_key_b`; `wrap::unwrap` (`WrongRecoveryKey`); `verify_check`.
-Step 9 of `unlock_with` gains its second half: when the header came from `Current` and `vault.json.prev` exists with other bytes, call `retire_previous`. This finishes a change that was cut off right after its rename.
-- [ ] **Step 1: Write the failing test**
+Step 9 of `unlock_with` gains its second half: when the header came from `Current` and `vault.json.prev` exists with other bytes, call `retire_previous`. This finishes a change that was cut off right after its rename. A kept copy that is missing needs nothing; one that cannot be read is `io.failed op=read_header`, and the unlock fails (not a state this code makes).
+- [x] **Step 1: Write the failing test**
 ```rust
 #[test] fn recovery_forces_a_new_passphrase_and_a_new_recovery_key() { let (s, rk) = new_vault(&root); s.lock(); let t1 = t0() + time::SignedDuration::hours(1);
     let (s, rk2) = recover_at(&paths, &rk, &Passphrase::new(P2), t1).unwrap(); assert_eq!(s.key_generation(), 1); s.lock();
@@ -1037,11 +1041,21 @@ Step 9 of `unlock_with` gains its second half: when the header came from `Curren
     // unlock_at on the missing root "<tmp>/CANARY-R6N1YD4H"; Header::from_json of K with "kind": "CANARY-B9F2XJ7C";
     // create_at on a root that holds a file named "CANARY-7QX2M9KA.txt"
     for e in errors { assert!(!e.to_string().contains("CANARY")); assert!(!format!("{e:?}").contains("CANARY")); } }
+// Added by task 1.6c. The first pins decision 11 as soon as each change returns: the plan's tests compare vault.json.prev only after
+// an unlock, whose step 9 retires the kept copy too, so they pass without step 4. The other two pin choices the plan left open (note 0010).
+#[test] fn a_damaged_header_does_not_bring_back_the_old_secrets() { /* change_passphrase(P2), its warning EARLIER_COPIES_WARNING, and rk2 = replace_recovery_key, lock; vault.json cut to 10 bytes:
+       test_recovery_key(rk) is Err(WrongRecoveryKey), unlock_at(P1) Err(WrongPassphrase); (s, rk3) = recover_at(rk2, P3) reports HeaderSource::Previous;
+       lock; vault.json cut again: rk2 and P2 are refused the same way, rk3 passes, unlock_at(P3) reports Previous; assert_private(&root) */ }
+#[cfg(debug_assertions)] #[test] fn after_a_failed_change_the_session_follows_the_header_on_disk() {
+    /* for ("header.new_written", P1 works, P2 refused) and ("header.renamed", P2 works, P1 refused): arm; change_passphrase(P2) is Err;
+       s.reauth_at(works) is Ok and s.reauth_at(refused) is Err(WrongPassphrase) */ }
+#[test] fn a_time_with_no_rfc_3339_form_changes_nothing() { /* now = year -1: change_passphrase, replace_recovery_key and (after lock) recover_at
+       are Err(Io { op: "time", .. }); vault.json unchanged, no vault.json.prev; P1 unlocks */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `recover_at` in this scope` (E0425), and the same kind of error for `test_recovery_key`, `change_passphrase` and `replace_recovery_key`.
-- [ ] **Step 3: Implement the Produces list** following the pattern and the two ordered lines above.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add recovery, passphrase change and recovery key replacement"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `recover_at` in this scope` (E0425), and the same for `test_recovery_key`; `no method named `change_passphrase` found for struct `session::VaultSession`` (E0599), and the same for `replace_recovery_key`; the `pub use session::…` line gives `unresolved imports` (E0432) for `EARLIER_COPIES_WARNING` and `PassphraseChanged`.
+- [x] **Step 3: Implement the Produces list** following the pattern and the two ordered lines above.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add recovery, passphrase change and recovery key replacement"`
 
 ### Task 1.7: Document store and verify
 **Files:**

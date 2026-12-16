@@ -72,6 +72,9 @@ commit carries it.
   holding nothing but `vault.lock` and `.DS_Store` is empty; a folder holding
   `vault.json`, `vault.json.prev` or `croesus.db` holds a vault. Unlocking a
   folder without a vault creates nothing in or beside it.
+- **2026-12-16, task 1.6c. `replace_recovery_key` is added.** Reason: design
+  9.2 lists replacing the recovery key among the actions that need the
+  passphrase again, and no roadmap task names it.
 
 ## Why
 
@@ -105,7 +108,11 @@ and the `test` target of the `justfile` from task 1.5a;
 `fsutil::remove_tree_marker_last` and the four `swap.*` failure points from
 task 1.6a; `session.rs`, `documents.rs` (the document key only),
 `create`, `unlock`, `peek` and `UnverifiedDescription` in `mod.rs`,
-`testkit::new_vault` and the point `create.staged_built` from task 1.6b),
+`testkit::new_vault` and the point `create.staged_built` from task 1.6b;
+`recover`, `recover_at`, `test_recovery_key` and the second half of
+`unlock_with`'s step 9 in `mod.rs`, and `change_passphrase`,
+`replace_recovery_key`, `replace_header`, `PassphraseChanged` and
+`EARLIER_COPIES_WARNING` in `session.rs` from task 1.6c),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -513,3 +520,56 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `system.random_unavailable`; the plan's signature returns no `Result`, so
   this is left for the review. Not run on a Mac: nothing new beyond the
   locks and folder flushes of task 1.6a, which create and unlock now use.
+- 2026-12-16, task 1.6c: the plan's Step 2 named E0425 for all four missing
+  names. Rust 1.97 gives E0425 for `recover_at` and `test_recovery_key`, "no
+  method named `change_passphrase` found for struct `session::VaultSession`"
+  (E0599) for the two methods, and `unresolved imports` (E0432) for
+  `EARLIER_COPIES_WARNING` and `PassphraseChanged` in the `pub use
+  session::…` line. The plan text now says so.
+- 2026-12-16, task 1.6c, choices the plan left open, each in the plan's text
+  now; the first, third and fourth are pinned by a test added to its list
+  (removing each rule makes its test fail; checked). The second has no test,
+  because no test can change the file between the write and the read-back
+  without a new failure point; nor has the fifth (an unreadable kept copy).
+  All three changes check `now` with
+  `settings::time_text` before anything is written, as `create_at` does: the
+  header's own time formatting panics on a time with no RFC 3339 form, and
+  `replace_recovery_key` would otherwise write its header and only then fail
+  at the log row (`a_time_with_no_rfc_3339_form_changes_nothing`). Step 3
+  of the pattern reads `vault.json` itself, not through `header::load`, whose
+  fallback would read the old copy; it opens each changed wrap with the key A
+  or key B made in step 1 (no second hash) and runs `verify_check`, as an
+  unlock would; a wrap that does not open is `vault.header_tampered`. When a
+  change fails, the file may hold the old header or the new one (after the
+  rename, a failed flush, read-back or retirement leaves the new one), so the
+  session takes what `header::load` gives if it fits the session's data key:
+  otherwise the session would still accept the old passphrase for `reauth`
+  while the next unlock asks for the new one
+  (`after_a_failed_change_the_session_follows_the_header_on_disk`). A
+  recovery's session reports the `HeaderSource` its header was first loaded
+  from, as `unlock` does. Step 9's second half reads both header files at
+  every unlock from `vault.json`; a missing kept copy needs nothing, one that
+  cannot be read is `io.failed op=read_header` and the unlock fails, where
+  before this task an unreadable kept copy was never read (not a state this
+  code makes). `unlock_with`'s steps are now the functions `open_folder`,
+  `open_database` and `header_upkeep`, which `recover_at` shares.
+- 2026-12-16, task 1.6c: one more test, `a_damaged_header_does_not_bring_back_the_old_secrets`,
+  pins decision 11 at the moment each change returns. The plan's tests
+  compare `vault.json.prev` with `vault.json` only after a later unlock,
+  whose step 9 now retires the kept copy as well, so they passed with step 4's
+  `retire_previous` removed; the new test damages `vault.json` right after
+  each change and fails without it. It also checks the folder is still
+  private (`assert_private`) after all three changes.
+- 2026-12-16, task 1.6c: `header.rs` lost its module-wide
+  `expect(dead_code)`, because `retire_previous` was its last item unused
+  outside tests. No other expectation changed. Clippy is clean with and
+  without test targets and for the core in release. No dependency changed.
+- 2026-12-16, task 1.6c, for the review (1.12 item 7). Key A of the new
+  passphrase, key B of the new recovery key, key B of the recovery key typed
+  for `recover_at` and `test_recovery_key`, and the data keys unwrapped in
+  step 3 are each `SecretBytes`, wiped when dropped inside the function; the
+  new `RecoveryKey` is wiped on drop and handed to the caller; the header
+  copies hold no secret. Nothing new stays unwiped beyond what the lines above
+  record for `zxcvbn` (the new passphrase's strength check) and the stack
+  copies inside `argon2`, `hmac` and `chacha20poly1305`. Not run on a Mac:
+  nothing new beyond the header write and folder flush of task 1.3b.

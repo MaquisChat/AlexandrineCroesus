@@ -6,12 +6,6 @@
 //! sub-key, so a header changed by anyone without the data key is detected after unwrapping.
 //! The header is written atomically, and the version before is kept as `vault.json.prev`;
 //! `load` falls back to that copy only when `vault.json` is missing, unreadable or damaged.
-// The vault functions (tasks 1.6a to 1.6c) are the first users outside tests; once every item
-// here is used, this expectation is unfulfilled and must be removed.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by tasks 1.6a to 1.6c")
-)]
 
 use std::fs;
 use std::io;

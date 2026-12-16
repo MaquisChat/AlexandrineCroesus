@@ -36,7 +36,9 @@ pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
 pub use recovery::RecoveryKey;
-pub use session::{REAUTH_FRESH_SECONDS, Reauth, VaultSession};
+pub use session::{
+    EARLIER_COPIES_WARNING, PassphraseChanged, REAUTH_FRESH_SECONDS, Reauth, VaultSession,
+};
 pub use swap::{Repair, repair_interrupted};
 
 /// The header format this program writes and reads.
@@ -340,8 +342,7 @@ pub fn unlock_at(
 /// 7. key A, the passphrase wrap (`WrongPassphrase`), the header check (`HeaderTampered`);
 /// 8. the database: there must be one (`HeaderDatabaseMismatch`, and none is created); opened
 ///    with its sub-key, upgraded (task 1.8b gives the hook a backup), its identity checked;
-/// 9. a header loaded from `vault.json.prev` is written back as `vault.json`; the session still
-///    reports `HeaderSource::Previous`.
+/// 9. the header upkeep (`header_upkeep`).
 pub(crate) fn unlock_with(
     paths: &VaultPaths,
     passphrase: &Passphrase,
@@ -350,6 +351,37 @@ pub(crate) fn unlock_with(
 ) -> Result<VaultSession> {
     // Task 1.8b takes the backup before an upgrade at this time.
     let _ = now;
+    let (vault_lock, found, source) = open_folder(paths)?;
+
+    let data_key = {
+        let key_a = kdf::derive_key_a(passphrase, &found.kdf_salt, &found.kdf)?;
+        let aad = wrap::aad_passphrase(
+            found.format,
+            &found.vault_id,
+            found.kind,
+            &found.kdf,
+            &found.kdf_salt,
+        );
+        wrap::unwrap(&key_a, &found.wrap_passphrase, &aad).ok_or(Error::WrongPassphrase)?
+    };
+    found.verify_check(&data_key)?;
+
+    let conn = open_database(paths, &found, &data_key, migrations)?;
+    header_upkeep(paths, &found, source)?;
+
+    Ok(VaultSession::new(
+        conn,
+        data_key,
+        found,
+        source,
+        paths.clone(),
+        vault_lock,
+    ))
+}
+
+/// Steps 1 to 6 of `unlock_with`: the vault's own lock, held, and the header with the file it
+/// came from.
+fn open_folder(paths: &VaultPaths) -> Result<(VaultLock, Header, HeaderSource)> {
     swap::refuse_real_in_debug(paths)?;
 
     let mut present = false;
@@ -379,44 +411,173 @@ pub(crate) fn unlock_with(
     if cfg!(debug_assertions) && found.kind == VaultKind::Real {
         return Err(Error::RealVaultInDevBuild);
     }
+    Ok((vault_lock, found, source))
+}
 
-    let data_key = {
-        let key_a = kdf::derive_key_a(passphrase, &found.kdf_salt, &found.kdf)?;
-        let aad = wrap::aad_passphrase(
-            found.format,
-            &found.vault_id,
-            found.kind,
-            &found.kdf,
-            &found.kdf_salt,
-        );
-        wrap::unwrap(&key_a, &found.wrap_passphrase, &aad).ok_or(Error::WrongPassphrase)?
-    };
-    found.verify_check(&data_key)?;
-
+/// Step 8 of `unlock_with`: the database of the vault whose header is `found`, opened with the
+/// sub-key of `data_key`, upgraded with `migrations` and checked against the header.
+fn open_database(
+    paths: &VaultPaths,
+    found: &Header,
+    data_key: &SecretBytes<32>,
+    migrations: &[db::Migration],
+) -> Result<rusqlite::Connection> {
     if !swap::exists(&paths.database())? {
         return Err(Error::HeaderDatabaseMismatch);
     }
     let mut conn = db::open(
         &paths.database(),
-        &wrap::subkey(&data_key, &found.vault_id, Purpose::Database),
+        &wrap::subkey(data_key, &found.vault_id, Purpose::Database),
     )?;
     db::migrate(&mut conn, migrations, &mut |_| {
         Err(Error::UpgradeNeedsBackup)
     })?;
     db::check_identity(&conn, &found.vault_id, found.key_generation)?;
+    Ok(conn)
+}
 
-    if source == HeaderSource::Previous {
-        header::write_atomic(paths, &found)?;
+/// Step 9 of `unlock_with`, once the vault has opened with `found`:
+/// - loaded from `vault.json.prev`: `header::write_atomic` puts `found` in place of the damaged
+///   `vault.json` (the session still reports `HeaderSource::Previous`);
+/// - loaded from `vault.json`, and `vault.json.prev` exists with other bytes:
+///   `header::retire_previous`. This finishes a header change cut off right after its rename,
+///   whose kept copy may still hold the old wraps.
+///
+/// Task 1.7 adds step 10 after it.
+fn header_upkeep(paths: &VaultPaths, found: &Header, source: HeaderSource) -> Result<()> {
+    match source {
+        HeaderSource::Previous => header::write_atomic(paths, found),
+        HeaderSource::Current => {
+            let read_error = |e: std::io::Error| Error::Io {
+                op: "read_header",
+                kind: e.kind(),
+            };
+            let kept = match std::fs::read(paths.header_prev()) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(read_error(e)),
+            };
+            if kept != std::fs::read(paths.header()).map_err(read_error)? {
+                header::retire_previous(paths)?;
+            }
+            Ok(())
+        }
     }
+}
 
-    Ok(VaultSession::new(
-        conn,
-        data_key,
-        found,
-        source,
-        paths.clone(),
-        vault_lock,
-    ))
+/// `recover_at` at the present time (docs/plan.md section 5.4).
+pub fn recover(
+    paths: &VaultPaths,
+    key: &RecoveryKey,
+    new_passphrase: &Passphrase,
+) -> Result<(VaultSession, RecoveryKey)> {
+    recover_at(paths, key, new_passphrase, OffsetDateTime::now_utc())
+}
+
+/// Opens the vault at `paths` with its recovery key, and makes the owner choose a new
+/// passphrase and take a new recovery key (docs/design.md section 9.2). In order:
+/// 1. `new_passphrase` must reach the strength floor and `now` must have an RFC 3339 form;
+///    nothing has been touched yet;
+/// 2. steps 1 to 6 of `unlock_with` (the vault's own lock, the header);
+/// 3. key B, the recovery wrap (`WrongRecoveryKey`), the header check (`HeaderTampered`);
+/// 4. step 8 of `unlock_with` (the database);
+/// 5. a new hashing salt, recovery salt and recovery key; both wraps made again with the same
+///    data key and hashing settings; `passphrase_set_at = now`; sealed; then
+///    `session::replace_header`, logged as `vault.recovery_used`;
+/// 6. steps 9 and 10 of `unlock_with`, for the header just written.
+///
+/// The key generation does not change. The session reports the file the header was first
+/// loaded from, as `unlock` does. A failure after the new header's rename leaves a vault that
+/// opens with the new passphrase, although its new recovery key never reached the caller
+/// (docs/plans/stage-1-vault.md, problem 16).
+pub fn recover_at(
+    paths: &VaultPaths,
+    key: &RecoveryKey,
+    new_passphrase: &Passphrase,
+    now: OffsetDateTime,
+) -> Result<(VaultSession, RecoveryKey)> {
+    new_passphrase.check_strength()?;
+    time_text(now)?;
+    let (vault_lock, found, source) = open_folder(paths)?;
+
+    let data_key = {
+        let key_b = wrap::derive_key_b(key.expose(), &found.recovery_salt);
+        let aad = wrap::aad_recovery(
+            found.format,
+            &found.vault_id,
+            found.kind,
+            &found.recovery_salt,
+        );
+        wrap::unwrap(&key_b, &found.wrap_recovery, &aad).ok_or(Error::WrongRecoveryKey)?
+    };
+    found.verify_check(&data_key)?;
+
+    let conn = open_database(paths, &found, &data_key, db::MIGRATIONS)?;
+
+    let recovery_key = RecoveryKey::generate()?;
+    let mut next = found;
+    next.kdf_salt = random_array()?;
+    next.recovery_salt = random_array()?;
+    let key_a = kdf::derive_key_a(new_passphrase, &next.kdf_salt, &next.kdf)?;
+    let key_b = wrap::derive_key_b(recovery_key.expose(), &next.recovery_salt);
+    next.wrap_passphrase = wrap::wrap(
+        &key_a,
+        &data_key,
+        &wrap::aad_passphrase(
+            next.format,
+            &next.vault_id,
+            next.kind,
+            &next.kdf,
+            &next.kdf_salt,
+        ),
+    )?;
+    next.wrap_recovery = wrap::wrap(
+        &key_b,
+        &data_key,
+        &wrap::aad_recovery(next.format, &next.vault_id, next.kind, &next.recovery_salt),
+    )?;
+    next.passphrase_set_at = now;
+    next.seal(&data_key);
+
+    let written = session::replace_header(
+        paths,
+        &conn,
+        &next,
+        session::NewKeys {
+            passphrase: Some(&key_a),
+            recovery: Some(&key_b),
+        },
+        LogCode::RecoveryUsed,
+        now,
+    )?;
+    header_upkeep(paths, &written, HeaderSource::Current)?;
+
+    let session = VaultSession::new(conn, data_key, written, source, paths.clone(), vault_lock);
+    Ok((session, recovery_key))
+}
+
+/// Checks that `key` opens the vault at `paths` (the "test my recovery key" action of
+/// docs/design.md section 9.2). It takes no lock and writes nothing, so it works while a
+/// session is open. In order: a debug build refuses a real vault
+/// (`swap::refuse_real_in_debug`); `header::load`, and a `Real` header in a debug build is
+/// `RealVaultInDevBuild`; key B; the recovery wrap (`WrongRecoveryKey`); the header check
+/// (`HeaderTampered`).
+pub fn test_recovery_key(paths: &VaultPaths, key: &RecoveryKey) -> Result<()> {
+    swap::refuse_real_in_debug(paths)?;
+    let (found, _) = header::load(paths)?;
+    if cfg!(debug_assertions) && found.kind == VaultKind::Real {
+        return Err(Error::RealVaultInDevBuild);
+    }
+    let key_b = wrap::derive_key_b(key.expose(), &found.recovery_salt);
+    let aad = wrap::aad_recovery(
+        found.format,
+        &found.vault_id,
+        found.kind,
+        &found.recovery_salt,
+    );
+    let data_key =
+        wrap::unwrap(&key_b, &found.wrap_recovery, &aad).ok_or(Error::WrongRecoveryKey)?;
+    found.verify_check(&data_key)
 }
 
 /// What the header at `paths` says (`header::load`, with its fallback to `vault.json.prev`).

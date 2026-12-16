@@ -4,25 +4,104 @@
 //! A `VaultSession` holds the open database, the header it was opened with, the data key and
 //! `<root>/vault.lock`. Locking drops all of them: the database is closed first, the keys are
 //! wiped, and the lock file is freed last, so another holder can open the vault at once.
+//!
+//! Changing the passphrase, replacing the recovery key and recovery (`super::recover_at`)
+//! replace the header in one pattern (`replace_header`): the new header is written atomically,
+//! read back and opened with the new secret before the previous copy, which still holds the
+//! old wraps, is overwritten.
 
 use std::fmt;
+use std::fs;
 
 use time::{OffsetDateTime, SignedDuration};
 
-use super::header::{Header, HeaderSource};
+use super::header::{self, Header, HeaderSource};
 use super::kdf::derive_key_a;
 use super::lockfile::VaultLock;
 use super::passphrase::Passphrase;
-use super::secret::SecretBytes;
-use super::wrap::{aad_passphrase, unwrap};
+use super::recovery::RecoveryKey;
+use super::secret::{SecretBytes, random_array};
+use super::wrap::{aad_passphrase, aad_recovery, derive_key_b, unwrap, wrap};
 use super::{VaultId, VaultKind, VaultPaths};
 use crate::error::{Error, Result};
-use crate::settings::{self, IDLE_LOCK_MAX_SECONDS, IDLE_LOCK_MIN_SECONDS, IDLE_LOCK_SECONDS_KEY};
+use crate::log::{LogCode, record_at};
+use crate::settings::{
+    self, IDLE_LOCK_MAX_SECONDS, IDLE_LOCK_MIN_SECONDS, IDLE_LOCK_SECONDS_KEY, time_text,
+};
 
 /// How long a `Reauth` stays fresh: two minutes.
 pub const REAUTH_FRESH_SECONDS: i64 = 120;
 
-/// An unlocked vault. Made only by `create`, `unlock` and (task 1.6c) `recover`.
+/// What the app shows after a passphrase change (docs/design.md section 9.2).
+pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not protect copies of your data made earlier, such as backups or a copy someone has already taken: those still open with the old passphrase. To protect against that, use Rotate keys and then delete the older backups.";
+
+/// A changed passphrase, and the warning the app must show with it.
+#[must_use]
+#[derive(Debug)]
+pub struct PassphraseChanged {
+    pub warning: &'static str,
+}
+
+/// The new secrets a replaced header must open with before the old one is given up: key A of
+/// a new passphrase, key B of a new recovery key, or both.
+pub(super) struct NewKeys<'a> {
+    pub passphrase: Option<&'a SecretBytes<32>>,
+    pub recovery: Option<&'a SecretBytes<32>>,
+}
+
+/// Steps 2 to 4 of the pattern shared by `change_passphrase`, `replace_recovery_key` and
+/// `recover_at` (step 1, the sealed header `next`, is the caller's):
+/// 2. `header::write_atomic`;
+/// 3. `vault.json` is read again (the file itself, not `header::load`'s fallback) and must open
+///    with every key in `keys`, as an unlock would: the wrap opens and the header check fits
+///    (`HeaderTampered` if not). This proves the new header before the old one is given up;
+/// 4. `header::retire_previous`; the log row `code`.
+///
+/// Returns the header as the file holds it (times to the whole second).
+pub(super) fn replace_header(
+    paths: &VaultPaths,
+    conn: &rusqlite::Connection,
+    next: &Header,
+    keys: NewKeys<'_>,
+    code: LogCode,
+    now: OffsetDateTime,
+) -> Result<Header> {
+    header::write_atomic(paths, next)?;
+
+    let bytes = fs::read(paths.header()).map_err(|e| Error::Io {
+        op: "read_header",
+        kind: e.kind(),
+    })?;
+    let written = Header::from_json(&bytes)?;
+    if let Some(key_a) = keys.passphrase {
+        let aad = aad_passphrase(
+            written.format,
+            &written.vault_id,
+            written.kind,
+            &written.kdf,
+            &written.kdf_salt,
+        );
+        let data_key =
+            unwrap(key_a, &written.wrap_passphrase, &aad).ok_or(Error::HeaderTampered)?;
+        written.verify_check(&data_key)?;
+    }
+    if let Some(key_b) = keys.recovery {
+        let aad = aad_recovery(
+            written.format,
+            &written.vault_id,
+            written.kind,
+            &written.recovery_salt,
+        );
+        let data_key = unwrap(key_b, &written.wrap_recovery, &aad).ok_or(Error::HeaderTampered)?;
+        written.verify_check(&data_key)?;
+    }
+
+    header::retire_previous(paths)?;
+    record_at(conn, code, &[], now)?;
+    Ok(written)
+}
+
+/// An unlocked vault. Made only by `create`, `unlock` and `recover`.
 pub struct VaultSession {
     // Fields are dropped in this order: the database is closed before the keys are wiped, and
     // the lock is freed last.
@@ -145,6 +224,116 @@ impl VaultSession {
             reauth.ok_or(Error::ReauthRequired)?.check(self, now)?;
         }
         settings::set(&self.conn, IDLE_LOCK_SECONDS_KEY, &seconds.to_string())
+    }
+
+    /// Wraps the same data key under `new`, with a new hashing salt and the same hashing
+    /// settings, and sets `passphrase_set_at` to `now`. In order: `reauth` must pass
+    /// `Reauth::check`; `new` must reach the strength floor; `now` must have an RFC 3339 form;
+    /// then `replace_header`, logged as `vault.passphrase_changed`. The key generation and the
+    /// recovery key do not change. Copies made earlier still open with the old passphrase,
+    /// which the returned warning says.
+    pub fn change_passphrase(
+        &mut self,
+        reauth: &Reauth,
+        new: &Passphrase,
+        now: OffsetDateTime,
+    ) -> Result<PassphraseChanged> {
+        reauth.check(self, now)?;
+        new.check_strength()?;
+        time_text(now)?;
+
+        let mut next = self.header.clone();
+        next.kdf_salt = random_array()?;
+        let key_a = derive_key_a(new, &next.kdf_salt, &next.kdf)?;
+        next.wrap_passphrase = wrap(
+            &key_a,
+            &self.data_key,
+            &aad_passphrase(
+                next.format,
+                &next.vault_id,
+                next.kind,
+                &next.kdf,
+                &next.kdf_salt,
+            ),
+        )?;
+        next.passphrase_set_at = now;
+        next.seal(&self.data_key);
+
+        self.replace_header(
+            &next,
+            NewKeys {
+                passphrase: Some(&key_a),
+                recovery: None,
+            },
+            LogCode::PassphraseChanged,
+            now,
+        )?;
+        Ok(PassphraseChanged {
+            warning: EARLIER_COPIES_WARNING,
+        })
+    }
+
+    /// Issues a new recovery key: a new recovery salt and the same data key wrapped under the
+    /// new key B. In order: `reauth` must pass `Reauth::check`; `now` must have an RFC 3339
+    /// form; then `replace_header`, logged as `vault.recovery_key_replaced`. The old recovery
+    /// key no longer opens the vault; the passphrase and the key generation do not change.
+    pub fn replace_recovery_key(
+        &mut self,
+        reauth: &Reauth,
+        now: OffsetDateTime,
+    ) -> Result<RecoveryKey> {
+        reauth.check(self, now)?;
+        time_text(now)?;
+
+        let recovery_key = RecoveryKey::generate()?;
+        let mut next = self.header.clone();
+        next.recovery_salt = random_array()?;
+        let key_b = derive_key_b(recovery_key.expose(), &next.recovery_salt);
+        next.wrap_recovery = wrap(
+            &key_b,
+            &self.data_key,
+            &aad_recovery(next.format, &next.vault_id, next.kind, &next.recovery_salt),
+        )?;
+        next.seal(&self.data_key);
+
+        self.replace_header(
+            &next,
+            NewKeys {
+                passphrase: None,
+                recovery: Some(&key_b),
+            },
+            LogCode::RecoveryKeyReplaced,
+            now,
+        )?;
+        Ok(recovery_key)
+    }
+
+    /// `replace_header` for this session. On success the session holds the new header. On
+    /// failure the file may hold the old header or the new one, so the session takes the
+    /// header the next unlock would load, provided it fits this session's data key; `reauth`
+    /// then asks for the passphrase the file holds.
+    fn replace_header(
+        &mut self,
+        next: &Header,
+        keys: NewKeys<'_>,
+        code: LogCode,
+        now: OffsetDateTime,
+    ) -> Result<()> {
+        match replace_header(&self.paths, &self.conn, next, keys, code, now) {
+            Ok(written) => {
+                self.header = written;
+                Ok(())
+            }
+            Err(e) => {
+                if let Ok((found, _)) = header::load(&self.paths)
+                    && found.vault_id == self.header.vault_id
+                    && found.verify_check(&self.data_key).is_ok()
+                {
+                    self.header = found;
+                }
+                Err(e)
+            }
+        }
     }
 }
 
@@ -646,5 +835,324 @@ mod tests {
             b.set_idle_lock_seconds(600, Some(&r), t0()),
             Err(Error::ReauthExpired)
         ));
+    }
+
+    #[test]
+    fn recovery_forces_a_new_passphrase_and_a_new_recovery_key() {
+        let (_tmp, root, paths) = fresh();
+        let (s, rk) = new_vault(&root);
+        s.lock();
+        let t1 = t0() + time::SignedDuration::hours(1);
+        let (s, rk2) = recover_at(&paths, &rk, &Passphrase::new(P2), t1).unwrap();
+        assert_eq!(s.key_generation(), 1);
+        s.lock();
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t1),
+            Err(Error::WrongPassphrase)
+        ));
+        unlock_at(&paths, &Passphrase::new(P2), t1).unwrap().lock();
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::WrongRecoveryKey)
+        ));
+        test_recovery_key(&paths, &rk2).unwrap();
+        assert_eq!(peek(&paths).unwrap().passphrase_set_at, t1);
+        // The header that still held the old wraps is gone.
+        assert_eq!(
+            std::fs::read(paths.header()).unwrap(),
+            std::fs::read(paths.header_prev()).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_recovery_key_changes_nothing() {
+        let (_tmp, root, paths) = fresh();
+        // Works while a session is open.
+        let (_s, rk) = new_vault(&root);
+        let before = std::fs::read(paths.header()).unwrap();
+        test_recovery_key(&paths, &rk).unwrap();
+        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_recovery_key_refuses_a_real_vault_in_a_debug_build() {
+        let (_tmp, root, paths) = fresh();
+        let (s, rk) = new_vault(&root);
+        s.lock();
+        edit_header(&paths, "/kind", "real".into());
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::RealVaultInDevBuild)
+        ));
+    }
+
+    #[test]
+    fn a_well_formed_but_wrong_recovery_key_fails_at_unwrap() {
+        let (_tmp, root, paths) = fresh();
+        let (s, _rk) = new_vault(&root);
+        s.lock();
+        assert!(matches!(
+            recover_at(
+                &paths,
+                &RecoveryKey::generate().unwrap(),
+                &Passphrase::new(P2),
+                t0()
+            ),
+            Err(Error::WrongRecoveryKey)
+        ));
+    }
+
+    #[test]
+    fn change_passphrase_rewraps_the_same_data_key() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let done = s.change_passphrase(&r, &Passphrase::new(P2), t0()).unwrap();
+        assert_eq!(done.warning, EARLIER_COPIES_WARNING);
+        assert_eq!(s.key_generation(), 1);
+        s.lock();
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t0()),
+            Err(Error::WrongPassphrase)
+        ));
+        unlock_at(&paths, &Passphrase::new(P2), t0()).unwrap();
+        assert_eq!(
+            std::fs::read(paths.header()).unwrap(),
+            std::fs::read(paths.header_prev()).unwrap()
+        );
+        test_recovery_key(&paths, &rk).unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn change_passphrase_interrupted_leaves_old_or_new() {
+        for (point, works) in [
+            ("header.new_written", P1),
+            ("header.prev_copied", P1),
+            ("header.renamed", P2),
+        ] {
+            let other = if works == P1 { P2 } else { P1 };
+            let (_tmp, root, paths) = fresh();
+            let (mut s, _rk) = new_vault(&root);
+            let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+            fault::arm(point);
+            assert!(
+                matches!(
+                    s.change_passphrase(&r, &Passphrase::new(P2), t0()),
+                    Err(Error::InjectedFault { point: p }) if p == point
+                ),
+                "{point}"
+            );
+            s.lock();
+            assert!(
+                matches!(
+                    unlock_at(&paths, &Passphrase::new(other), t0()),
+                    Err(Error::WrongPassphrase)
+                ),
+                "{point}"
+            );
+            unlock_at(&paths, &Passphrase::new(works), t0()).unwrap();
+            if paths.header_prev().exists() {
+                assert_eq!(
+                    std::fs::read(paths.header_prev()).unwrap(),
+                    std::fs::read(paths.header()).unwrap(),
+                    "{point}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replace_recovery_key_invalidates_the_old_one() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let rk2 = s.replace_recovery_key(&r, t0()).unwrap();
+        test_recovery_key(&paths, &rk2).unwrap();
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::WrongRecoveryKey)
+        ));
+    }
+
+    #[test]
+    fn sensitive_changes_need_a_fresh_reauth() {
+        let (_tmp, root, _paths) = fresh();
+        let (mut s, _rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let late = t0() + time::SignedDuration::seconds(121);
+        assert!(matches!(
+            s.change_passphrase(&r, &Passphrase::new(P2), late),
+            Err(Error::ReauthExpired)
+        ));
+        assert!(matches!(
+            s.replace_recovery_key(&r, late),
+            Err(Error::ReauthExpired)
+        ));
+    }
+
+    #[test]
+    fn weak_new_passphrase_is_refused() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        assert!(matches!(
+            s.change_passphrase(&r, &Passphrase::new("olive kettle dragon"), t0()),
+            Err(Error::PassphraseTooWeak)
+        ));
+        s.lock();
+        assert!(matches!(
+            recover_at(&paths, &rk, &Passphrase::new("olive kettle dragon"), t0()),
+            Err(Error::PassphraseTooWeak)
+        ));
+        unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+    }
+
+    #[test]
+    fn error_text_never_contains_a_marker() {
+        let (tmp, root, paths) = fresh();
+        let (s, _rk) = new_vault(&root);
+        s.lock();
+        let mut errors = vec![
+            unlock_at(
+                &paths,
+                &Passphrase::new("CANARY-7QX2M9KA is not the passphrase"),
+                t0(),
+            )
+            .unwrap_err(),
+        ];
+        errors.push(RecoveryKey::parse("CANARY-K3W8ZP5T").unwrap_err());
+        errors.push(
+            unlock_at(
+                &VaultPaths::new(tmp.path().join("CANARY-R6N1YD4H")),
+                &Passphrase::new(P1),
+                t0(),
+            )
+            .unwrap_err(),
+        );
+        let mut k: serde_json::Value =
+            serde_json::from_slice(include_bytes!("testdata/header-k.json")).unwrap();
+        k["kind"] = "CANARY-B9F2XJ7C".into();
+        errors.push(Header::from_json(&serde_json::to_vec_pretty(&k).unwrap()).unwrap_err());
+        let (_tmp_other, other_root, other) = fresh();
+        std::fs::create_dir(&other_root).unwrap();
+        std::fs::write(other_root.join("CANARY-7QX2M9KA.txt"), b"invented").unwrap();
+        errors.push(create_with(&other, P1).unwrap_err());
+        for e in errors {
+            assert!(!e.to_string().contains("CANARY"), "{}", e.code());
+            assert!(!format!("{e:?}").contains("CANARY"), "{}", e.code());
+        }
+    }
+
+    /// Cuts `vault.json` down to its first 10 bytes, so that `header::load` falls back to
+    /// `vault.json.prev`.
+    fn damage_header(paths: &VaultPaths) {
+        let bytes = std::fs::read(paths.header()).unwrap();
+        std::fs::write(paths.header(), &bytes[..10]).unwrap();
+    }
+
+    // Not in the plan's list: decision 11 holds as soon as each change returns, not only once
+    // the next unlock has retired the kept copy. Also pins a choice the plan left open
+    // (note 0010): a recovery reports the file its header was first loaded from.
+    #[test]
+    fn a_damaged_header_does_not_bring_back_the_old_secrets() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let done = s.change_passphrase(&r, &Passphrase::new(P2), t0()).unwrap();
+        assert_eq!(done.warning, EARLIER_COPIES_WARNING);
+        let rk2 = s.replace_recovery_key(&r, t0()).unwrap();
+        s.lock();
+        damage_header(&paths);
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::WrongRecoveryKey)
+        ));
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t0()),
+            Err(Error::WrongPassphrase)
+        ));
+        let (s, rk3) = recover_at(&paths, &rk2, &Passphrase::new(P3), t0()).unwrap();
+        assert_eq!(s.header_source(), HeaderSource::Previous);
+        s.lock();
+        damage_header(&paths);
+        assert!(matches!(
+            test_recovery_key(&paths, &rk2),
+            Err(Error::WrongRecoveryKey)
+        ));
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P2), t0()),
+            Err(Error::WrongPassphrase)
+        ));
+        test_recovery_key(&paths, &rk3).unwrap();
+        assert_eq!(
+            unlock_at(&paths, &Passphrase::new(P3), t0())
+                .unwrap()
+                .header_source(),
+            HeaderSource::Previous
+        );
+        assert_private(&root);
+    }
+
+    // Not in the plan's list: a choice the plan left open (note 0010). After a failed change
+    // the session follows the header on disk, old or new, so that a reauthentication asks for
+    // the passphrase the next unlock will ask for.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn after_a_failed_change_the_session_follows_the_header_on_disk() {
+        for (point, works, refused) in [("header.new_written", P1, P2), ("header.renamed", P2, P1)]
+        {
+            let (_tmp, root, _paths) = fresh();
+            let (mut s, _rk) = new_vault(&root);
+            let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+            fault::arm(point);
+            assert!(
+                matches!(
+                    s.change_passphrase(&r, &Passphrase::new(P2), t0()),
+                    Err(Error::InjectedFault { point: p }) if p == point
+                ),
+                "{point}"
+            );
+            s.reauth_at(&Passphrase::new(works), t0()).unwrap();
+            assert!(
+                matches!(
+                    s.reauth_at(&Passphrase::new(refused), t0()),
+                    Err(Error::WrongPassphrase)
+                ),
+                "{point}"
+            );
+        }
+    }
+
+    // Not in the plan's list: a choice the plan left open (note 0010). A time with no RFC 3339
+    // form is refused before anything is written, as in `create_at`, never the panic in the
+    // header's own time formatting.
+    #[test]
+    fn a_time_with_no_rfc_3339_form_changes_nothing() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let before = std::fs::read(paths.header()).unwrap();
+        let year_minus_one = time::Date::from_calendar_date(-1, time::Month::January, 1)
+            .unwrap()
+            .midnight()
+            .assume_utc();
+        let r = s.reauth_at(&Passphrase::new(P1), year_minus_one).unwrap();
+        let refused =
+            |result: crate::error::Result<()>| matches!(result, Err(Error::Io { op: "time", .. }));
+        assert!(refused(
+            s.change_passphrase(&r, &Passphrase::new(P2), year_minus_one)
+                .map(drop)
+        ));
+        assert!(refused(
+            s.replace_recovery_key(&r, year_minus_one).map(drop)
+        ));
+        s.lock();
+        assert!(refused(
+            recover_at(&paths, &rk, &Passphrase::new(P2), year_minus_one).map(drop)
+        ));
+        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+        assert!(!paths.header_prev().exists());
+        unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
     }
 }
