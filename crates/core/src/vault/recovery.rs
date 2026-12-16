@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::secret::SecretBytes;
 use crate::error::{Error, Result};
@@ -24,12 +24,10 @@ const DISPLAY_LEN: usize = GROUPS * GROUP_LEN + GROUPS - 1;
 const NOT_IN_ALPHABET: u8 = 0xff;
 
 /// A recovery key. Wiped on drop, not `Clone`, and `Debug` prints nothing of it.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKey {
     key: SecretBytes<32>,
 }
-
-// The key lives in `SecretBytes`, which wipes itself on drop.
-impl ZeroizeOnDrop for RecoveryKey {}
 
 impl RecoveryKey {
     /// 32 bytes of the operating system's randomness.
@@ -72,7 +70,10 @@ impl RecoveryKey {
             let value = chars[bit / 20 * GROUP_LEN + bit / 5 % 4];
             key[bit / 8] |= (value >> (4 - bit % 5) & 1) << (7 - bit % 8);
         }
-        Ok(Self::from_bytes(*key))
+        // Copied from the wiped buffer straight into the wiped buffer of `SecretBytes`.
+        SecretBytes::from_slice(&key[..])
+            .map(|key| Self { key })
+            .ok_or(Error::RecoveryKeyLength)
     }
 
     /// 13 groups of 5 characters joined by "-": 77 characters.
@@ -96,6 +97,14 @@ impl RecoveryKey {
         out
     }
 
+    /// Takes the key by value, so the caller's copy is not wiped; `parse` does not use it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests use it since the review of tasks 1.1a to 1.4 (note 0010)"
+        )
+    )]
     pub(crate) fn from_bytes(b: [u8; 32]) -> Self {
         Self {
             key: SecretBytes::from_array(b),

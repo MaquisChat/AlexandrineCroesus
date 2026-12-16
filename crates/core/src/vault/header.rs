@@ -37,7 +37,9 @@ use crate::error::{Error, Result};
 const HEADER_LABEL: &[u8] = b"croesus/v1/header";
 
 // The database settings of every vault, recorded in the header. Any other value is refused.
-// Only `cipher_version` is free: it is what the database library reports.
+// Only `cipher_version` is free: it is what the database library reports, 1 to
+// `MAX_CIPHER_VERSION_LEN` printable ASCII characters (space to `~`).
+const MAX_CIPHER_VERSION_LEN: usize = 64;
 const CIPHER_PAGE_SIZE: u32 = 4096;
 const CIPHER_HMAC_ALGORITHM: &str = "HMAC_SHA512";
 const CIPHER_KDF_ALGORITHM: &str = "PBKDF2_HMAC_SHA512";
@@ -279,7 +281,8 @@ struct DatabaseFile {
 
 impl HeaderFile {
     /// Checks every field in the file's order; the first fault is named by its dotted name.
-    /// The hashing settings are checked against the floor and the ceiling last.
+    /// `database.cipher_version` must be short printable text, so that the canonical bytes can
+    /// always be built. The hashing settings are checked against the floor and the ceiling last.
     fn into_header(self) -> Result<Header> {
         let vault_id = VaultId(hex_field(&self.vault_id, "vault_id")?);
         let kind = VaultKind::from_text(&self.kind).ok_or(corrupt("kind"))?;
@@ -305,6 +308,11 @@ impl HeaderFile {
             .to_wrapped("wraps.recovery.nonce", "wraps.recovery.ciphertext")?;
         let d = &self.database;
         for (field, as_written) in [
+            (
+                "database.cipher_version",
+                (1..=MAX_CIPHER_VERSION_LEN).contains(&d.cipher_version.len())
+                    && d.cipher_version.bytes().all(|b| (b' '..=b'~').contains(&b)),
+            ),
             (
                 "database.cipher_page_size",
                 d.cipher_page_size == CIPHER_PAGE_SIZE,
@@ -606,6 +614,31 @@ mod tests {
             Header::from_json(&K[..100]).err().unwrap().to_string(),
             "vault.header_corrupt field=json"
         );
+    }
+
+    // The one free text of the header is bounded, so the canonical bytes can always be built.
+    #[test]
+    fn cipher_version_is_short_printable_text() {
+        let with = |v: &str| {
+            let mut j = json(K);
+            j["database"]["cipher_version"] = v.into();
+            Header::from_json(&serde_json::to_vec(&j).unwrap())
+        };
+        for good in ["4.20.0 community", "x", " !~", &"v".repeat(64)] {
+            assert_eq!(with(good).unwrap().cipher_version, good);
+        }
+        for bad in [
+            "",
+            &"v".repeat(65),
+            "4.20.0\ncommunity",
+            "4.20.0 communaut\u{e9}",
+            "4.20.0\u{7f}",
+        ] {
+            assert_eq!(
+                with(bad).err().unwrap().to_string(),
+                "vault.header_corrupt field=database.cipher_version"
+            );
+        }
     }
 
     #[cfg(debug_assertions)]

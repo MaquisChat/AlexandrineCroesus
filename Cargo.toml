@@ -10,11 +10,12 @@ rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
-argon2 = "=0.6.0"
-chacha20poly1305 = "=0.11.0"
+argon2 = { version = "=0.6.0", features = ["zeroize"] }
+# Only to turn on its `zeroize` feature under `argon2`, which does not (note 0010).
+blake2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 croesus-core = { path = "crates/core" }
-hkdf = "=0.13.0"
-hmac = "=0.13.0"
+hmac = { version = "=0.13.0", features = ["zeroize"] }
 libc = "=0.2.191"
 rand = "=0.10.4"
 serde = { version = "=1.0.228", features = ["derive"] }

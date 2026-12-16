@@ -184,11 +184,12 @@ Nothing in this table has been run on a Mac yet.
 | `just` | 1.21 or newer | | Ran here (1.21.0 from Ubuntu). Use only features that exist in 1.21. |
 | `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. Locked 2026-12-16 (note 0005); the whole lock passed the 14-day rule only from 2026-12-16T16:29:14Z, because of `pin-project-lite`. Needs `icons/icon.png` (RGBA) or the build fails. |
 | `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Ran here. Reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` on Linux. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
-| `argon2` | =0.6.0 | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). |
+| `argon2` | =0.6.0, feature `zeroize` | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). Feature `zeroize` since the review of tasks 1.1a to 1.4 (note 0010). |
+| `blake2` | =0.11.0, no default features, feature `zeroize` | 2026-08-26 | Under `argon2`; a direct line since the review of tasks 1.1a to 1.4 only to turn on `zeroize`, which `argon2`'s own feature does not (notes 0010, 0011) |
 | `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
-| `chacha20poly1305` | =0.11.0 | 2026-06-28 | Locked and ran 2026-12-16 (task 1.3a, note 0011): XChaCha20-Poly1305 with associated data |
-| `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | `hkdf` locked and ran 2026-12-16 (task 1.3a, note 0011); `sha2` locked in stage 0 (note 0007) |
-| `hmac` | =0.13.0 | 2026-03-29 | Locked and ran 2026-12-16 (task 1.3b, note 0011): HMAC-SHA256 for the header check; the backup manifest in task 1.8a |
+| `chacha20poly1305` | =0.11.0, feature `zeroize` | 2026-06-28 | Locked and ran 2026-12-16 (task 1.3a, note 0011): XChaCha20-Poly1305 with associated data. Feature `zeroize` since the review of tasks 1.1a to 1.4 (note 0010). |
+| `sha2` | =0.11.1; feature `zeroize` in the core | 2026-10-12 | Locked in stage 0 (note 0007); `zeroize` in the core since the review of tasks 1.1a to 1.4 (note 0010). `hkdf` 0.13.0 was locked in task 1.3a and removed by that review: HKDF-SHA256 is two `hmac` calls, so that its intermediate key can be wiped (notes 0010, 0011). |
+| `hmac` | =0.13.0, feature `zeroize` | 2026-03-29 | Locked and ran 2026-12-16 (task 1.3b, note 0011): HMAC-SHA256 for the header check; the backup manifest in task 1.8a. Since the review of tasks 1.1a to 1.4 also HKDF (task 1.3a's sub-keys and key B), with feature `zeroize` (note 0010). |
 | `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
 | `age` | =0.12.1 | 2026-07-14 | Ran here: encrypt to an X25519 recipient and decrypt |
 | `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
@@ -460,7 +461,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: unit tests, including two keyboard forms of the same accented passphrase.
 - [x] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
   Proves it: settings below the floor or above the ceiling are refused before any hashing.
-- [x] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
+- [ ] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
   Proves it: changing any header field makes unlock fail; an interrupted write leaves a usable header.
 - [x] **1.4 Recovery key.** `vault/recovery.rs`. 256 bits with a copying check; forgiving input.
   Proves it: round trip; one wrong character is caught and located.

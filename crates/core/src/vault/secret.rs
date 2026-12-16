@@ -14,6 +14,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::error::{Error, Result};
 
 /// `N` secret bytes. Wiped on drop, not `Clone`, and `Debug` prints no byte.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretBytes<const N: usize>([u8; N]);
 
 impl<const N: usize> SecretBytes<N> {
@@ -24,22 +25,27 @@ impl<const N: usize> SecretBytes<N> {
         Ok(secret)
     }
 
+    /// Takes the array by value: the caller's copy is not wiped. Code that makes a key copies
+    /// it from a wiped buffer with `from_slice` instead.
     pub(crate) fn from_array(b: [u8; N]) -> Self {
         Self(b)
+    }
+
+    /// A copy of exactly `N` bytes, written straight into the wiped buffer; `None` for any
+    /// other length.
+    pub(crate) fn from_slice(b: &[u8]) -> Option<Self> {
+        if b.len() != N {
+            return None;
+        }
+        let mut secret = Self([0; N]);
+        secret.0.copy_from_slice(b);
+        Some(secret)
     }
 
     pub(crate) fn expose(&self) -> &[u8; N] {
         &self.0
     }
 }
-
-impl<const N: usize> Drop for SecretBytes<N> {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl<const N: usize> ZeroizeOnDrop for SecretBytes<N> {}
 
 impl<const N: usize> fmt::Debug for SecretBytes<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -98,6 +104,37 @@ mod tests {
         fn wiped<T: zeroize::ZeroizeOnDrop>() {}
         wiped::<SecretBytes<32>>();
         wiped::<crate::vault::passphrase::Passphrase>();
+        wiped::<crate::vault::recovery::RecoveryKey>();
+    }
+
+    // The marker above comes from `#[derive(Zeroize, ZeroizeOnDrop)]`, whose `Drop` runs the
+    // same per-field wiping as `zeroize()`; this checks that wiping clears every byte.
+    #[test]
+    fn wiping_clears_every_secret_type() {
+        use crate::vault::passphrase::Passphrase;
+        use crate::vault::recovery::RecoveryKey;
+        use crate::vault::testkit::P1;
+        let mut s = SecretBytes::from_array([0xab; 32]);
+        s.zeroize();
+        assert_eq!(s.expose(), &[0; 32]);
+        let mut p = Passphrase::new(P1);
+        p.zeroize();
+        assert!(p.expose().is_empty());
+        let mut k = RecoveryKey::from_bytes([0xab; 32]);
+        k.zeroize();
+        assert_eq!(k.expose(), &[0; 32]);
+    }
+
+    #[test]
+    fn from_slice_takes_exactly_n_bytes() {
+        assert_eq!(
+            SecretBytes::<4>::from_slice(&[1, 2, 3, 4])
+                .unwrap()
+                .expose(),
+            &[1, 2, 3, 4]
+        );
+        assert!(SecretBytes::<4>::from_slice(&[1, 2, 3]).is_none());
+        assert!(SecretBytes::<4>::from_slice(&[0; 5]).is_none());
     }
 
     #[test]

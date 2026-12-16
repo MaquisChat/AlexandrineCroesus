@@ -13,6 +13,11 @@
 - **2026-12-16, task 1.3b. `serde_json` is locked at 1.0.157 although
   younger than 14 days**: a security fix (RUSTSEC-2026-0649, -0650, -0659);
   the older versions are refused by `just audit`.
+- **2026-12-16, review of tasks 1.1a to 1.4. The key-handling crates are
+  locked with their `zeroize` features** (`argon2`, `chacha20poly1305`,
+  `hmac`; `sha2` in the core manifest; `blake2` through a direct line that
+  exists only for that feature), and `hkdf` is removed: HKDF-SHA256 is two
+  `hmac` calls. Versions are unchanged. Reason: note 0010.
 
 ## Crates
 
@@ -26,11 +31,12 @@ Publication times as the crates.io index gave them on the day of the task
 | `rand` | 0.10.4 | 2026-11-15T13:54:26Z | `rand::rngs::SysRng`, the operating system's randomness | 1.1a |
 | `unicode-normalization` | 0.1.26 | 2026-10-16T23:28:29Z | NFC | 1.1a |
 | `zxcvbn` | 3.1.1 | 2026-04-24T16:38:30Z | Strength floor for typed passphrases | 1.1a |
-| `argon2` | 0.6.0 | 2026-08-27T16:54:18Z | Key A (Argon2id) | 1.2 |
+| `argon2` (feature `zeroize`) | 0.6.0 | 2026-08-27T16:54:18Z | Key A (Argon2id) | 1.2 |
+| `blake2` (no default features; feature `zeroize`) | 0.11.0 | 2026-08-26T13:23:38Z | Not in plan section 4 until the review. Under `argon2`; a direct line only to turn on `zeroize` | review |
 | `libc` | 0.2.191 | 2026-10-16T22:56:46Z | Not in plan section 4 until this task. Physical memory size (`sysconf`); the core-file limit (task 1.10) | 1.2 |
-| `chacha20poly1305` | 0.11.0 | 2026-06-28T17:41:38Z | Wrapping the data key (XChaCha20-Poly1305 with associated data) | 1.3a |
-| `hkdf` | 0.13.0 | 2026-03-30T14:36:50Z | Sub-keys of the data key; key B from the recovery key (HKDF-SHA256) | 1.3a |
-| `hmac` | 0.13.0 | 2026-03-29T23:19:21Z | Not in plan section 4 until this task. HMAC-SHA256 for the header check (and the backup manifest, task 1.8a) | 1.3b |
+| `chacha20poly1305` (feature `zeroize`) | 0.11.0 | 2026-06-28T17:41:38Z | Wrapping the data key (XChaCha20-Poly1305 with associated data) | 1.3a |
+| `hkdf` (removed by the review) | 0.13.0 | 2026-03-30T14:36:50Z | Was: sub-keys of the data key and key B (HKDF-SHA256), now two `hmac` calls | 1.3a |
+| `hmac` (feature `zeroize`) | 0.13.0 | 2026-03-29T23:19:21Z | Not in plan section 4 until this task. HMAC-SHA256 for the header check (and the backup manifest, task 1.8a); since the review also HKDF | 1.3b |
 | `serde` (feature `derive`) | 1.0.228 | 2025-09-27T16:51:35Z | The header's structure (and the manifest's, task 1.8a) | 1.3b |
 | `serde_json` | 1.0.157 | 2026-12-07T03:08:15Z | Not in plan section 4 until this task. Reading and writing `vault.json`. Younger than 14 days: a security fix, excepted since note 0005 | 1.3b |
 | `time` (features `formatting`, `parsing`) | 0.3.55 | 2026-08-01T08:08:34Z | Times passed in, written and read as RFC 3339 | 1.3b |
@@ -38,7 +44,8 @@ Publication times as the crates.io index gave them on the day of the task
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
-hash under HKDF.
+hash under HKDF. Since the review the core manifest gives it the feature
+`zeroize`.
 
 ## Why
 
@@ -171,6 +178,25 @@ older than 14 days, is refused.
 task 1.1a (`chrono` 0.4.45, RUSTSEC-2026-0543, unmaintained), not silenced.
 No licence was added to `deny.toml`.
 
+## Review of tasks 1.1a to 1.4: what the lock changed
+
+`Cargo.lock` went from 447 packages to 446: `hkdf` 0.13.0 left it, nothing
+came in. `cargo fetch` added `zeroize` (1.9.2, already locked) to the
+dependencies of `argon2`, `block-buffer` 0.12.1, `chacha20`, `chacha20poly1305`
+and `digest` 0.11.3, and `blake2` to those of `croesus-core`; no version moved.
+`blake2` 0.11.0 is the newest release (read in the crates.io index on
+2026-12-16). `just guards` printed no `try:` line. `just audit` ended
+`advisories ok, bans ok, licenses ok, sources ok`; `cargo audit` found no
+vulnerability and printed the same single warning as in task 1.1a (`chrono`
+0.4.45, RUSTSEC-2026-0543, unmaintained), not silenced. No licence was added
+to `deny.toml`.
+
+| Package | Old | New | Published | Touches the vault code |
+|---|---|---|---|---|
+| hkdf | 0.13.0 | removed | 2026-03-30 | it did: sub-keys and key B |
+| argon2, chacha20poly1305, hmac, sha2, blake2 (direct) | same versions | feature `zeroize` on | as above | yes: key A, wrapping, HMAC and HKDF |
+| chacha20, digest, block-buffer | same versions | feature `zeroize` on, through the crates above | 2026-08-27, 2026-05-03, 2026-06-11 | yes: under the crates above |
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -195,3 +221,30 @@ so it is vault code; note 0010 says which of its state it leaves unwiped.
 (the wrapped keys are ciphertext); `time` reads and writes its times.
 `tempfile` and the three packages under it are used by tests only. None opens
 a connection.
+
+Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
+the direct line changes no code path. Removing `hkdf` removes one crate from
+the vault code. None of the changes opens a connection.
+
+## What else was considered
+
+- `zxcvbn` 3.1.2 (2026-11-29, old enough): not taken, because the stage
+  plan's scores were measured with 3.1.1 and 3.1.2 asks for newer
+  `fancy-regex` and `itertools` series (see "Why").
+- `argon2` and `chacha20poly1305` at their default features (tasks 1.2 and
+  1.3a): left their state unwiped; replaced by the review with `zeroize`
+  (note 0010).
+- Keeping `hkdf` and recording its unwiped pseudo-random key for the stage
+  review: rejected, because two HMAC calls give the same bytes (the known
+  answers did not change) with nothing left unwiped by the core.
+- Turning on `poly1305`'s `zeroize` through a direct line as for `blake2`:
+  not done, because its state gives neither key A, key B nor the data key
+  (note 0010 lists it as residue).
+- `age` 0.12.1 and `serde_json` 1.0.154: refused by `just audit` (the stage
+  plan's table).
+
+## What changes because of it
+
+The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
+`[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`, and
+the rows of `docs/plan.md` section 4. The owner sees nothing.

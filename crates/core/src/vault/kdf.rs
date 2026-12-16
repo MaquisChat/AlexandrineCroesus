@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use zeroize::Zeroizing;
 
 use super::passphrase::Passphrase;
@@ -76,6 +76,9 @@ pub fn calibrate() -> Result<KdfParams> {
 }
 
 /// Key A: the settings are checked first, then Argon2id (version 0x13) gives 32 bytes.
+///
+/// The memory blocks belong to the core, not the library, so that they are wiped once the hash
+/// is done: `Zeroizing` over the `Vec` wipes every block and the spare capacity (note 0010).
 pub(crate) fn derive_key_a(
     p: &Passphrase,
     salt: &[u8; 16],
@@ -84,11 +87,17 @@ pub(crate) fn derive_key_a(
     params.check()?;
     let settings = Params::new(params.memory_kib, params.passes, params.lanes, Some(32))
         .map_err(|_| Error::KdfFailed)?;
+    let block_count = settings.block_count();
+    let mut blocks = Zeroizing::new(Vec::<Block>::new());
+    blocks
+        .try_reserve_exact(block_count)
+        .map_err(|_| Error::KdfFailed)?;
+    blocks.resize(block_count, Block::new());
     let mut out = Zeroizing::new([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, settings)
-        .hash_password_into(p.expose(), salt, &mut out[..])
+        .hash_password_into_with_memory(p.expose(), salt, &mut out[..], &mut blocks[..])
         .map_err(|_| Error::KdfFailed)?;
-    Ok(SecretBytes::from_array(*out))
+    SecretBytes::from_slice(&out[..]).ok_or(Error::KdfFailed)
 }
 
 /// The machine's physical memory in KiB, or `None` if the system does not say.
@@ -260,5 +269,16 @@ mod tests {
     #[test]
     fn real_calibration_stays_between_floor_and_ceiling() {
         calibrate().unwrap().check().unwrap();
+    }
+
+    // Holds only when the libraries' `zeroize` features are on (note 0010): the memory blocks
+    // `derive_key_a` owns and wipes, and the BLAKE2b state that holds the first hash of the
+    // passphrase.
+    #[test]
+    fn hashing_state_is_wiped() {
+        fn wipeable<T: zeroize::Zeroize>() {}
+        fn wiped<T: zeroize::ZeroizeOnDrop>() {}
+        wipeable::<argon2::Block>();
+        wiped::<blake2::Blake2bVarCore>();
     }
 }

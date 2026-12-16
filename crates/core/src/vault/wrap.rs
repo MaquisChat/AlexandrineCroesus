@@ -10,7 +10,7 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -72,12 +72,23 @@ pub(crate) fn derive_key_b(recovery_key: &[u8; 32], salt: &[u8; 16]) -> SecretBy
     hkdf_sha256(salt, recovery_key, RECOVERY_WRAP_LABEL)
 }
 
+/// HKDF-SHA256 (RFC 5869) with 32 bytes of output, which is one block:
+/// `PRK = HMAC(salt, key)`, then `HMAC(PRK, info || 0x01)`. Written with HMAC directly so that
+/// the pseudo-random key and the output stay in wiped buffers (note 0010).
 fn hkdf_sha256(salt: &[u8], key: &[u8], info: &[u8]) -> SecretBytes<32> {
-    let mut out = Zeroizing::new([0; 32]);
-    Hkdf::<Sha256>::new(Some(salt), key)
-        .expand(info, &mut out[..])
-        .expect("32 bytes is within HKDF-SHA256's limit of 8,160");
-    SecretBytes::from_array(*out)
+    let prk = hmac_sha256(salt, &[key]);
+    hmac_sha256(prk.expose(), &[info, &[0x01]])
+}
+
+/// HMAC-SHA256 of the concatenated `parts`, copied from the library's result (wiped when it is
+/// dropped) straight into a wiped buffer.
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> SecretBytes<32> {
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");
+    for part in parts {
+        mac.update(part);
+    }
+    SecretBytes::from_slice(&mac.finalize().as_bytes()[..]).expect("HMAC-SHA256 gives 32 bytes")
 }
 
 /// The associated data of the passphrase wrap: the format, the vault, its kind and every
@@ -163,6 +174,8 @@ pub(crate) fn unwrap(
     wrapped: &Wrapped,
     aad: &[u8],
 ) -> Option<SecretBytes<32>> {
+    // The library's buffer goes into `Zeroizing`, which wipes its whole allocation; the key is
+    // copied from it straight into the wiped buffer of `SecretBytes`.
     let opened = Zeroizing::new(
         XChaCha20Poly1305::new(key.expose().into())
             .decrypt(
@@ -174,12 +187,7 @@ pub(crate) fn unwrap(
             )
             .ok()?,
     );
-    let mut out = Zeroizing::new([0; 32]);
-    if opened.len() != out.len() {
-        return None;
-    }
-    out.copy_from_slice(&opened);
-    Some(SecretBytes::from_array(*out))
+    SecretBytes::from_slice(&opened)
 }
 
 #[cfg(test)]
@@ -326,6 +334,27 @@ mod tests {
     fn vault_id_shows_as_32_lower_case_hex_digits() {
         assert_eq!(id().to_string(), "000102030405060708090a0b0c0d0e0f");
         assert_eq!(VaultId([0xab; 16]).to_string(), "ab".repeat(16));
+    }
+
+    // RFC 5869, appendix A.1 (test case 1): the first 32 bytes of its output.
+    #[test]
+    fn hkdf_matches_rfc_5869_test_case_1() {
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        assert_eq!(
+            to_hex(hkdf_sha256(&salt, &[0x0b; 22], &info).expose()),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+        );
+    }
+
+    // Holds only when the libraries' `zeroize` features are on (note 0010): the cipher's copy
+    // of the wrapping key, the SHA-256 states inside HMAC, and an HMAC result.
+    #[test]
+    fn wrapping_and_mac_state_is_wiped_on_drop() {
+        fn wiped<T: zeroize::ZeroizeOnDrop>() {}
+        wiped::<XChaCha20Poly1305>();
+        wiped::<sha2::Sha256>();
+        wiped::<hmac::digest::CtOutput<hmac::Hmac<sha2::Sha256>>>();
     }
 
     #[test]

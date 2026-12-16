@@ -3,7 +3,7 @@
 use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Error, Result};
 
@@ -11,13 +11,11 @@ use crate::error::{Error, Result};
 pub const MIN_GUESSES_LOG10: f64 = 15.0;
 
 /// A passphrase in NFC. Wiped on drop, not `Clone`, and `Debug` prints nothing of it.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Passphrase {
     text: Zeroizing<String>,
     generated: bool,
 }
-
-// The text lives in `Zeroizing`, which wipes its whole buffer on drop.
-impl ZeroizeOnDrop for Passphrase {}
 
 impl Passphrase {
     /// NFC and nothing else: no trimming, no change of case.

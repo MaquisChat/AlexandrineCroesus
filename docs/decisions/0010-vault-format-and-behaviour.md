@@ -77,8 +77,9 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 `fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
 `recovery.rs` from task 1.4); the two
-`[profile.dev.package.*]` tables in the root `Cargo.toml`. The owner sees
-nothing yet.
+`[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
+of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
+`crates/core/Cargo.toml`. The owner sees nothing yet.
 
 ## Dated lines
 
@@ -92,8 +93,14 @@ nothing yet.
 - 2026-12-16, task 1.1a, for the review (1.12 item 7): `zxcvbn` copies the
   typed passphrase into buffers of its own (it reads at most the first 100
   characters) and does not wipe them. The check runs only when a passphrase
-  is being set. `Passphrase` itself sizes its buffer before normalising, so it
-  never grows and leaves no unwiped copy.
+  is being set. `Passphrase` sizes its own buffer before normalising, so that
+  buffer never grows. Corrected by the review of tasks 1.1a to 1.4 (an earlier
+  version said it "leaves no unwiped copy", which is not so): the normalising
+  iterator of `unicode-normalization` 0.1.26 runs twice over the text and
+  keeps the characters it is reordering in a buffer of its own
+  (`TinyVec<[(u8, char); 4]>`, `src/decompose.rs` line 35, and another in
+  `src/recompose.rs`): inline, and on the heap once more than four characters
+  wait, as after a run of combining marks. It drops them unwiped.
 - 2026-12-16, task 1.2: `kdf.rs` uses `Passphrase::expose`, so its
   `expect(dead_code)` is gone; the one on `secret.rs` stays (`random`,
   `random_array`, `to_hex` and `from_hex` are still used only by tests).
@@ -108,7 +115,8 @@ nothing yet.
   unwiped. Any of the three gives key A without the passphrase. Not changed here, because the plan
   locks the line `argon2 = "=0.6.0"`; the review decides between turning on
   `zeroize` and hashing into memory the core wipes
-  (`hash_password_into_with_memory`).
+  (`hash_password_into_with_memory`). The review of tasks 1.1a to 1.4 did
+  both (see the last lines).
 - 2026-12-16, task 1.3a: `wrap.rs` (whole module) carries `expect(dead_code)`
   outside test builds, and `FORMAT` in `mod.rs` in every build, because the
   header (1.3b) and the vault functions (1.6b) are their first users; remove
@@ -127,10 +135,15 @@ nothing yet.
   `zeroize` feature, `hmac` has one). Any of these gives key A, key B or a
   sub-key. Not changed here, because the plan locks the lines
   `chacha20poly1305 = "=0.11.0"` and `hkdf = "=0.13.0"`; the review decides
-  together with the `argon2` finding above. What the core itself holds is
-  wiped: the opened data key goes from the library's buffer straight into
-  `Zeroizing` (which wipes the whole allocation), and the cipher checks the
-  tag before it decrypts, so a failed unwrap leaves no plain key behind.
+  together with the `argon2` finding above. The library's buffer holding the
+  opened data key goes into `Zeroizing` (which wipes the whole allocation),
+  and the cipher checks the tag before it decrypts, so a failed unwrap leaves
+  no plain key behind. Corrected by the review of tasks 1.1a to 1.4 (an
+  earlier version said "what the core itself holds is wiped", which was not
+  so): the key was then copied out of a wiped buffer by value
+  (`SecretBytes::from_array(*out)`), a temporary that is not wiped; `kdf.rs`
+  did the same for key A and `hkdf_sha256` for key B and the sub-keys. The
+  review fixed both findings (see the last lines).
 - 2026-12-16, task 1.3b: the plan's Step 2 quoted the compiler error for
   the missing `Header` as "failed to resolve: use of undeclared type
   `Header`" (E0433); Rust 1.97 prints "cannot find type `Header` in this
@@ -163,7 +176,9 @@ nothing yet.
   states alone are enough to forge a header check; neither opens the data
   key. Not changed here, because the plan locks the line
   `hmac = "=0.13.0"`; the review decides together with the findings above.
-  The sub-key itself is held in `SecretBytes` and wiped.
+  The sub-key itself is held in `SecretBytes` and wiped. The review of tasks
+  1.1a to 1.4 turned on the features that wipe the hash states; the padded
+  key stays (see the last lines).
 - 2026-12-16, task 1.4: the plan's Step 2 quoted the compiler error for the
   missing `RecoveryKey` as "failed to resolve: use of undeclared type
   `RecoveryKey`" (E0433); Rust 1.97 prints "cannot find type `RecoveryKey` in
@@ -189,4 +204,70 @@ nothing yet.
   and the assembled key are held in `Zeroizing`; the assembled key is moved by
   value into `SecretBytes::from_array` (the same pattern as `kdf.rs`), which
   may leave a copy on the stack, and the text passed to `parse` belongs to the
-  caller.
+  caller. Since the review of tasks 1.1a to 1.4 the key is copied with
+  `SecretBytes::from_slice` instead.
+- 2026-12-16, review of tasks 1.1a to 1.4, library state (the lines for 1.2,
+  1.3a and 1.3b above). Design 9.2 asks that no running process still hold a
+  key after a lock, and the libraries dropped key A, key B, sub-keys and the
+  first hash of the passphrase unwiped. Now: `argon2`, `chacha20poly1305`
+  (and with it `chacha20`) and `hmac` (and with it `digest` and
+  `block-buffer`) are locked with their feature `zeroize`; the core manifest
+  gives `sha2` its `zeroize` (the SHA-256 states inside HMAC are keyed with
+  the HMAC key); `blake2` has a direct line only to turn on its `zeroize`,
+  which `argon2`'s does not, because the BLAKE2b state keeps the first hash of
+  the passphrase, from which key A follows. `derive_key_a` hashes with
+  `hash_password_into_with_memory` into a `Zeroizing<Vec<argon2::Block>>` it
+  reserves itself (`try_reserve_exact`; a failure is `vault.kdf_failed`), so
+  the 64 MiB or more of blocks are wiped, not freed as they are; it never
+  calls `hash_password_into`. HKDF-SHA256 is two HMAC-SHA256 calls in
+  `wrap.rs` (one output block is all the vault needs), each result copied
+  into `SecretBytes`, because `hkdf` 0.13.0 drops the pseudo-random key and
+  the output block unwiped and has no feature for it; `hkdf` is no longer a
+  dependency. All known answers of tasks 1.2 and 1.3a are unchanged. The new
+  test `hkdf_matches_rfc_5869_test_case_1` (first 32 bytes of RFC 5869's
+  test case 1) passed against `hkdf` before it was removed and matches
+  Python's `hmac` module; `hashing_state_is_wiped` and
+  `wrapping_and_mac_state_is_wiped_on_drop` do not compile without the
+  features. One hash at the floor now takes about 0.15 s in a test build
+  (one test run, process start included; 0.135 s before), because the blocks
+  are written once when reserved and once when wiped.
+- 2026-12-16, review of tasks 1.1a to 1.4, what still stays behind, for the
+  review of task 1.12 (item 7). None of it is on the heap; all are stack
+  copies inside library code that no feature reaches, overwritten by later
+  calls but not wiped: in `argon2`, the output copy in `blake2b_long` (for
+  the last hash, key A itself) and the hashes of the first two blocks of
+  each lane; in `hmac`, the padded key that `new_from_slice` leaves (for
+  HKDF's second call the pseudo-random key, for the header check its
+  sub-key); in `poly1305`, the one-time key of one nonce, which gives neither
+  key A, key B nor the data key (`chacha20poly1305`'s feature does not turn
+  on `poly1305`'s); the working variables of the SHA-256, BLAKE2b and
+  ChaCha20 functions; the normalising iterator and `zxcvbn` (lines for 1.1a
+  above). And moves: a `SecretBytes` returned from a function is moved, and
+  Rust does not wipe the place it moved from; the core creates each key in
+  its final wiped buffer (`random`, `from_slice`) and moves it only on return.
+- 2026-12-16, review of tasks 1.1a to 1.4, wiping is derived. `SecretBytes`,
+  `Passphrase` and `RecoveryKey` derive `Zeroize` and `ZeroizeOnDrop`; the
+  hand-written `Drop` and markers are gone, so `secret_types_are_wiped_on_drop`
+  (which now also names `RecoveryKey`) fails if the wiping is removed. New
+  tests in `secret.rs`: `wiping_clears_every_secret_type` (1.4) and
+  `from_slice_takes_exactly_n_bytes` (1.1a). `SecretBytes::from_slice` copies
+  a key from a wiped buffer straight into its own; `unwrap`, `hkdf_sha256`,
+  `derive_key_a` and `RecoveryKey::parse` use it, so no key is passed by
+  value. `RecoveryKey::from_bytes` (by value) is now used only by tests and
+  carries `expect(dead_code)` outside them.
+- 2026-12-16, review of tasks 1.1a to 1.4, `database.cipher_version`. It was
+  the one header text without a bound, and `lp` panics on a field of 4 GiB or
+  more, so a header that large would have panicked in `canonical_bytes`
+  instead of being refused. `from_json` now refuses anything but 1 to 64
+  printable ASCII characters (space to `~`) with
+  `vault.header_corrupt field=database.cipher_version`; plan 1.3b's step 4
+  says so, and the test `cipher_version_is_short_printable_text` was added.
+- 2026-12-16, review of tasks 1.1a to 1.4, the plan. Roadmap 1.3 in
+  `docs/plan.md` is unticked: its proof "changing any header field makes
+  unlock fail" is task 1.6b's `any_changed_header_field_makes_unlock_fail`,
+  so 1.6b's Files block now ticks 1.3 and 1.3b's no longer does. Every
+  commit step's `git add` now names `docs/plans` (each task ticks its steps
+  there), and those of 1.3a and 1.5a name `docs/plan.md` (each records its
+  crates in section 4). Plan texts of 1.1a, 1.2, 1.3a, 1.3b and 1.4 describe
+  the changes above; `hmac` is now first used by 1.3a. Note 0011 gained the
+  two sections the format asks for.

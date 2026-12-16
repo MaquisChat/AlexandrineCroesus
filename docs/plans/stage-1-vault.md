@@ -6,8 +6,8 @@
 
 **Architecture:** Everything lives in `crates/core/src/vault/`. A random data key is wrapped twice (passphrase, recovery key) in a plain header file; sub-keys derived from it open a SQLCipher database, check the header and sign backup manifests; documents are `age` files tied to database rows. Every change that replaces more than one file is built in a sibling folder and swapped in, so an interruption leaves the old state or the new one.
 
-**Tech Stack:** Rust 1.97.0; `rusqlite` =0.43.0 (`bundled-sqlcipher`, `backup`; SQLCipher 4.20.0 community, SQLite 3.54.1); `argon2` =0.6.0; `chacha20poly1305` =0.11.0; `hkdf` =0.13.0; `sha2` =0.11.1; `rand` =0.10.4; `zeroize` 1.9.2; `zxcvbn` 3.1.1; `unicode-normalization` 0.1.26; `serde` 1.0.228; `thiserror` 2.0.21; `clap` 4.6.10; `rpassword` 7.5.5; `tempfile` 3.27.0 (tests); `time` 0.3.55.
-`age` is locked at =0.13.0 and not at section 4's =0.12.1, which `just audit` refuses (problem 15). Not in section 4, each with its version chosen under the 14-day rule, with a decision note: `hmac`, `serde_json`, `libc`. The table under "Dependencies" below gives the exact line, the reason and the version seen on 2026-12-11 for every crate.
+**Tech Stack:** Rust 1.97.0; `rusqlite` =0.43.0 (`bundled-sqlcipher`, `backup`; SQLCipher 4.20.0 community, SQLite 3.54.1); `argon2` =0.6.0 and `chacha20poly1305` =0.11.0, both with `zeroize`; `sha2` =0.11.1 (with `zeroize` in the core); `rand` =0.10.4; `zeroize` 1.9.2; `zxcvbn` 3.1.1; `unicode-normalization` 0.1.26; `serde` 1.0.228; `thiserror` 2.0.21; `clap` 4.6.10; `rpassword` 7.5.5; `tempfile` 3.27.0 (tests); `time` 0.3.55.
+`age` is locked at =0.13.0 and not at section 4's =0.12.1, which `just audit` refuses (problem 15). Not in section 4, each with its version chosen under the 14-day rule, with a decision note: `hmac` (with `zeroize`), `serde_json`, `libc`, and `blake2` (only to turn on its `zeroize`). `hkdf` is not used: HKDF-SHA256 is two HMAC calls in `wrap.rs`, so that its intermediate key can be wiped (note 0010). The table under "Dependencies" below gives the exact line, the reason and the version seen on 2026-12-11 for every crate.
 
 **Spec:** `docs/design.md` sections 9.1 to 9.3, 9.6 (backup), 9.7, 9.8 (database source check), 14 (storage rows); `docs/plan.md` section 7, stage 1.
 
@@ -98,10 +98,11 @@ Everything else in docs/plan.md section 1 also applies.
 | `rand = "=0.10.4"` | 2026-11-15 | 1.1a: core | `rand::rngs::SysRng`, the operating system's randomness |
 | `unicode-normalization = "=0.1.26"` | 2026-10-16 | 1.1a: core | NFC |
 | `zxcvbn = "=3.1.1"` | 2026-04-24 | 1.1a: core | Strength floor for typed passphrases |
-| `argon2 = "=0.6.0"` | 2026-08-27 | 1.2: core | Key A |
+| `argon2 = { version = "=0.6.0", features = ["zeroize"] }` | 2026-08-27 | 1.2: core | Key A. `zeroize` wipes its first hash and last block, and makes `argon2::Block` wipeable for the memory `derive_key_a` owns |
+| `blake2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }` | 2026-08-26 | 1.2: core | Not in section 4. Already in the lock under `argon2`; a direct line only to turn on its `zeroize` (the BLAKE2b state holds the first hash of the passphrase), which `argon2`'s own feature does not |
 | `libc = "=0.2.191"` | 2026-10-16 | 1.2: core | Not in section 4. Physical memory size; the core-file limit |
-| `chacha20poly1305 = "=0.11.0"`, `hkdf = "=0.13.0"` | 2026-06-28, 2026-03-30 | 1.3a: core | Wrapping; sub-keys |
-| `hmac = "=0.13.0"` | 2026-03-29 | 1.3b: core | Not in section 4. HMAC-SHA256 for the header check and the backup manifest; already in the lock through `hkdf` |
+| `chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }` | 2026-06-28 | 1.3a: core | Wrapping. `zeroize` (with `chacha20`'s) wipes the cipher's copy of the wrapping key and the stream state |
+| `hmac = { version = "=0.13.0", features = ["zeroize"] }` | 2026-03-29 | 1.3a: core | Not in section 4. HMAC-SHA256: HKDF for the sub-keys and key B (1.3a), the header check (1.3b) and the backup manifest (1.8a). `zeroize` wipes the hash buffers and each result; the core manifest also gives `sha2` its `zeroize`, which wipes the hash states keyed with the HMAC key |
 | `serde = { version = "=1.0.228", features = ["derive"] }` | 2025-09-27 | 1.3b: core | Header and manifest structures |
 | `serde_json = "=1.0.157"` | 2026-12-07 | 1.3b: core | Not in section 4. Header and manifest files. The newest version older than 14 days, 1.0.154, is refused by `just audit`: RUSTSEC-2026-0649 and -0650 (fixed in 1.0.157), -0659 (fixed in 1.0.156) |
 | `time = { version = "=0.3.55", features = ["formatting", "parsing"] }` | 2026-08-01 | 1.3b: core; 1.10: cli; 1.11b: fixturegen | Times passed in and written as RFC 3339 |
@@ -157,15 +158,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, thiserror::Error)] #[non_exhaustive] pub enum Error { /* the variants listed below */ }
 impl Error { pub fn code(&self) -> &'static str; }
 // secret.rs
-pub struct SecretBytes<const N: usize>(/* private */);   // zeroize::ZeroizeOnDrop; not Clone; Debug prints "SecretBytes<N>(..)"
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct SecretBytes<const N: usize>(/* private */);   // not Clone; Debug prints "SecretBytes<N>(..)"
 impl<const N: usize> SecretBytes<N> {
-    pub(crate) fn random() -> Result<Self>;  pub(crate) fn from_array(b: [u8; N]) -> Self;  pub(crate) fn expose(&self) -> &[u8; N]; }
+    pub(crate) fn random() -> Result<Self>;  pub(crate) fn from_array(b: [u8; N]) -> Self;  pub(crate) fn expose(&self) -> &[u8; N];
+    pub(crate) fn from_slice(b: &[u8]) -> Option<Self>; }   // copies exactly N bytes into the wiped buffer; None for any other length
 pub(crate) fn random_array<const N: usize>() -> Result<[u8; N]>;  // rand::rngs::SysRng with rand::TryRng::try_fill_bytes; failure -> Error::Random
 pub(crate) fn to_hex(b: &[u8]) -> String;                         // lower case
 pub(crate) fn from_hex(s: &str) -> Option<Vec<u8>>;               // lower case only, even length
 // passphrase.rs
 pub const MIN_GUESSES_LOG10: f64 = 15.0;
-pub struct Passphrase { /* private: zeroize::Zeroizing<String>, generated: bool */ }   // ZeroizeOnDrop; Debug prints "Passphrase(..)"
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct Passphrase { /* private: zeroize::Zeroizing<String>, generated: bool */ }   // Debug prints "Passphrase(..)"
 impl Passphrase {
     pub fn new(text: &str) -> Self;                  // NFC and nothing else: no trimming, no change of case
     pub fn reveal_generated(&self) -> Option<&str>;  // Some only for a passphrase made by generate() (task 1.1b); a typed one cannot be read back
@@ -202,6 +206,8 @@ Io { op: &'static str, kind: std::io::ErrorKind } "io.failed"    InjectedFault {
 #[test] fn random_values_differ() { assert_ne!(random_array::<32>().unwrap(), random_array::<32>().unwrap()); }
 #[test] fn hex_round_trip() { assert_eq!(to_hex(&[0x00, 0xab, 0xff]), "00abff"); assert_eq!(from_hex("00abff"), Some(vec![0x00, 0xab, 0xff]));
     for bad in ["0", "0g", "AB"] { assert_eq!(from_hex(bad), None); } }
+#[test] fn from_slice_takes_exactly_n_bytes() { assert_eq!(SecretBytes::<4>::from_slice(&[1, 2, 3, 4]).unwrap().expose(), &[1, 2, 3, 4]);
+    assert!(SecretBytes::<4>::from_slice(&[1, 2, 3]).is_none()); assert!(SecretBytes::<4>::from_slice(&[0; 5]).is_none()); }
 // passphrase.rs
 #[test] fn two_keyboard_forms_give_the_same_passphrase() {
     assert_eq!(Passphrase::new("cre\u{300}me bru\u{302}le\u{301}e").expose(), Passphrase::new("cr\u{e8}me br\u{fb}l\u{e9}e").expose()); }
@@ -222,10 +228,10 @@ Io { op: &'static str, kind: std::io::ErrorKind } "io.failed"    InjectedFault {
 #[test] fn codes_are_unique() { /* build one value of every variant above; collect code() into a set; assert the set has 32 entries */ }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core` does not compile: `cannot find type `SecretBytes` in this scope` (E0425 on Rust 1.97), and the same kind of error for `Passphrase`, `Error` and the functions.
-- [x] **Step 3: Implement the Produces list** in `error.rs`, `secret.rs`, `passphrase.rs` and `testkit.rs`. `Error` variants carry only static names, numbers and `ErrorKind`: never a path, an operating-system message or SQL text. There is no `From<std::io::Error>` and no `From<rusqlite::Error>`: each call site maps the error itself and names its `op`. Scores seen with `zxcvbn` 3.1.1: `"olive kettle dragon"` 13.12, `"Tr0ub4dor&3"` 11.00, `"hunter2hunter2"` 4.21, `P1` 19.27.
+- [x] **Step 3: Implement the Produces list** in `error.rs`, `secret.rs`, `passphrase.rs` and `testkit.rs`. `ZeroizeOnDrop` is derived together with `Zeroize`, never written by hand, so that `secret_types_are_wiped_on_drop` holds only while the wiping code exists. Code that makes a key copies it into `SecretBytes` from a wiped buffer with `from_slice`; `from_array` takes the array by value, which leaves the caller's copy unwiped, and is for tests. `Error` variants carry only static names, numbers and `ErrorKind`: never a path, an operating-system message or SQL text. There is no `From<std::io::Error>` and no `From<rusqlite::Error>`: each call site maps the error itself and names its `op`. Scores seen with `zxcvbn` 3.1.1: `"olive kettle dragon"` 13.12, `"Tr0ub4dor&3"` 11.00, `"hunter2hunter2"` 4.21, `P1` 19.27.
   Create the two decision notes in the format of `docs/decisions/README.md`: `0010` with the decisions tagged `[0010, 1.1a]`, `0011` with a table (crate, exact version, published, why) holding this task's five crates.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault:: && cargo test -p croesus-core error::`
-- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add the error type, secret types, passphrase normalisation and strength floor"`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add the error type, secret types, passphrase normalisation and strength floor"`
 
 ### Task 1.1b: Six-word passphrase generator
 **Files:**
@@ -258,12 +264,12 @@ pub(crate) fn pick_words(n: usize, draw: &mut dyn FnMut() -> Result<u16>) -> Res
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::passphrase` does not compile: `cannot find function `words` in this scope` (E0425), and the same for `pick_words` and `generate`.
 - [ ] **Step 3: Implement `generate`, `words` and `pick_words` in `passphrase.rs`.** Embed with `include_str!("../../../../data/wordlists/eff_large_wordlist.txt")`; a word is the last whitespace-separated field of each non-empty line. `pick_words`: call `draw()`; discard any value of 62,208 or more (62,208 = 8 × 7,776) and draw again; otherwise take `words()[value % 7776]`. `generate` draws with `u16::from_be_bytes(random_array::<2>()?)`.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::passphrase`
-- [ ] **Step 5: Commit** — `git add data/wordlists crates/core Cargo.lock docs/decisions docs/plan.md` then `git commit -m "Add six-word passphrase generator from the EFF large word list"`
+- [ ] **Step 5: Commit** — `git add data/wordlists crates/core Cargo.lock docs/decisions docs/plan.md docs/plans` then `git commit -m "Add six-word passphrase generator from the EFF large word list"`
 
 ### Task 1.2: Passphrase hashing
 **Files:**
 - Create: `crates/core/src/vault/kdf.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`mod kdf; pub use kdf::{calibrate, KdfParams};`), `Cargo.toml` (`argon2`, `libc`, the two profile tables), `crates/core/Cargo.toml` (`argon2`, `libc`), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.2; section 4 gains `libc`)
+- Modify: `crates/core/src/vault/mod.rs` (`mod kdf; pub use kdf::{calibrate, KdfParams};`), `Cargo.toml` (`argon2`, `blake2`, `libc`, the two profile tables), `crates/core/Cargo.toml` (`argon2`, `blake2`, `libc`), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.2; section 4 gains `libc` and `blake2`)
 - Test: unit tests in `kdf.rs`
 
 **Interfaces:**
@@ -306,9 +312,11 @@ pub(crate) fn calibrate_with(cap_kib: u32, measure: &mut dyn FnMut(&KdfParams) -
     assert_eq!(run(1_048_576, &|p| if p.memory_kib > 65_536 { 1300 } else { 150 * p.passes as u64 }), KdfParams { memory_kib: 65_536, passes: 4, lanes: 4 });
     assert_eq!(run(1_048_576, &|_| 700), KdfParams::FLOOR); }
 #[test] fn real_calibration_stays_between_floor_and_ceiling() { calibrate().unwrap().check().unwrap(); }
+#[test] fn hashing_state_is_wiped() {   // holds only with the `zeroize` features of `argon2` and `blake2`
+    fn wipeable<T: zeroize::Zeroize>() {}  fn wiped<T: zeroize::ZeroizeOnDrop>() {}  wipeable::<argon2::Block>(); wiped::<blake2::Blake2bVarCore>(); }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::kdf` does not compile: `cannot find function `derive_key_a` in this scope` (E0425), and the same kind of error for `KdfParams` and the other names.
-- [x] **Step 3: Implement the Produces list in `kdf.rs`.** Hashing: `argon2::Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(memory_kib, passes, lanes, Some(32))?)` then `hash_password_into(passphrase, salt, &mut out)`; never `Params::default()` or `Argon2::default()`. An error from the library after `check()` has passed becomes `Error::KdfFailed`. `calibrate()` is `calibrate_with(memory_cap_kib(physical_memory_kib()), …)` timing one real hash of a fixed dummy passphrase. `calibrate_with`:
+- [x] **Step 3: Implement the Produces list in `kdf.rs`.** Hashing: `argon2::Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(memory_kib, passes, lanes, Some(32))?)` then `hash_password_into_with_memory(passphrase, salt, &mut out, &mut blocks[..])`, where `blocks` is a `zeroize::Zeroizing<Vec<argon2::Block>>` of `block_count()` blocks that `derive_key_a` reserves with `try_reserve_exact` (a failure is `KdfFailed`) and that is wiped when it is dropped; `out` is a `Zeroizing<[u8; 32]>` copied into the result with `SecretBytes::from_slice`. Never `hash_password_into`, which frees its blocks unwiped, and never `Params::default()` or `Argon2::default()`. An error from the library after `check()` has passed becomes `Error::KdfFailed`. `calibrate()` is `calibrate_with(memory_cap_kib(physical_memory_kib()), …)` timing one real hash of a fixed dummy passphrase. `calibrate_with`:
 ```text
 1. p = FLOOR; t = measure(p).
 2. While t < 500 ms and p.memory_kib × 2 <= cap: q = p with memory doubled; tq = measure(q).
@@ -324,12 +332,12 @@ opt-level = 3
 opt-level = 3
 ```
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::kdf`
-- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add passphrase hashing with floor, ceiling and calibration"`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add passphrase hashing with floor, ceiling and calibration"`
 
 ### Task 1.3a: Sub-keys and wrapped keys
 **Files:**
 - Create: `crates/core/src/vault/wrap.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`mod wrap;` and the three items below), `Cargo.toml` and `crates/core/Cargo.toml` (`chacha20poly1305`, `hkdf`), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`
+- Modify: `crates/core/src/vault/mod.rs` (`mod wrap;` and the three items below), `Cargo.toml` and `crates/core/Cargo.toml` (`chacha20poly1305`, `hmac`; the core manifest also gives `sha2` the feature `zeroize`), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4: `chacha20poly1305`, `hmac`)
 - Test: unit tests in `wrap.rs`
 
 **Interfaces:**
@@ -377,9 +385,14 @@ fn sha(b: &[u8]) -> String { to_hex(&<sha2::Sha256 as sha2::Digest>::digest(b)) 
     // aad_recovery(K) in place of aad_passphrase(K); another wrapping key; one flipped bit in nonce or ciphertext. With everything unchanged it returns seq(0x40).
 }
 #[test] fn two_wraps_of_the_same_key_use_different_nonces() { /* wrap twice; nonces differ */ }
+#[test] fn hkdf_matches_rfc_5869_test_case_1() {   // RFC 5869 appendix A.1: the first 32 bytes of its output
+    let salt: Vec<u8> = (0x00..=0x0c).collect(); let info: Vec<u8> = (0xf0..=0xf9).collect();
+    assert_eq!(to_hex(hkdf_sha256(&salt, &[0x0b; 22], &info).expose()), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"); }
+#[test] fn wrapping_and_mac_state_is_wiped_on_drop() {   // holds only with the `zeroize` features of `chacha20poly1305`, `sha2` and `hmac`
+    fn wiped<T: zeroize::ZeroizeOnDrop>() {}  wiped::<XChaCha20Poly1305>(); wiped::<sha2::Sha256>(); wiped::<hmac::digest::CtOutput<hmac::Hmac<sha2::Sha256>>>(); }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::wrap` does not compile: `cannot find function `aad_passphrase` in this scope` (E0425), and the same kind of error for `VaultId`, `subkey` and the other names.
-- [x] **Step 3: Implement the Produces list in `wrap.rs` and `mod.rs`** with `chacha20poly1305::XChaCha20Poly1305` (`encrypt`/`decrypt` with `aead::Payload { msg, aad }`) and `hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), key).expand(info, &mut out)`. The associated data, exactly:
+- [x] **Step 3: Implement the Produces list in `wrap.rs` and `mod.rs`** with `chacha20poly1305::XChaCha20Poly1305` (`encrypt`/`decrypt` with `aead::Payload { msg, aad }`; `unwrap` puts the library's plaintext buffer in `zeroize::Zeroizing` and copies the key out with `SecretBytes::from_slice`). HKDF-SHA256 (RFC 5869) is `fn hkdf_sha256(salt: &[u8], key: &[u8], info: &[u8]) -> SecretBytes<32>`, written with `hmac::Hmac<sha2::Sha256>`: `PRK = HMAC(salt, key)`, then the output `HMAC(PRK, info || 0x01)` (32 bytes are one block), each result copied with `from_slice` so that the pseudo-random key and the output stay in wiped buffers. The `hkdf` crate is not used: it drops both unwiped. The associated data, exactly:
 ```text
 aad_passphrase = lp("croesus/v1/wrap") lp(format) lp(id, 16 bytes) lp(kind byte) lp(0x01)
                  lp("argon2id") lp(19) lp(memory_kib) lp(passes) lp(lanes) lp(salt, 16 bytes)          121 bytes
@@ -387,12 +400,12 @@ aad_recovery   = lp("croesus/v1/wrap") lp(format) lp(id) lp(kind byte) lp(0x02)
                  lp("hkdf-sha256") lp("croesus/v1/recovery-wrap") lp(salt, 16 bytes)                    120 bytes
 ```
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::wrap`
-- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions` then `git commit -m "Add sub-keys and wrapped data key with bound associated data"`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add sub-keys and wrapped data key with bound associated data"`
 
 ### Task 1.3b: The header file
 **Files:**
 - Create: `crates/core/src/vault/header.rs`, `crates/core/src/vault/fsutil.rs`, `crates/core/src/vault/fault.rs`, `crates/core/src/vault/testdata/header-k.json`
-- Modify: `crates/core/src/vault/mod.rs` (`mod header; pub(crate) mod fsutil; pub mod fault; pub use header::HeaderSource;` and `VaultPaths`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`hmac`, `serde`, `serde_json`, `time`; `tempfile` as a dev-dependency), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.3; section 4 gains `hmac` and `serde_json`)
+- Modify: `crates/core/src/vault/mod.rs` (`mod header; pub(crate) mod fsutil; pub mod fault; pub use header::HeaderSource;` and `VaultPaths`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`serde`, `serde_json`, `time`; `tempfile` as a dev-dependency), `Cargo.lock`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4 gains `serde_json`; roadmap 1.3 is ticked by task 1.6b, whose `any_changed_header_field_makes_unlock_fail` is the roadmap's proof)
 - Test: unit tests in `header.rs`
 
 **Interfaces:**
@@ -463,7 +476,7 @@ A relative root of one component, such as `mac-vault`, has the parent `""`, and 
   1. The bytes must parse as a JSON object, else `HeaderCorrupt { field: "json" }`.
   2. `format` is read before anything else: missing or not an unsigned number → `HeaderCorrupt { field: "format" }`; any value but 1 → `UnsupportedFormat`, whatever else the file holds.
   3. The whole object is parsed strictly: an unknown, missing or wrongly typed field → `HeaderCorrupt { field: "json" }`.
-  4. Each field is checked and a failure names it by its dotted name (`"kind"`, `"kdf.algorithm"`, `"kdf.version"` ≠ 19, `"kdf.salt"`, `"recovery.algorithm"`, `"wraps.passphrase.nonce"`, `"database.journal_mode"`, …) in `HeaderCorrupt { field }`: a wrong length for a hex field (16, 16, 16, 24, 48, 24, 48, 32 bytes), `key_generation` < 1, a time not in exactly the form `YYYY-MM-DDTHH:MM:SSZ`, and any `database` value other than `cipher_version` that differs from the text above.
+  4. Each field is checked and a failure names it by its dotted name (`"kind"`, `"kdf.algorithm"`, `"kdf.version"` ≠ 19, `"kdf.salt"`, `"recovery.algorithm"`, `"wraps.passphrase.nonce"`, `"database.journal_mode"`, …) in `HeaderCorrupt { field }`: a wrong length for a hex field (16, 16, 16, 24, 48, 24, 48, 32 bytes), `key_generation` < 1, a time not in exactly the form `YYYY-MM-DDTHH:MM:SSZ`, a `database.cipher_version` that is not 1 to 64 printable ASCII characters (space to `~`; the one free text of the header is bounded so that `lp` can always build the canonical bytes), and any other `database` value that differs from the text above.
   5. `kdf.check()` → `KdfOutOfRange`.
 - **`write_atomic`**: (1) write `vault.json.new`, flushed; point `header.new_written`. (2) If the present `vault.json` passes `from_json`, copy it to `vault.json.prev`, flushed; point `header.prev_copied` (passed only when the copy was made). (3) Rename `vault.json.new` over `vault.json`; point `header.renamed`. (4) `sync_dir(root)`.
 - **`load`**:
@@ -495,6 +508,11 @@ const K: &[u8] = include_bytes!("testdata/header-k.json");
     let mut extra = json(K); extra["note"] = "CANARY-7QX2M9KA".into(); assert_eq!(text(&extra), "vault.header_corrupt field=json");
     extra["format"] = 2.into(); assert_eq!(text(&extra), "vault.unsupported_format");       // a later format with a field this program does not know
     assert_eq!(Header::from_json(&K[..100]).err().unwrap().to_string(), "vault.header_corrupt field=json"); }
+#[test] fn cipher_version_is_short_printable_text() {
+    let with = |v: &str| { let mut j = json(K); j["database"]["cipher_version"] = v.into(); Header::from_json(&serde_json::to_vec(&j).unwrap()) };
+    for good in ["4.20.0 community", "x", " !~", &"v".repeat(64)] { assert_eq!(with(good).unwrap().cipher_version, good); }
+    for bad in ["", &"v".repeat(65), "4.20.0\ncommunity", "4.20.0 communaut\u{e9}", "4.20.0\u{7f}"] {
+        assert_eq!(with(bad).err().unwrap().to_string(), "vault.header_corrupt field=database.cipher_version"); } }
 #[test] fn interrupted_write_leaves_a_loadable_header() {
     for (point, expect_generation) in [("header.new_written", 1), ("header.prev_copied", 1), ("header.renamed", 2)] {
         /* fresh temp root; write_atomic(K header, generation 1); arm(point); write_atomic(same header with key_generation 2 and resealed) must be Err(InjectedFault) */
@@ -516,19 +534,20 @@ const K: &[u8] = include_bytes!("testdata/header-k.json");
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::header` does not compile: `cannot find type `Header` in this scope` (E0433, labelled "use of undeclared type `Header`"), and the same kind of error for `load`, `write_atomic` and the other names.
 - [x] **Step 3: Implement the Produces list** as the four rules above say. Times are written with `time::format_description::well_known::Rfc3339` after converting to UTC and `replace_nanosecond(0)` (without the conversion a time with another offset would be written in a form `from_json` refuses). `fault::point` uses a thread-local cell.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::header`
-- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add vault header with integrity check and atomic write"`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add vault header with integrity check and atomic write"`
 
 ### Task 1.4: Recovery key
 **Files:**
 - Create: `crates/core/src/vault/recovery.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`mod recovery; pub use recovery::RecoveryKey;`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.4)
-- Test: unit tests in `recovery.rs`
+- Modify: `crates/core/src/vault/mod.rs` (`mod recovery; pub use recovery::RecoveryKey;`), `crates/core/src/vault/secret.rs` (two tests), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.4)
+- Test: unit tests in `recovery.rs` and `secret.rs`
 
 **Interfaces:**
 - Consumes: `SecretBytes` (1.1a).
 - Produces:
 ```rust
-pub struct RecoveryKey { /* private: SecretBytes<32> */ }   // ZeroizeOnDrop; Debug prints "RecoveryKey(..)"
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct RecoveryKey { /* private: SecretBytes<32> */ }   // Debug prints "RecoveryKey(..)"
 impl RecoveryKey {
     pub fn generate() -> Result<Self>;          // 32 bytes of operating-system randomness
     pub fn parse(text: &str) -> Result<Self>;   // Error::RecoveryKeyLength, or Error::RecoveryKeyGroups { groups } (numbered from 1, ascending)
@@ -567,16 +586,21 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replacen('C', "U", 1)), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![1]));
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replace("FSZGQ", "FSZHN")), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![13]));   // H = 17: a padding bit is set
 }
+// secret.rs: `secret_types_are_wiped_on_drop` (1.1a) gains `wiped::<crate::vault::recovery::RecoveryKey>();`, and:
+#[test] fn wiping_clears_every_secret_type() {   // the derived `Drop` runs the same per-field wiping as `zeroize()`
+    let mut s = SecretBytes::from_array([0xab; 32]); s.zeroize(); assert_eq!(s.expose(), &[0; 32]);
+    let mut p = Passphrase::new(P1); p.zeroize(); assert!(p.expose().is_empty());
+    let mut k = RecoveryKey::from_bytes([0xab; 32]); k.zeroize(); assert_eq!(k.expose(), &[0; 32]); }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::recovery` does not compile: `cannot find type `RecoveryKey` in this scope` (E0433, labelled "use of undeclared type `RecoveryKey`"), and the same kind of error for `Error`.
-- [x] **Step 3: Implement the Produces list in `recovery.rs`** exactly as the form above says; intermediate strings holding key characters are `zeroize::Zeroizing`.
+- [x] **Step 3: Implement the Produces list in `recovery.rs`** exactly as the form above says; intermediate strings holding key characters are `zeroize::Zeroizing`. `parse` builds the key in a `Zeroizing<[u8; 32]>` and copies it with `SecretBytes::from_slice`; `from_bytes` takes the key by value and is for tests.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::recovery`
-- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add recovery key with per-group check characters"`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add recovery key with per-group check characters"`
 
 ### Task 1.5a: Encrypted database and upgrades
 **Files:**
 - Create: `crates/core/src/vault/db.rs`, `crates/core/migrations/0001_vault.sql`
-- Modify: `crates/core/src/vault/mod.rs` (`pub(crate) mod db;`), `crates/core/src/vault/fault.rs` (append `"migrate.applied_uncommitted"`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`rusqlite`), `Cargo.lock`, `deny.toml`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`
+- Modify: `crates/core/src/vault/mod.rs` (`pub(crate) mod db;`), `crates/core/src/vault/fault.rs` (append `"migrate.applied_uncommitted"`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`rusqlite`), `Cargo.lock`, `deny.toml`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4: `rusqlite` locked)
 - Test: unit tests in `db.rs`; `just audit` for the licence exception
 
 **Interfaces:**
@@ -664,7 +688,7 @@ exceptions = [
 ]
 ```
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::db`, then `just audit` ends `advisories ok, bans ok, licenses ok, sources ok`.
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock deny.toml crates/core docs/decisions` then `git commit -m "Add encrypted database with explicit settings and numbered upgrades"`
+- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock deny.toml crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add encrypted database with explicit settings and numbered upgrades"`
 
 ### Task 1.5b: Settings and the log
 **Files:**
@@ -706,7 +730,7 @@ pub fn record_at(conn: &rusqlite::Connection, code: LogCode, rows: &[i64], now: 
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::` does not compile: `cannot find function `idle_lock_seconds` in this scope` (E0425), and the same kind of error for `record_at` and `LogCode`.
 - [ ] **Step 3: Implement the Produces list.** `set` is an upsert. A folder path that is not UTF-8 is refused with `Error::Io { op: "path", kind: InvalidInput }`. The setter for the idle time lives on the session (1.6b), because lengthening it needs a `&Reauth`.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::`
-- [ ] **Step 5: Commit** — `git add crates/core docs/plan.md` then `git commit -m "Add settings and log rows in the encrypted database"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/plan.md docs/plans` then `git commit -m "Add settings and log rows in the encrypted database"`
 
 ### Task 1.6a: Locks, the staged folder swap and repair
 **Files:**
@@ -791,12 +815,12 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile` does not compile: `cannot find function `install` in this scope` (E0425), and the same kind of error for `VaultLock`, `SwapLock` and the repair functions.
 - [ ] **Step 3: Implement the Produces list** exactly as the step list and the table say. `std::fs::rename` replaces an existing empty folder and fails on a non-empty one (seen on Linux), which is why row 3 removes R first. Not yet run on a Mac: if flushing a folder fails there, record it and decide in note `0010`.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions` then `git commit -m "Add vault locks, staged folder swap and repair of interrupted swaps"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add vault locks, staged folder swap and repair of interrupted swaps"`
 
 ### Task 1.6b: Create, unlock, lock and Reauth
 **Files:**
 - Create: `crates/core/src/vault/session.rs`, `crates/core/src/vault/documents.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`mod documents; mod session;`, the `pub use session::…` line as far as this task goes, and the functions below), `crates/core/src/vault/testkit.rs`, `crates/core/src/vault/fault.rs` (append `"create.staged_built"`), `Cargo.toml` and `crates/core/Cargo.toml` (`age`), `Cargo.lock`, `docs/decisions/young-versions.txt` (if `p521` 0.14.1 is still younger than 14 days), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4: `age`)
+- Modify: `crates/core/src/vault/mod.rs` (`mod documents; mod session;`, the `pub use session::…` line as far as this task goes, and the functions below), `crates/core/src/vault/testkit.rs`, `crates/core/src/vault/fault.rs` (append `"create.staged_built"`), `Cargo.toml` and `crates/core/Cargo.toml` (`age`), `Cargo.lock`, `docs/decisions/young-versions.txt` (if `p521` 0.14.1 is still younger than 14 days), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.3, whose proof `any_changed_header_field_makes_unlock_fail` is this task's; section 4: `age`)
 - Test: unit tests in `session.rs`
 
 **Interfaces:**
@@ -911,7 +935,7 @@ When the root was absent, the rename of the staged folder into place is itself t
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `new_vault` in this scope` (E0425), and the same kind of error for `unlock_at`, `create_at` and `peek`.
 - [ ] **Step 3: Implement the Produces list** following the two ordered lists above. `new_document_key` is the only place in the workspace with `#[allow(deprecated)]`. Its text is 74 characters and starts `AGE-SECRET-KEY-` (seen with `age` 0.13.0).
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add vault create, unlock, lock and reauthentication"`
+- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add vault create, unlock, lock and reauthentication"`
 
 ### Task 1.6c: Recover, change passphrase, replace the recovery key
 **Files:**
@@ -977,7 +1001,7 @@ Step 9 of `unlock_with` gains its second half: when the header came from `Curren
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `recover_at` in this scope` (E0425), and the same kind of error for `test_recovery_key`, `change_passphrase` and `replace_recovery_key`.
 - [ ] **Step 3: Implement the Produces list** following the pattern and the two ordered lines above.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::session`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add recovery, passphrase change and recovery key replacement"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add recovery, passphrase change and recovery key replacement"`
 
 ### Task 1.7: Document store and verify
 **Files:**
@@ -1039,7 +1063,7 @@ Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`.
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::documents` does not compile: `no method named `documents` found for struct `VaultSession`` (E0599), and `cannot find type `DocumentId` in this scope`.
 - [ ] **Step 3: Implement the Produces list** following the rules above. The document key is read from `secrets` for each operation, as bytes, into a `zeroize::Zeroizing<String>`, parsed with `age::x25519::Identity::from_str`, and never kept in the session. Encrypt with `age::Encryptor::with_recipients(std::iter::once(&identity.to_public() as &dyn age::Recipient))` and `wrap_output`; decrypt with `age::Decryptor::new(..)?.decrypt(std::iter::once(&identity as &dyn age::Identity))` (both seen working with `age` 0.13.0). Everything stays in memory.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::documents`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add document store with files tied to their records"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add document store with files tied to their records"`
 
 ### Task 1.8a: Backup, verify and describe
 **Files:**
@@ -1124,7 +1148,7 @@ pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `create` in this scope` (E0425), and the same kind of error for `verify`, `list`, `describe_backup` and `snapshot_into`.
 - [ ] **Step 3: Implement the Produces list** following the ordered lists above.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup && cargo test -p croesus-core vault::db`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions` then `git commit -m "Add verified backups with a signed manifest"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add verified backups with a signed manifest"`
 
 ### Task 1.8b: Restore, delete, and the backup before an upgrade
 **Files:**
@@ -1210,7 +1234,7 @@ The hook in step 8 of `unlock_with` becomes `backup::write(conn, &header, &data_
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `restore` in this scope` (E0425), and the same kind of error for `delete`, `Credential` and `Previous`.
 - [ ] **Step 3: Implement the Produces list** following the two ordered lists and the hook rules above.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add restore, backup deletion and the backup before an upgrade"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add restore, backup deletion and the backup before an upgrade"`
 
 ### Task 1.9: Rotate keys
 **Files:**
@@ -1281,7 +1305,7 @@ DETACH DATABASE rotated;
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::rotate` does not compile: `cannot find function `rotate` in this scope` (E0425), and the same kind of error for `Rotated`.
 - [ ] **Step 3: Implement the Produces list** following the ordered list above. Documents are handled one at a time in memory.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::rotate`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add key rotation built in a sibling folder and swapped in"`
+- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add key rotation built in a sibling folder and swapped in"`
 
 ### Task 1.10: Command-line tool
 **Files:**
@@ -1399,7 +1423,7 @@ mod common; use common::{run, run_with, P1, P2};
   3. `create` uses `vault::calibrate()`. `backup` stores `--to` with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` does not unlock afterwards. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
   4. Whether a stream is a terminal comes from `std::io::IsTerminal`. A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md` then `git commit -m "Add croesus vault commands"`
+- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
 
 ### Task 1.11a: Leak test and the fault matrix
 **Files:**
@@ -1447,7 +1471,7 @@ fn hits(root: &Path) -> Vec<PathBuf> { /* every regular file under root, read wh
 - [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`: before the files exist Cargo reports `no test target named`; once written, they must pass without changes to the vault code. If one fails, the vault code is wrong: fix it in the task that owns it, with a dated line in note `0010`.
 - [ ] **Step 3: Implement the helpers** (`needles`, `hits`, the scenario table). No new vault code.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`, then plant a failure once to prove the leak test bites: make step 2 of the test also write `MARKERS[0]` to `tmp/note.txt`, see `no_marker_reaches_disk_in_plain_form` fail naming that file, and remove the line.
-- [ ] **Step 5: Commit** — `git add crates/cli/tests crates/core/tests docs/decisions` then `git commit -m "Add marker search over a full vault cycle and the fault matrix"`
+- [ ] **Step 5: Commit** — `git add crates/cli/tests crates/core/tests docs/decisions docs/plans` then `git commit -m "Add marker search over a full vault cycle and the fault matrix"`
 
 ### Task 1.11b: Cross-machine fixture, pinned versions, source check, Mac workflow
 **Files:**
@@ -1585,7 +1609,7 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
 ```
      The workflow file already limits permissions to `contents: read`. An artifact does not keep file modes; `verify` does not need them. Start the workflow the way task 0.8 did (`docs/progress.md` records how). If that needs the owner, ask once: "On github.com open this repository, choose Actions, then the Mac build, then Run workflow. Tell me when both jobs show a green tick, or the name of the step with a red cross."
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core --test vault_fixture && cargo test -p croesus-core --test vault_versions -- --nocapture && cargo test -p croesus-fixturegen`, then `just fixtures-check`, `just db-source-check` and `just ci`. Both workflow jobs pass; record the run in `docs/progress.md`, and in note `0011` the provider name and version printed on Linux and on the Mac. If the Mac reports another provider name than `commoncrypto` (taken from the source, not yet run), correct the test and say so in note `0012`.
-- [ ] **Step 5: Commit** — `git add Cargo.lock justfile crates/fixturegen crates/core/tests fixtures .github/workflows docs/decisions docs/progress.md docs/plan.md` then `git commit -m "Add Linux-made vault fixture, pinned database versions and cross-machine checks"`
+- [ ] **Step 5: Commit** — `git add Cargo.lock justfile crates/fixturegen crates/core/tests fixtures .github/workflows docs/decisions docs/progress.md docs/plan.md docs/plans` then `git commit -m "Add Linux-made vault fixture, pinned database versions and cross-machine checks"`
 
 ### Task 1.12: Security review and close
 **Files:**
@@ -1603,7 +1627,7 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
   4. `header_check` is verified after every unwrap and before the database is opened, with a constant-time comparison; no field of `vault.json` can change unnoticed (1.6b `any_changed_header_field_makes_unlock_fail` covers all 30 leaves).
   5. After a passphrase change, a recovery or a recovery-key replacement, no file in the vault folder still unwraps with the old secret.
   6. The database key exists only in wiped buffers; every setting in design 9.2 is set explicitly, read back and recorded in the header; `Connection::open` appears only in `vault/db.rs`; no code path creates an unencrypted database.
-  7. Every type that holds key material is wiped on drop, has no `Clone` and prints nothing in `Debug`; after `lock` no `static`, `OnceLock` or thread-local in the vault module holds a key or passphrase.
+  7. Every type that holds key material is wiped on drop (its `ZeroizeOnDrop` derived, never written by hand), has no `Clone` and prints nothing in `Debug`; after `lock` no `static`, `OnceLock` or thread-local in the vault module holds a key or passphrase. The `zeroize` features of `argon2`, `blake2`, `chacha20poly1305`, `hmac` and `sha2` are on (`cargo tree -e features -i zeroize`), and each residue note 0010 lists as left by a library (stack copies inside `argon2`, `hmac` and `poly1305`, the normalising iterator, `zxcvbn`) is accepted or fixed.
   8. No plaintext on disk (design 9.3): list every `File::create`, `OpenOptions`, `fs::write`, `fs::copy` and `write_private_file` call in `crates/core/src` and `crates/cli/src` and show that each writes ciphertext, the header, a manifest, a lock or the marker file; `temp_store` is `MEMORY`; `tempfile` is used only in tests.
   9. Private files: after create, backup, restore and rotate on an invented vault, `find <folder> -perm /077` (GNU `find`, on Linux) prints nothing for the vault, its backups and its snapshots folder.
   10. Unsafe code: `git grep -n "allow(unsafe_code)" crates` prints exactly the three functions named under "Unsafe code", each with its `SAFETY` line; `git grep -n "allow(deprecated)" crates` prints one line, in `documents.rs`.
