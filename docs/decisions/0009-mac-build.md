@@ -1,0 +1,71 @@
+# 0009 — The Mac build
+
+- **Date:** 2026-12-16
+- **Stage and task:** 0.8
+- **Status:** decided; the first run is pending
+
+## What was decided
+
+**D11.** The workflow `mac-build` (`.github/workflows/mac-build.yml`) runs
+when started by hand or when a tag starting `v` is pushed. It builds a
+universal app (Apple and Intel chips), minimum macOS 11.0, signed without a
+certificate (`signingIdentity` `-`), on GitHub's named machine `macos-26`, not
+"latest". Universal because the owner's Mac model is not known yet (owner
+question 4). It runs `scripts/setup-mac.sh`, `just setup`, `just test` and
+`just build-app`, checks that the bundle holds both chips' code and that its
+signature verifies, starts each half for ten seconds (the Intel half through
+Rosetta) and checks the bundled page loaded, then zips the app with `ditto`
+and uploads the zip and its SHA-256 as the artefact
+`Croesus-mac-<commit>`.
+
+**D19, made conditional.** Only with the owner's explicit yes are the chip
+family (for example "Apple M-series" or "Intel") and the macOS major version
+written into the repository. Without it, the notes say only "owner's Mac:
+answered, not recorded (public repository)", in line with `AGENTS.md` rule 6
+and `docs/owner-answers.md`. The message to the owner asks this question.
+
+**Outside steps** (tag, revision read with `git ls-remote`, date of the tagged
+commit):
+
+| Action | Tag | Revision | Commit date |
+|---|---|---|---|
+| actions/checkout | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` | 2026-07-17 |
+| actions/setup-node | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` | 2026-12-02 02:44 UTC |
+| actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 2026-10-07 |
+
+The plan named setup-node v7.1.0 because v7.2.0 was younger than 14 days on
+2026-12-11; it turned 14 days old on 2026-12-16, so the newest qualifying tag
+is used.
+
+**`just` on the Mac** is no longer whatever Homebrew has on the day:
+`scripts/setup-mac.sh` downloads just 1.21.0 (the version the Linux machines
+use) for the machine's chip from its GitHub release and checks it against a
+SHA-256 recorded in the script. The release publishes no checksum file, so
+the two values are those of the files github.com served on 2026-12-16:
+`adab0bb1…` (Apple chip, 1,476,101 bytes) and `f547f5d2…` (Intel, 1,574,536
+bytes).
+
+## Unconfirmed until the first run
+
+Nothing below had run on a Mac when this note was written:
+
+- the machine name `macos-26` and what it has installed (Node 22, rustup,
+  Apple's command-line tools, Rosetta);
+- `scripts/setup-mac.sh`;
+- the Mac half of `just build-app` (`--target universal-apple-darwin
+  --bundles app`), read in the Tauri 2.13.0 command-line source, not run;
+- the bundle path `target/universal-apple-darwin/release/bundle/macos/Croesus.app`;
+- signing without a certificate, and `codesign --verify` accepting it;
+- whether a window can start on the build machine, for each chip, and the
+  page address there;
+- whether a downloaded build opens on the owner's Mac (design check 3).
+
+## Why
+
+Only a Mac can say whether the app builds, signs and opens there, and the
+owner is the only person who runs the real app.
+
+## What changes because of it
+
+Each run leaves a downloadable app. Changing the workflow or
+`scripts/setup-mac.sh` needs a note.

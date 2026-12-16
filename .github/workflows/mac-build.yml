@@ -1,0 +1,64 @@
+# UNCONFIRMED UNTIL THE FIRST RUN: nothing below had run on a Mac when this file was written.
+# Started by hand (or by a tag starting v). Changing this file needs a note in docs/decisions/.
+name: mac-build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      APP: target/universal-apple-darwin/release/bundle/macos/Croesus.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "22" }
+      - name: Prepare the machine
+        run: bash scripts/setup-mac.sh
+      - name: Install locked dependencies
+        run: just setup
+      - name: Test
+        run: just test
+      - name: Build the app
+        run: just build-app
+      - name: Check the bundle
+        run: |
+          test -d "$APP"
+          archs="$(lipo -archs "$APP"/Contents/MacOS/*)"
+          echo "built for: $archs"
+          case "$archs" in *arm64*) ;; *) echo "no Apple-chip code in the app" >&2; exit 1 ;; esac
+          case "$archs" in *x86_64*) ;; *) echo "no Intel code in the app" >&2; exit 1 ;; esac
+          codesign --verify --deep --strict --verbose=2 "$APP"
+      - name: Start it once on each kind of chip (the Intel half through Rosetta)
+        run: |
+          for chip in arm64 x86_64; do
+            arch -"$chip" "$APP"/Contents/MacOS/* > "smoke-$chip.txt" 2>&1 &
+            pid=$!
+            sleep 10
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "the $chip half stopped early; its output:" >&2
+              cat "smoke-$chip.txt" >&2
+              exit 1
+            fi
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+            echo "== $chip"
+            cat "smoke-$chip.txt"
+            grep -qx 'croesus-app: page loaded tauri://localhost/' "smoke-$chip.txt"
+          done
+      - name: Zip and checksum
+        run: |
+          mkdir out
+          zip="Croesus-${GITHUB_SHA:0:12}.zip"
+          ditto -c -k --keepParent "$APP" "out/$zip"
+          (cd out && shasum -a 256 "$zip" | tee "$zip.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Croesus-mac-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
