@@ -8,6 +8,11 @@
 //! HMAC-SHA256 under the backup sub-key of the data key. It is built as `<name>.partial`,
 //! renamed into place and then verified; a failed verification deletes it. Opening it needs
 //! the passphrase or the recovery key, and a change to any byte of it is found by `verify`.
+//!
+//! `restore` puts a verified backup in place of a vault with the staged folder swap (task
+//! 1.6a), after keeping the present state: a backup of it in `<root>.snapshots/` when the same
+//! passphrase or recovery key opens it, otherwise the whole folder set aside there. `unlock`
+//! takes a backup into `<root>.snapshots/` before it upgrades the database.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -20,11 +25,18 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, SignedDuration, UtcOffset};
 
 use super::documents::is_document_file_name;
-use super::fsutil::{copy_private_file, create_private_dir, sync_dir, write_private_file};
-use super::header::Header;
+use super::fsutil::{
+    copy_private_file, create_private_dir, remove_tree_marker_last, sync_dir, write_private_file,
+};
+use super::header::{self, Header};
+use super::kdf::derive_key_a;
+use super::lockfile::{SwapLock, VaultLock};
+use super::passphrase::Passphrase;
+use super::recovery::RecoveryKey;
 use super::secret::{SecretBytes, from_hex, to_hex};
-use super::session::VaultSession;
-use super::wrap::{Purpose, lp, subkey};
+use super::session::{Reauth, VaultSession};
+use super::swap::OldFolder;
+use super::wrap::{Purpose, aad_passphrase, aad_recovery, derive_key_b, lp, subkey, unwrap};
 use super::{VaultId, VaultKind, VaultPaths, db, fault, swap};
 use crate::error::{Error, Result};
 use crate::log::{LogCode, record_at};
@@ -32,6 +44,8 @@ use crate::settings::{self, time_text};
 
 /// The start of every backup folder's name.
 const FOLDER_PREFIX: &str = "Croesus-backup-";
+/// The start of the name of a vault folder `restore` set aside whole in `<root>.snapshots/`.
+const REPLACED_PREFIX: &str = "Croesus-replaced-";
 /// The end of the name of a backup folder still being written.
 const PARTIAL_SUFFIX: &str = ".partial";
 /// The files and the folder of a backup, as the manifest names them.
@@ -55,6 +69,66 @@ pub struct BackupInfo {
     pub key_generation: u64,
     /// How many files the manifest lists.
     pub files: u32,
+}
+
+/// What opens a backup, and the vault a restore replaces: its passphrase or its recovery key.
+pub enum Credential<'a> {
+    Passphrase(&'a Passphrase),
+    RecoveryKey(&'a RecoveryKey),
+}
+
+impl Credential<'_> {
+    /// The data key `header` wraps for this credential, checked against the header: a wrap
+    /// that does not open is `WrongPassphrase` or `WrongRecoveryKey`, a header check that does
+    /// not fit `HeaderTampered`.
+    fn open(&self, header: &Header) -> Result<SecretBytes<32>> {
+        let data_key = match self {
+            Credential::Passphrase(passphrase) => {
+                let key_a = derive_key_a(passphrase, &header.kdf_salt, &header.kdf)?;
+                let aad = aad_passphrase(
+                    header.format,
+                    &header.vault_id,
+                    header.kind,
+                    &header.kdf,
+                    &header.kdf_salt,
+                );
+                unwrap(&key_a, &header.wrap_passphrase, &aad).ok_or(Error::WrongPassphrase)?
+            }
+            Credential::RecoveryKey(key) => {
+                let key_b = derive_key_b(key.expose(), &header.recovery_salt);
+                let aad = aad_recovery(
+                    header.format,
+                    &header.vault_id,
+                    header.kind,
+                    &header.recovery_salt,
+                );
+                unwrap(&key_b, &header.wrap_recovery, &aad).ok_or(Error::WrongRecoveryKey)?
+            }
+        };
+        header.verify_check(&data_key)?;
+        Ok(data_key)
+    }
+}
+
+/// What `restore` did with the vault it replaced.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Previous {
+    /// There was no vault in the folder.
+    None,
+    /// A verified backup of it, at this path in `<root>.snapshots/`; the folder is gone.
+    BackedUp(PathBuf),
+    /// The folder itself, kept whole at this path in `<root>.snapshots/`: the credential did
+    /// not open it, or it could not be backed up.
+    SetAside(PathBuf),
+}
+
+/// What `restore` put in place, and what it did with the vault that was there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub vault_id: VaultId,
+    pub key_generation: u64,
+    pub backup_created_at: OffsetDateTime,
+    pub previous: Previous,
 }
 
 /// What a backup's `vault.json` and `manifest.json` say before any key has checked them.
@@ -218,9 +292,14 @@ pub(crate) fn manifest_canonical_bytes(m: &Manifest) -> Vec<u8> {
 /// Callers first check that `now` has an RFC 3339 form (`settings::time_text`); every such
 /// time has a UTC form.
 pub(crate) fn folder_name(now: OffsetDateTime) -> String {
+    format!("{FOLDER_PREFIX}{}", utc_stamp(now))
+}
+
+/// `now` in UTC as `YYYYMMDDTHHMMSSZ`, the end of the names of backup and set-aside folders.
+fn utc_stamp(now: OffsetDateTime) -> String {
     let utc = now.checked_to_offset(UtcOffset::UTC).unwrap_or(now);
     format!(
-        "{FOLDER_PREFIX}{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
         utc.year(),
         u8::from(utc.month()),
         utc.day(),
@@ -296,6 +375,181 @@ pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>> {
     }
     found.sort_by(|a, b| (a.backup_created_at, &a.path).cmp(&(b.backup_created_at, &b.path)));
     Ok(found)
+}
+
+/// Puts the backup at `backup` in place of the vault at `paths`, which may be absent or an empty
+/// folder. In order (R the root, N `<root>.rotating`):
+/// 1. `now` must have an RFC 3339 form; the backup's `vault.json` must be a regular file
+///    (`BackupInvalid { reason: "missing_file" }`) and pass `Header::from_json` (its error is
+///    returned unchanged); in a debug build a `Real` header is `RealVaultInDevBuild`, and so is a
+///    real vault at `paths` (`swap::refuse_real_in_debug`). Nothing has been touched;
+/// 2. the swap lock (busy: `InUse`) and the repair beside the root. If R holds a vault, its own
+///    lock (busy: `InUse`) and the repair inside it; otherwise R must be empty or absent
+///    (`FolderNotEmpty`);
+/// 3. the backup's data key, opened with `credential` (`WrongPassphrase` or
+///    `WrongRecoveryKey`) and checked against its header; `verify_with_key`, whose header must be
+///    the one step 1 read (`"manifest"`). A refusal up to here has changed nothing on disk;
+/// 4. the present state kept, if R holds a vault: `header::load`, the same credential, the
+///    database opened under its sub-key, and `write` into `<root>.snapshots/`
+///    (`Previous::BackedUp`). If any of it fails (an injected fault is returned as it is), the
+///    `Croesus-backup-*.partial` folders there are deleted and R will be kept whole as
+///    `<root>.snapshots/Croesus-replaced-<YYYYMMDDTHHMMSSZ>` (`Previous::SetAside`; a folder of
+///    that name already there is `BackupExists`, and nothing has changed);
+/// 5. N built: every file the manifest lists copied into it, each copy's size (`"size"`) and
+///    SHA-256 (`"hash"`) checked against the manifest; N and `N/vault` flushed (point
+///    `restore.staged_built`). A failure leaves N for the next repair to delete;
+/// 6. `swap::install`, keeping R as step 4 decided or discarding it.
+///
+/// No session is returned: the caller then unlocks with the passphrase, or recovers with the
+/// recovery key.
+pub fn restore(
+    backup: &Path,
+    paths: &VaultPaths,
+    credential: Credential<'_>,
+    now: OffsetDateTime,
+) -> Result<RestoreReport> {
+    let stamp = utc_stamp(whole_second(now)?);
+    let header_path = backup.join(HEADER_FILE);
+    if !is_regular_file(&header_path).unwrap_or(false) {
+        return Err(invalid("missing_file"));
+    }
+    let found = Header::from_json(&fs::read(&header_path).map_err(io_error("read_header"))?)?;
+    if cfg!(debug_assertions) && found.kind == VaultKind::Real {
+        return Err(Error::RealVaultInDevBuild);
+    }
+    swap::refuse_real_in_debug(paths)?;
+
+    let swap_lock = SwapLock::acquire(paths)?;
+    swap::repair_siblings(paths, &swap_lock)?;
+    let vault_lock = if swap::holds_vault(paths.root()) {
+        let lock = VaultLock::acquire(paths)?;
+        swap::repair_in_root(paths, &lock)?;
+        Some(lock)
+    } else if swap::is_empty_or_absent(paths.root())? {
+        None
+    } else {
+        return Err(Error::FolderNotEmpty);
+    };
+
+    let data_key = credential.open(&found)?;
+    let (manifest, verified) = verify_fully(backup, &data_key)?;
+    if verified != found {
+        return Err(invalid("manifest"));
+    }
+
+    let previous = if vault_lock.is_none() {
+        Previous::None
+    } else {
+        match back_up_present(paths, &credential, now) {
+            Ok(snapshot) => Previous::BackedUp(snapshot),
+            Err(e @ Error::InjectedFault { .. }) => return Err(e),
+            Err(_) => {
+                let snapshots = paths.snapshots();
+                if swap::exists(&snapshots)? {
+                    remove_partial_folders(&snapshots)?;
+                }
+                let kept = snapshots.join(format!("{REPLACED_PREFIX}{stamp}"));
+                if swap::exists(&kept)? {
+                    return Err(Error::BackupExists);
+                }
+                Previous::SetAside(kept)
+            }
+        }
+    };
+
+    build_staged(backup, &manifest, paths)?;
+    fault::point("restore.staged_built")?;
+
+    let old = match &previous {
+        Previous::SetAside(kept) => OldFolder::KeepAs(kept),
+        Previous::None | Previous::BackedUp(_) => OldFolder::Discard,
+    };
+    swap::install(paths, &swap_lock, old)?;
+    drop(vault_lock);
+    drop(swap_lock);
+    Ok(RestoreReport {
+        vault_id: found.vault_id,
+        key_generation: found.key_generation,
+        backup_created_at: manifest.created_at,
+        previous,
+    })
+}
+
+/// Step 4 of `restore`: a backup of the vault at `paths`, opened with `credential`, written into
+/// `<root>.snapshots/`; the path of its folder. A missing database is
+/// `HeaderDatabaseMismatch`, before `db::open` could make an empty one in the kept vault.
+fn back_up_present(
+    paths: &VaultPaths,
+    credential: &Credential<'_>,
+    now: OffsetDateTime,
+) -> Result<PathBuf> {
+    let (present, _) = header::load(paths)?;
+    let data_key = credential.open(&present)?;
+    if !is_regular_file(&paths.database())? {
+        return Err(Error::HeaderDatabaseMismatch);
+    }
+    let conn = db::open(
+        &paths.database(),
+        &subkey(&data_key, &present.vault_id, Purpose::Database),
+    )?;
+    let written = write(&conn, &present, &data_key, paths, &paths.snapshots(), now);
+    drop(conn.close());
+    Ok(written?.path)
+}
+
+/// Step 5 of `restore`: `<root>.rotating` with `vault/`, and a copy of every file `manifest`
+/// lists, each read back and checked against it; both folders flushed.
+fn build_staged(backup: &Path, manifest: &Manifest, paths: &VaultPaths) -> Result<()> {
+    let staged = VaultPaths::new(paths.sibling(swap::NEW));
+    create_private_dir(staged.root())?;
+    create_private_dir(&staged.documents())?;
+    for entry in &manifest.files {
+        let copy = staged.root().join(&entry.path);
+        copy_private_file(&backup.join(&entry.path), &copy)?;
+        let (size, sha256) = hash_file(&copy)?;
+        if size != entry.size {
+            return Err(invalid("size"));
+        }
+        if sha256 != entry.sha256 {
+            return Err(invalid("hash"));
+        }
+    }
+    sync_dir(&staged.documents())?;
+    sync_dir(staged.root())
+}
+
+/// Deletes the backup folder at `backup`. In order: `reauth` must pass `Reauth::check`; the
+/// folder's name must start with `Croesus-backup-` (`BackupInvalid { reason: "name" }`); it
+/// must be a folder (a link is not followed) whose `manifest.json` is a regular file that
+/// passes `Manifest::from_json` (`"manifest"`) and names this session's vault
+/// (`BackupOtherVault`); it may hold nothing but `manifest.json`, the folder `vault` and
+/// regular files the manifest lists (`"extra_file"`). Only then is it removed, `manifest.json`
+/// last, and the folder that holds it flushed, so that a deletion cut short can be run again.
+/// The signature is not checked: a backup made before the keys were rotated no longer verifies,
+/// and those are the backups rotation asks the owner to delete.
+pub fn delete(
+    session: &VaultSession,
+    reauth: &Reauth,
+    backup: &Path,
+    now: OffsetDateTime,
+) -> Result<()> {
+    reauth.check(session, now)?;
+    let named = backup
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(FOLDER_PREFIX));
+    if !named {
+        return Err(invalid("name"));
+    }
+    if !fs::symlink_metadata(backup).is_ok_and(|meta| meta.is_dir()) {
+        return Err(invalid("manifest"));
+    }
+    let manifest = read_manifest(backup)?;
+    if manifest.vault_id != session.vault_id() {
+        return Err(Error::BackupOtherVault);
+    }
+    holds_only_listed(backup, &manifest)?;
+    remove_tree_marker_last(backup, MANIFEST_FILE)
 }
 
 /// Whether a backup is due: none yet, or 24 hours or more since `last`.
@@ -427,6 +681,11 @@ pub(crate) fn write(
 ///
 /// Links are not followed. A file that is there but cannot be read is `io.failed`.
 pub(crate) fn verify_with_key(backup: &Path, data_key: &SecretBytes<32>) -> Result<Header> {
+    verify_fully(backup, data_key).map(|(_, header)| header)
+}
+
+/// `verify_with_key`, returning the manifest it checked as well.
+fn verify_fully(backup: &Path, data_key: &SecretBytes<32>) -> Result<(Manifest, Header)> {
     let (manifest, header) = read_manifest_and_header(backup)?;
     manifest
         .mac(data_key, &header.vault_id)
@@ -436,17 +695,23 @@ pub(crate) fn verify_with_key(backup: &Path, data_key: &SecretBytes<32>) -> Resu
     let conn = open_database_copy(backup, &header, data_key).map_err(|_| invalid("database"))?;
     check_rows(&conn, &header, &manifest).map_err(|_| invalid("identity"))?;
     drop(conn.close());
-    Ok(header)
+    Ok((manifest, header))
 }
 
-/// Steps 1 and 2 of `verify_with_key`.
-fn read_manifest_and_header(backup: &Path) -> Result<(Manifest, Header)> {
+/// Step 1 of `verify_with_key`: `manifest.json` is a regular file that reads and passes
+/// `Manifest::from_json` (`"manifest"`).
+fn read_manifest(backup: &Path) -> Result<Manifest> {
     let manifest_path = backup.join(MANIFEST_FILE);
     if !is_regular_file(&manifest_path).unwrap_or(false) {
         return Err(invalid("manifest"));
     }
     let bytes = fs::read(&manifest_path).map_err(|_| invalid("manifest"))?;
-    let manifest = Manifest::from_json(&bytes)?;
+    Manifest::from_json(&bytes)
+}
+
+/// Steps 1 and 2 of `verify_with_key`.
+fn read_manifest_and_header(backup: &Path) -> Result<(Manifest, Header)> {
+    let manifest = read_manifest(backup)?;
 
     let header_path = backup.join(HEADER_FILE);
     if !is_regular_file(&header_path).unwrap_or(false) {
@@ -478,27 +743,33 @@ fn check_files(backup: &Path, manifest: &Manifest) -> Result<()> {
             return Err(invalid("hash"));
         }
     }
+    holds_only_listed(backup, manifest)
+}
+
+/// The folder `backup` and its `vault/` hold nothing but `manifest.json`, the folder `vault` and
+/// regular files the manifest lists (`"extra_file"`). Links are not followed.
+fn holds_only_listed(backup: &Path, manifest: &Manifest) -> Result<()> {
     for entry in fs::read_dir(backup).map_err(io_error("read_dir"))? {
         let entry = entry.map_err(io_error("read_dir"))?;
+        let kind = entry.file_type().map_err(io_error("file_type"))?;
         let name = entry.file_name();
         match name.to_str() {
-            Some(MANIFEST_FILE) => {}
-            Some(DOCUMENTS_FOLDER)
-                if entry.file_type().map_err(io_error("file_type"))?.is_dir() =>
-            {
+            Some(MANIFEST_FILE) if kind.is_file() => {}
+            Some(DOCUMENTS_FOLDER) if kind.is_dir() => {
                 for inner in fs::read_dir(entry.path()).map_err(io_error("read_dir"))? {
                     let inner = inner.map_err(io_error("read_dir"))?;
-                    let listed = inner.file_name().to_str().is_some_and(|inner_name| {
-                        manifest
-                            .entry(&format!("{DOCUMENTS_FOLDER}/{inner_name}"))
-                            .is_some()
-                    });
+                    let listed = inner.file_type().map_err(io_error("file_type"))?.is_file()
+                        && inner.file_name().to_str().is_some_and(|inner_name| {
+                            manifest
+                                .entry(&format!("{DOCUMENTS_FOLDER}/{inner_name}"))
+                                .is_some()
+                        });
                     if !listed {
                         return Err(invalid("extra_file"));
                     }
                 }
             }
-            Some(other) if manifest.entry(other).is_some() => {}
+            Some(other) if kind.is_file() && manifest.entry(other).is_some() => {}
             _ => return Err(invalid("extra_file")),
         }
     }
@@ -669,6 +940,7 @@ fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use hmac::{Hmac, KeyInit, Mac};
@@ -681,7 +953,25 @@ mod tests {
     use crate::vault::testkit::*;
     use crate::vault::wrap::{Purpose, subkey};
     // Named one by one: `crate::vault::*` would bring in the vault's own `create`.
-    use crate::vault::{VaultId, VaultKind, VaultSession};
+    use crate::vault::{
+        KdfParams, Passphrase, VaultId, VaultKind, VaultSession, create_at, recover_at, unlock_at,
+        unlock_with,
+    };
+
+    /// The helpers of task 1.5a (db.rs), for the tests of task 1.8b.
+    fn user_version(c: &rusqlite::Connection) -> i64 {
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+    fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
 
     /// The manifest of the plan's example (task 1.8a), as its file holds it: the known answer
     /// for K.
@@ -1142,5 +1432,743 @@ mod tests {
         std::fs::write(&first, &kept).unwrap();
         create(&s, dest.path(), t0()).unwrap();
         assert_eq!(names_in(dest.path()), ["Croesus-backup-20261201T000000Z"]);
+    }
+
+    // Task 1.8b: restore, delete, and the backup before an upgrade.
+
+    /// Two invented documents.
+    const ONE: &[u8] = b"CANARY-R6N1YD4H invented receipt one";
+    const TWO: &[u8] = b"CANARY-B9F2XJ7C invented receipt two";
+
+    /// `paths` of the test conventions: a root that does not exist yet, inside a new temporary
+    /// folder that holds nothing else.
+    fn fresh() -> (tempfile::TempDir, VaultPaths) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(tmp.path().join("vault"));
+        (tmp, paths)
+    }
+
+    /// The settings row `key` of the session's vault.
+    fn setting(s: &VaultSession, key: &str) -> Option<String> {
+        settings::get(s.conn(), key).unwrap()
+    }
+
+    /// Every file under `dir`, at any depth, with its bytes.
+    fn contents_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        files_under(dir)
+            .into_iter()
+            .map(|file| {
+                let bytes = std::fs::read(&file).unwrap();
+                (file, bytes)
+            })
+            .collect()
+    }
+
+    /// The folders beside the root, in the folder that holds it.
+    fn folders_beside(paths: &VaultPaths) -> Vec<String> {
+        let parent = paths.root().parent().unwrap();
+        names_in(parent)
+            .into_iter()
+            .filter(|name| parent.join(name).is_dir() && parent.join(name) != paths.root())
+            .collect()
+    }
+
+    #[test]
+    fn restore_into_an_empty_folder_reproduces_the_vault() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        settings::set(s.conn(), "note", "CANARY-7QX2M9KA").unwrap();
+        let ids = [ONE, TWO].map(|content| s.documents().put(content, t0()).unwrap());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let (_other_tmp, other) = fresh();
+        let report = restore(
+            &backup,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        )
+        .unwrap();
+        assert_eq!(report.previous, Previous::None);
+        assert_eq!(
+            (
+                report.vault_id,
+                report.key_generation,
+                report.backup_created_at
+            ),
+            (s.vault_id(), 1, t0())
+        );
+        assert_private(other.root());
+        let r = unlock_at(&other, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(r.vault_id(), s.vault_id());
+        assert_eq!(setting(&r, "note").as_deref(), Some("CANARY-7QX2M9KA"));
+        for (id, content) in ids.into_iter().zip([ONE, TWO]) {
+            assert_eq!(r.documents().get(id).unwrap().as_slice(), content);
+        }
+        r.verify().unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_damaged_backup_and_changes_nothing() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.documents().put(ONE, t0()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        flip_a_byte(&backup.join("croesus.db"));
+        let before = contents_under(paths.root());
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        );
+        assert!(
+            matches!(result, Err(Error::BackupInvalid { reason: "hash" })),
+            "{result:?}"
+        );
+        assert_eq!(contents_under(paths.root()), before);
+        assert_eq!(folders_beside(&paths), Vec::<String>::new());
+    }
+
+    #[test]
+    fn restore_with_wrong_passphrase_changes_nothing() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let before = contents_under(paths.root());
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P2)),
+            t0() + SignedDuration::hours(1),
+        );
+        assert!(matches!(result, Err(Error::WrongPassphrase)), "{result:?}");
+        assert_eq!(contents_under(paths.root()), before);
+        assert_eq!(folders_beside(&paths), Vec::<String>::new());
+    }
+
+    #[test]
+    fn restore_is_refused_while_a_session_is_open() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        );
+        assert!(matches!(result, Err(Error::InUse)), "{result:?}");
+        assert_eq!(folders_beside(&paths), Vec::<String>::new());
+    }
+
+    #[test]
+    fn restore_over_same_passphrase_vault_backs_it_up_first() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        settings::set(s.conn(), "after", "1").unwrap();
+        s.lock();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        let Previous::BackedUp(snap) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        assert!(snap.starts_with(paths.snapshots()));
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(setting(&s, "after"), None);
+        s.lock();
+        restore(
+            &snap,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(2),
+        )
+        .unwrap();
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(setting(&s, "after").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn restore_over_other_passphrase_vault_sets_it_aside() {
+        let (_tmp, paths) = fresh();
+        let (present, _rk) = create_at(
+            &paths,
+            &Passphrase::new(P2),
+            VaultKind::Invented,
+            KdfParams::FLOOR,
+            t0(),
+        )
+        .unwrap();
+        present.lock();
+        let (_other_tmp, other) = fresh();
+        let (s, _rk) = new_vault(other.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        )
+        .unwrap();
+        assert_eq!(report.vault_id, s.vault_id());
+        let Previous::SetAside(kept) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        unlock_at(&VaultPaths::new(&kept), &Passphrase::new(P2), t0()).unwrap();
+        unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+    }
+
+    #[test]
+    fn restore_over_a_damaged_vault_sets_it_aside() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let bytes = std::fs::read(paths.database()).unwrap();
+        std::fs::write(paths.database(), &bytes[..100]).unwrap();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        let Previous::SetAside(kept) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        assert_eq!(
+            kept,
+            paths.snapshots().join("Croesus-replaced-20261201T010000Z")
+        );
+        assert_eq!(
+            std::fs::metadata(kept.join("croesus.db")).unwrap().len(),
+            100
+        );
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .verify()
+            .unwrap();
+
+        // A second case: the database is whole and one document file is missing, so the
+        // backup of the present state fails after it has begun its folder.
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        for content in [ONE, TWO] {
+            s.documents().put(content, t0()).unwrap();
+        }
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let first = names_in(&paths.documents()).remove(0);
+        std::fs::remove_file(paths.documents().join(first)).unwrap();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        let Previous::SetAside(kept) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        assert_eq!(
+            kept,
+            paths.snapshots().join("Croesus-replaced-20261201T010000Z")
+        );
+        assert_eq!(
+            names_in(&paths.snapshots()),
+            ["Croesus-replaced-20261201T010000Z"]
+        );
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .verify()
+            .unwrap();
+    }
+
+    #[test]
+    fn restore_with_a_recovery_key_then_recover() {
+        let (_tmp, paths) = fresh();
+        let (s, rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::RecoveryKey(&rk),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        // The recovery key opens the present vault too, so its state was backed up.
+        assert!(
+            matches!(report.previous, Previous::BackedUp(_)),
+            "{:?}",
+            report.previous
+        );
+        recover_at(
+            &paths,
+            &rk,
+            &Passphrase::new(P2),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn restore_interrupted_at_each_point_leaves_old_or_new() {
+        use crate::vault::fault;
+        for (point, state) in [
+            ("restore.staged_built", "old"),
+            ("swap.marker_written", "old"),
+            ("swap.old_renamed", "old"),
+            ("swap.new_renamed", "old"),
+            ("swap.committed", "new"),
+        ] {
+            let (_tmp, paths) = fresh();
+            let (s, _rk) = new_vault(paths.root());
+            settings::set(s.conn(), "state", "new").unwrap();
+            let dest = tempfile::tempdir().unwrap();
+            let backup = create(&s, dest.path(), t0()).unwrap().path;
+            settings::set(s.conn(), "state", "old").unwrap();
+            s.lock();
+            fault::arm(point);
+            let result = restore(
+                &backup,
+                &paths,
+                Credential::Passphrase(&Passphrase::new(P1)),
+                t0() + SignedDuration::hours(1),
+            );
+            assert!(
+                matches!(result, Err(Error::InjectedFault { point: p }) if p == point),
+                "{point}: {result:?}"
+            );
+            let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+            assert_eq!(setting(&s, "state").as_deref(), Some(state), "{point}");
+            s.verify().unwrap();
+            for gone in [".rotating", ".old", ".trash"] {
+                assert!(!paths.sibling(gone).exists(), "{point}: {gone}");
+            }
+        }
+    }
+
+    #[test]
+    fn delete_needs_reauth_and_a_backup_of_this_vault() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let (_other_tmp, other_paths) = fresh();
+        let (other, _rk) = new_vault(other_paths.root());
+        let other_vaults_backup = create(&other, dest.path(), t0() + SignedDuration::hours(1))
+            .unwrap()
+            .path;
+        let plain_folder_named_photos = dest.path().join("photos");
+        std::fs::create_dir(&plain_folder_named_photos).unwrap();
+        assert!(matches!(
+            delete(&s, &r, &other_vaults_backup, t0()),
+            Err(Error::BackupOtherVault)
+        ));
+        assert!(matches!(
+            delete(&s, &r, &plain_folder_named_photos, t0()),
+            Err(Error::BackupInvalid { reason: "name" })
+        ));
+        assert!(matches!(
+            delete(&s, &r, &backup, t0() + SignedDuration::seconds(121)),
+            Err(Error::ReauthExpired)
+        ));
+        delete(&s, &r, &backup, t0()).unwrap();
+        assert!(!backup.exists());
+        // The refusals deleted nothing.
+        assert!(other_vaults_backup.is_dir() && plain_folder_named_photos.is_dir());
+    }
+
+    #[test]
+    fn upgrade_takes_a_backup_first() {
+        let (more, n) = (one_more(), db::MIGRATIONS.len() as i64);
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.lock();
+        unlock_with(&paths, &Passphrase::new(P1), t0(), &more)
+            .unwrap()
+            .lock();
+        let snaps = list(&paths.snapshots()).unwrap();
+        assert_eq!(snaps.len(), 1);
+        let (_other_tmp, other) = fresh();
+        restore(
+            &snaps[0].path,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        )
+        .unwrap();
+        let restored = unlock_at(&other, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(user_version(restored.conn()), n);
+        assert!(!table_exists(restored.conn(), "test_upgrade"));
+        // Nothing is pending: no second snapshot.
+        let s = unlock_with(
+            &paths,
+            &Passphrase::new(P1),
+            t0() + SignedDuration::hours(1),
+            &more,
+        )
+        .unwrap();
+        assert_eq!(list(&paths.snapshots()).unwrap().len(), 1);
+        assert_eq!(user_version(s.conn()), n + 1);
+        assert_eq!(
+            s.conn()
+                .query_row(
+                    "SELECT count(*) FROM log WHERE code = 'database.upgraded'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn upgrade_without_a_backup_is_refused() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.lock();
+        std::fs::write(paths.snapshots(), b"a plain file").unwrap();
+        assert!(matches!(
+            unlock_with(&paths, &Passphrase::new(P1), t0(), &one_more()),
+            Err(Error::UpgradeNeedsBackup)
+        ));
+        std::fs::remove_file(paths.snapshots()).unwrap();
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(user_version(s.conn()), db::MIGRATIONS.len() as i64);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn interrupted_upgrade_opens_in_the_old_state() {
+        use crate::vault::fault;
+        let (more, n) = (one_more(), db::MIGRATIONS.len() as i64);
+        for (retry_at, snapshots) in [(t0(), 1), (t0() + SignedDuration::hours(1), 2)] {
+            let (_tmp, paths) = fresh();
+            let (s, _rk) = new_vault(paths.root());
+            settings::set(s.conn(), "state", "old").unwrap();
+            s.lock();
+            fault::arm("migrate.applied_uncommitted");
+            assert!(matches!(
+                unlock_with(&paths, &Passphrase::new(P1), t0(), &more),
+                Err(Error::InjectedFault { .. })
+            ));
+            let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+            assert_eq!(user_version(s.conn()), n);
+            assert!(!table_exists(s.conn(), "test_upgrade"));
+            assert_eq!(setting(&s, "state").as_deref(), Some("old"));
+            s.verify().unwrap();
+            s.lock();
+            assert_eq!(list(&paths.snapshots()).unwrap().len(), 1);
+            // In the same second the snapshot already there counts as taken.
+            let s = unlock_with(&paths, &Passphrase::new(P1), retry_at, &more).unwrap();
+            assert_eq!(user_version(s.conn()), n + 1);
+            assert_eq!(list(&paths.snapshots()).unwrap().len(), snapshots);
+        }
+    }
+
+    // Not in the plan's list: pins step 1 of `restore` (nothing is touched before the swap lock:
+    // no lock file is made beside the root) and the refusal of step 2 for a folder that holds
+    // something other than a vault.
+    #[test]
+    fn restore_refusals_before_the_key_touch_nothing() {
+        let (_tmp, s) = marked_vault();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let copies = tempfile::tempdir().unwrap();
+        let (_other_tmp, other) = fresh();
+        let untouched =
+            |other: &VaultPaths| !other.root().exists() && !other.sibling(".swap.lock").exists();
+
+        let year_minus_one = time::Date::from_calendar_date(-1, time::Month::January, 1)
+            .unwrap()
+            .midnight()
+            .assume_utc();
+        let result = restore(
+            &backup,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            year_minus_one,
+        );
+        assert!(
+            matches!(result, Err(Error::Io { op: "time", .. })),
+            "{result:?}"
+        );
+        assert!(untouched(&other));
+
+        let copy = copies.path().join("no-header");
+        copy_tree(&backup, &copy);
+        std::fs::remove_file(copy.join("vault.json")).unwrap();
+        let result = restore(
+            &copy,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Error::BackupInvalid {
+                    reason: "missing_file"
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(untouched(&other));
+
+        #[cfg(debug_assertions)]
+        {
+            let copy = copies.path().join("real");
+            copy_tree(&backup, &copy);
+            let path = copy.join("vault.json");
+            let mut j: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            j["kind"] = "real".into();
+            std::fs::write(&path, serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+            let result = restore(
+                &copy,
+                &other,
+                Credential::Passphrase(&Passphrase::new(P1)),
+                t0(),
+            );
+            assert!(
+                matches!(result, Err(Error::RealVaultInDevBuild)),
+                "{result:?}"
+            );
+            assert!(untouched(&other));
+        }
+
+        std::fs::create_dir(other.root()).unwrap();
+        std::fs::write(other.root().join("notes.txt"), b"invented notes").unwrap();
+        let result = restore(
+            &backup,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        );
+        assert!(matches!(result, Err(Error::FolderNotEmpty)), "{result:?}");
+        assert_eq!(names_in(other.root()), ["notes.txt"]);
+    }
+
+    // Not in the plan's list: pins step 4 of `restore` where the plan leaves it open, and the
+    // header check of step 3. A present vault whose database is missing is set aside as it is
+    // (no empty database is made in it), and so is one whose header does not pass its check; a
+    // set-aside folder of the same name already there is `BackupExists`, with nothing changed. A
+    // backup whose header does not pass its check is refused before its files are read.
+    #[test]
+    fn restore_keeps_what_it_cannot_back_up_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (s, _rk) = new_vault(&tmp.path().join("source"));
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let later = t0() + SignedDuration::hours(1);
+        let kept_name = "Croesus-replaced-20261201T010000Z";
+        // `created_at` is bound into neither wrap, so only the header check finds the change.
+        let tamper = |header: &Path| {
+            let mut j: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(header).unwrap()).unwrap();
+            j["created_at"] = "2026-12-01T00:00:01Z".into();
+            std::fs::write(header, serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+        };
+
+        let copy = tmp.path().join("tampered-backup");
+        copy_tree(&backup, &copy);
+        tamper(&copy.join("vault.json"));
+        let (_other_tmp, other) = fresh();
+        let result = restore(
+            &copy,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        );
+        assert!(matches!(result, Err(Error::HeaderTampered)), "{result:?}");
+        assert!(!other.root().exists());
+
+        let (_tmp1, paths) = fresh();
+        new_vault(paths.root()).0.lock();
+        std::fs::remove_file(paths.database()).unwrap();
+        std::fs::create_dir_all(paths.snapshots().join(kept_name)).unwrap();
+        let before = contents_under(paths.root());
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            later,
+        );
+        assert!(matches!(result, Err(Error::BackupExists)), "{result:?}");
+        assert_eq!(contents_under(paths.root()), before);
+        assert_eq!(folders_beside(&paths), ["vault.snapshots"]);
+        std::fs::remove_dir(paths.snapshots().join(kept_name)).unwrap();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            later,
+        )
+        .unwrap();
+        assert_eq!(
+            report.previous,
+            Previous::SetAside(paths.snapshots().join(kept_name))
+        );
+        assert!(
+            !paths
+                .snapshots()
+                .join(kept_name)
+                .join("croesus.db")
+                .exists()
+        );
+
+        let (_tmp2, paths) = fresh();
+        new_vault(paths.root()).0.lock();
+        tamper(&paths.header());
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            later,
+        )
+        .unwrap();
+        assert_eq!(
+            report.previous,
+            Previous::SetAside(paths.snapshots().join(kept_name))
+        );
+        unlock_at(&paths, &Passphrase::new(P1), later)
+            .unwrap()
+            .verify()
+            .unwrap();
+    }
+
+    // Not in the plan's list: pins the exception in step 4 of `restore`. An injected fault in the
+    // backup of the present state stands for the program stopping there: it is returned, and the
+    // vault is not set aside.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_fault_while_the_present_state_is_backed_up_is_returned() {
+        use crate::vault::fault;
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        fault::arm("backup.database_copied");
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Error::InjectedFault {
+                    point: "backup.database_copied"
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            names_in(&paths.snapshots()),
+            ["Croesus-backup-20261201T010000Z.partial"]
+        );
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .verify()
+            .unwrap();
+    }
+
+    // Not in the plan's list: pins the last two checks of `delete` (a folder whose manifest does
+    // not read, or that holds a file the manifest does not list, is left whole) and that a
+    // backup missing some of its files, as an interrupted deletion leaves it, can be deleted.
+    #[test]
+    fn delete_removes_only_a_backup_it_recognises() {
+        let (_tmp, s) = marked_vault();
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+
+        let no_manifest = dest.path().join("Croesus-backup-20261202T000000Z");
+        std::fs::create_dir(&no_manifest).unwrap();
+        std::fs::write(no_manifest.join("croesus.db"), b"invented bytes").unwrap();
+        assert!(matches!(
+            delete(&s, &r, &no_manifest, t0()),
+            Err(Error::BackupInvalid { reason: "manifest" })
+        ));
+        assert_eq!(names_in(&no_manifest), ["croesus.db"]);
+
+        let before = contents_under(&backup);
+        for extra in [
+            backup.join("notes.txt"),
+            backup.join("vault").join("extra.age"),
+        ] {
+            std::fs::write(&extra, b"invented extra file").unwrap();
+            assert!(matches!(
+                delete(&s, &r, &backup, t0()),
+                Err(Error::BackupInvalid {
+                    reason: "extra_file"
+                })
+            ));
+            std::fs::remove_file(&extra).unwrap();
+            assert_eq!(contents_under(&backup), before);
+        }
+
+        // A link to a backup is not followed.
+        #[cfg(unix)]
+        {
+            let link = dest.path().join("Croesus-backup-20261203T000000Z");
+            std::os::unix::fs::symlink(&backup, &link).unwrap();
+            assert!(matches!(
+                delete(&s, &r, &link, t0()),
+                Err(Error::BackupInvalid { reason: "manifest" })
+            ));
+            assert_eq!(contents_under(&backup), before);
+            std::fs::remove_file(&link).unwrap();
+        }
+
+        let first = names_in(&backup.join("vault")).remove(0);
+        std::fs::remove_file(backup.join("vault").join(first)).unwrap();
+        std::fs::remove_file(backup.join("croesus.db")).unwrap();
+        delete(&s, &r, &backup, t0()).unwrap();
+        assert_eq!(names_in(dest.path()), ["Croesus-backup-20261202T000000Z"]);
+    }
+
+    // Not in the plan's list: pins the rule for `BackupExists` in the hook before an upgrade. A
+    // folder of the snapshot's name that is not a snapshot of this vault does not count as
+    // taken, and nothing is upgraded.
+    #[test]
+    fn only_a_verified_snapshot_of_this_vault_counts_as_taken() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.lock();
+        let (_other_tmp, other_paths) = fresh();
+        let (other, _rk) = new_vault(other_paths.root());
+        let others = create(&other, &paths.snapshots(), t0()).unwrap().path;
+        assert_eq!(others, paths.snapshots().join(folder_name(t0())));
+        assert!(matches!(
+            unlock_with(&paths, &Passphrase::new(P1), t0(), &one_more()),
+            Err(Error::UpgradeNeedsBackup)
+        ));
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(user_version(s.conn()), db::MIGRATIONS.len() as i64);
+        assert!(!table_exists(s.conn(), "test_upgrade"));
+        verify(&other, &others).unwrap();
     }
 }

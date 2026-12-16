@@ -1248,7 +1248,7 @@ Where the plan was silent (note 0010, task 1.8a):
 
 ### Task 1.8b: Restore, delete, and the backup before an upgrade
 **Files:**
-- Modify: `crates/core/src/vault/backup.rs`, `crates/core/src/vault/mod.rs` (the hook in step 8 of `unlock_with`), `crates/core/src/vault/fault.rs` (append `"restore.staged_built"`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.8)
+- Modify: `crates/core/src/vault/backup.rs`, `crates/core/src/vault/mod.rs` (the hook in step 8 of `unlock_with`), `crates/core/src/vault/fault.rs` (append `"restore.staged_built"`), `crates/core/src/vault/swap.rs` (the `expect(dead_code)` on `OldFolder::KeepAs` removed), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.8)
 - Test: unit tests in `backup.rs`
 
 **Interfaces:**
@@ -1281,7 +1281,15 @@ The hook in step 8 of `unlock_with` becomes `backup::write(conn, &header, &data_
 - Every other error is returned as `Error::UpgradeNeedsBackup` and nothing is upgraded.
 - When `migrate` applied at least one file: `log::record_at(conn, LogCode::DatabaseUpgraded, &[], now)`.
 - An upgrade that was interrupted is simply tried again at the next unlock, snapshot first; a retry in a later second leaves a second snapshot.
-- [ ] **Step 1: Write the failing test.** `user_version` and `table_exists` are the helpers of task 1.5a, copied to the top of this test module.
+
+Where the plan was silent (note 0010, task 1.8b):
+- `restore` checks `now` with `settings::time_text` before step 1 reads anything. In step 1 a `vault.json` that is not a regular file (a link) is `"missing_file"`, as in `verify_with_key`. In step 3 the header `verify_with_key` reads must equal the one step 1 opened (`"manifest"`), so the header installed is the one the credential opened. `Credential::open` (private) unwraps and runs `verify_check`, in step 3 and in step 4 alike.
+- Step 4: `header::load` may fall back to `vault.json.prev`, as an unlock does; a missing `croesus.db` fails before `db::open`, which would make an empty one in the folder that is kept; a header that fails its check is set aside, not backed up. The `*.partial` folders are deleted only when `<root>.snapshots` exists; one that is not a folder makes `restore` fail with `io.failed` before N is built.
+- Step 5 copies the manifest's list (it holds `vault.json` and `croesus.db`). Both locks are freed after `swap::install`, the vault's own first.
+- `delete`: a path that is not a folder, or is a link, is `"manifest"`; in it, a link or a folder other than `vault` is `"extra_file"`; a backup missing some listed files can be deleted. The folder is removed with `fsutil::remove_tree_marker_last(backup, "manifest.json")`, so a deletion cut short leaves a folder that `delete` accepts again. The signature is not checked: a backup from before a rotation no longer verifies, and those are the ones rotation asks the owner to delete.
+- The hook is `snapshot_before_upgrade` in `mod.rs`. `recover_at` shares step 8 and so takes the same snapshot before an upgrade. An injected fault inside the hook's `write` is `UpgradeNeedsBackup`, as "every other error" says.
+- `Previous` and `RestoreReport` derive `Debug`, `PartialEq` and `Eq`.
+- [x] **Step 1: Write the failing test.** `user_version` and `table_exists` are the helpers of task 1.5a, copied to the top of this test module.
 ```rust
 #[test] fn restore_into_an_empty_folder_reproduces_the_vault() {
     let report = restore(&backup, &other, Credential::Passphrase(&Passphrase::new(P1)), t0()).unwrap(); assert_eq!(report.previous, Previous::None); assert_private(other.root());
@@ -1326,11 +1334,24 @@ The hook in step 8 of `unlock_with` becomes `backup::write(conn, &header, &data_
         /* row "state" is "old"; s.verify() is Ok */ s.lock(); assert_eq!(list(&paths.snapshots()).unwrap().len(), 1);
         let s = unlock_with(&paths, &Passphrase::new(P1), retry_at, &more).unwrap();     // in the same second the snapshot already there counts as taken
         assert_eq!(user_version(s.conn()), n + 1); assert_eq!(list(&paths.snapshots()).unwrap().len(), snapshots); } }
+// Added by task 1.8b (note 0010): each fails when the rule it names is removed (checked).
+#[test] fn restore_refusals_before_the_key_touch_nothing() { /* a time with no RFC 3339 form: Err(Io { op: "time", .. }); a backup without vault.json:
+    "missing_file"; in a debug build, a backup whose vault.json says "real": RealVaultInDevBuild; none of them makes `other` or <other>.swap.lock;
+    `other` holding notes.txt: Err(FolderNotEmpty), notes.txt alone in it */ }
+#[test] fn restore_keeps_what_it_cannot_back_up_as_it_is() { /* a backup whose vault.json has another created_at (bound into no wrap): Err(HeaderTampered);
+    a present vault without croesus.db, and the folder <root>.snapshots/Croesus-replaced-20261201T010000Z already there: Err(BackupExists), the root unchanged
+    and nothing else beside it; that folder removed: SetAside, and the kept folder holds no croesus.db; a present vault with another created_at: SetAside */ }
+#[cfg(debug_assertions)] #[test] fn a_fault_while_the_present_state_is_backed_up_is_returned() { /* arm "backup.database_copied":
+    Err(InjectedFault), <root>.snapshots holds only Croesus-backup-20261201T010000Z.partial, unlock_at(P1) and verify() are Ok */ }
+#[test] fn delete_removes_only_a_backup_it_recognises() { /* a Croesus-backup-* folder without manifest.json: "manifest"; a file beside the manifest or in
+    vault/: "extra_file"; on Unix a link to the backup: "manifest"; each leaves the folder as it was; a backup missing a document and croesus.db is deleted */ }
+#[test] fn only_a_verified_snapshot_of_this_vault_counts_as_taken() { /* another vault's backup made at t0() into <root>.snapshots:
+    unlock_with(.., t0(), &one_more()) is Err(UpgradeNeedsBackup); unlock_at gives user_version n and no test_upgrade table */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `restore` in this scope` (E0425), and the same kind of error for `delete`, `Credential` and `Previous`.
-- [ ] **Step 3: Implement the Produces list** following the two ordered lists and the hook rules above.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add restore, backup deletion and the backup before an upgrade"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `restore` in this scope` (E0425) and the same for `delete`; `cannot find type `Credential` in this scope` (E0433) and the same for `Previous`.
+- [x] **Step 3: Implement the Produces list** following the two ordered lists and the hook rules above.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add restore, backup deletion and the backup before an upgrade"`
 
 ### Task 1.9: Rotate keys
 **Files:**

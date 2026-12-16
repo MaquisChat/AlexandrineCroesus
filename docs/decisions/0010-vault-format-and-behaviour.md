@@ -92,6 +92,20 @@ commit carries it.
 - **2026-12-16, task 1.8a. A backup is verified after its final rename**; a
   failed verification deletes the folder. Two backups in the same second: the
   second is refused.
+- **2026-12-16, task 1.8b. Local safety copies go to `<root>.snapshots/`**:
+  the backup before a database upgrade, the backup before a restore, and a
+  set-aside folder. Reason: the chosen destination may be an unplugged drive;
+  these must never block.
+- **2026-12-16, task 1.8b. Restore keeps the present vault in one of two
+  ways**: a full backup when the credential opens it and the backup
+  succeeds; in every other case (another passphrase, a damaged header or
+  database, a missing document) the folder is set aside whole. Reason: a
+  damaged vault is the usual reason to restore, and a signed backup cannot be
+  made of it.
+- **2026-12-16, task 1.8b. An upgrade never runs without its snapshot.** A
+  failing snapshot gives `vault.upgrade_needs_backup`; a verified snapshot of
+  this vault and key generation already taken in the same second counts as
+  taken; a retry later takes another.
 
 ## Why
 
@@ -138,7 +152,12 @@ in `documents.rs` (`DocumentId`, `DocumentStore`, `MAGIC`, `seal_document`,
 `backup.rs`, `db::snapshot_into`, `db::pragma_rows` (moved from
 `session.rs`), `VaultSession::header` and `VaultSession::data_key` (both
 `pub(super)`), `documents::is_document_file_name` made `pub(super)`, and the
-three `backup.*` failure points from task 1.8a),
+three `backup.*` failure points from task 1.8a; `restore`, `delete`,
+`Credential`, `Previous` and `RestoreReport` in `backup.rs`, the snapshot
+before an upgrade (`snapshot_before_upgrade`, step 8 of `unlock_with`, also
+run by `recover_at`) and the log row `database.upgraded` in `mod.rs`, the
+point `restore.staged_built`, and `OldFolder::KeepAs` used outside tests
+from task 1.8b),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -841,3 +860,68 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   and `sha2` `zeroize` features wipe; opening the copy goes through
   `db::open`, whose key statement is a wiped buffer. The session's data key
   is only borrowed. Nothing new stays unwiped.
+- 2026-12-16, task 1.8b: the plan's Step 2 named E0425 for all four missing
+  names. Rust 1.97 gives E0425 ("cannot find function") for `restore` and
+  `delete`, and E0433 ("cannot find type `Credential` in this scope") for
+  `Credential` and `Previous`, which the tests name as paths
+  (`Credential::Passphrase`, `Previous::None`). The plan text now says so.
+- 2026-12-16, task 1.8b: the plan's Files list did not name `swap.rs`. The
+  `expect(dead_code)` on `OldFolder::KeepAs` is removed, because restore is
+  its first user outside tests (as the attribute said). The plan's Files
+  list now names it.
+- 2026-12-16, task 1.8b, choices the plan left open, each in the plan's text
+  now (the paragraph "Where the plan was silent" under task 1.8b).
+  `restore` checks `now` before step 1 reads anything; a backup's
+  `vault.json` that is not a regular file is `"missing_file"`, as in
+  `verify_with_key`; the header `verify_with_key` reads must equal the one
+  step 1 opened (`"manifest"`), so the header installed is the one the
+  credential opened. `Credential::open` (private) unwraps and runs the header
+  check in steps 3 and 4 alike, so a present vault whose header fails its
+  check is set aside, not backed up. Step 4 lets `header::load` fall back to
+  `vault.json.prev`, as an unlock does, and refuses a missing `croesus.db`
+  before `db::open` could make an empty one in the folder that is kept; it
+  deletes the `*.partial` folders only when `<root>.snapshots` exists. Both
+  locks are freed after the swap, the vault's own first. `delete` refuses a
+  path that is not a folder, or is a link, as `"manifest"`, and inside it a
+  link or a folder other than `vault` as `"extra_file"`; a backup missing
+  some listed files can be deleted; the folder goes with
+  `fsutil::remove_tree_marker_last(backup, "manifest.json")`, so a deletion
+  cut short leaves a folder `delete` accepts again; the signature is not
+  checked, because a backup from before a rotation no longer verifies and
+  those are the backups rotation asks the owner to delete. The hook is
+  `snapshot_before_upgrade` in `mod.rs`; `recover_at` shares step 8 and so
+  takes the same snapshot before an upgrade; an injected fault inside the
+  hook's `write` is `vault.upgrade_needs_backup`, as "every other error"
+  says.
+- 2026-12-16, task 1.8b, tests. Five are added to the plan's list
+  (`restore_refusals_before_the_key_touch_nothing`,
+  `restore_keeps_what_it_cannot_back_up_as_it_is`,
+  `a_fault_while_the_present_state_is_backed_up_is_returned`,
+  `delete_removes_only_a_backup_it_recognises`,
+  `only_a_verified_snapshot_of_this_vault_counts_as_taken`); small
+  additions to the plan's own: the report's vault id, key generation and
+  time after a restore into an empty folder, `BackedUp` after a restore with
+  the recovery key, no folder beside the root after a refused restore, and
+  the folders `delete` refused still there. Removing any one of these makes
+  at least one test fail (checked): the time check, the debug refusal of a
+  real backup, `FolderNotEmpty`, the vault's own lock in step 2, the header
+  check in `Credential::open`, the missing-database check, the exception for
+  an injected fault, the deletion of `*.partial` folders, `BackupExists` for
+  a set-aside name, `KeepAs`, the snapshot, its `BackupExists` rule (taken as
+  passed or as failed), the log row, and each check of `delete`. Three rules
+  have no test, because each needs a file to change during the restore and
+  there is no failure point between the reads: the comparison of the two
+  headers, the size and hash check of each copy in N, and the order of
+  `delete`'s removal (manifest last).
+- 2026-12-16, task 1.8b: no dependency changed. `fault::ALL_POINTS` now holds
+  14 points. Clippy is clean with and without test targets, in debug and in
+  release. The 30 backup tests pass in debug, and 26 in release, where the
+  four that arm a fault are left out. Not run on a Mac: nothing new beyond
+  the renames, folder flushes and `VACUUM INTO` of tasks 1.6a and 1.8a.
+- 2026-12-16, task 1.8b, for the review (1.12 item 7). Restore handles no
+  plaintext: it copies the backup's encrypted files as they are, and opens
+  the present database only to copy it with `VACUUM INTO`. Key A and key B
+  in `Credential::open`, both data keys and the database sub-key are
+  `SecretBytes`, dropped inside `restore`; the passphrase is hashed through
+  `derive_key_a`, as at unlock (twice when the present vault is backed up).
+  Nothing new stays unwiped.

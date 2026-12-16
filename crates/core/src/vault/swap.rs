@@ -95,12 +95,6 @@ pub(crate) enum OldFolder<'a> {
     /// Delete it once the new folder is in place.
     Discard,
     /// Keep it whole under this path; the folder that holds the path is created if missing.
-    // Restore (task 1.8b) is the first user outside tests; remove this when clippy reports it
-    // unfulfilled.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used outside tests by task 1.8b")
-    )]
     KeepAs(&'a Path),
 }
 

@@ -348,7 +348,9 @@ pub fn unlock_at(
 ///    `Real` header in a debug build is `RealVaultInDevBuild`;
 /// 7. key A, the passphrase wrap (`WrongPassphrase`), the header check (`HeaderTampered`);
 /// 8. the database: there must be one (`HeaderDatabaseMismatch`, and none is created); opened
-///    with its sub-key, upgraded (task 1.8b gives the hook a backup), its identity checked;
+///    with its sub-key; upgraded with `migrations`, after a backup into `<root>.snapshots/`
+///    (`snapshot_before_upgrade`), and the log row `database.upgraded` when a file was applied;
+///    its identity checked;
 /// 9. the header upkeep (`header_upkeep`);
 /// 10. the files in `vault/` that no row names are removed
 ///     (`session.documents().sweep_orphans()`): what an interrupted `put` left behind.
@@ -358,8 +360,6 @@ pub(crate) fn unlock_with(
     now: OffsetDateTime,
     migrations: &[db::Migration],
 ) -> Result<VaultSession> {
-    // Task 1.8b takes the backup before an upgrade at this time.
-    let _ = now;
     let (vault_lock, found, source) = open_folder(paths)?;
 
     let data_key = {
@@ -375,7 +375,7 @@ pub(crate) fn unlock_with(
     };
     found.verify_check(&data_key)?;
 
-    let conn = open_database(paths, &found, &data_key, migrations)?;
+    let conn = open_database(paths, &found, &data_key, migrations, now)?;
     header_upkeep(paths, &found, source)?;
 
     let session = VaultSession::new(conn, data_key, found, source, paths.clone(), vault_lock);
@@ -413,12 +413,14 @@ fn open_folder(paths: &VaultPaths) -> Result<(VaultLock, Header, HeaderSource)> 
 }
 
 /// Step 8 of `unlock_with`: the database of the vault whose header is `found`, opened with the
-/// sub-key of `data_key`, upgraded with `migrations` and checked against the header.
+/// sub-key of `data_key`, upgraded with `migrations` after `snapshot_before_upgrade` (the log
+/// row `database.upgraded` when at least one file was applied) and checked against the header.
 fn open_database(
     paths: &VaultPaths,
     found: &Header,
     data_key: &SecretBytes<32>,
     migrations: &[db::Migration],
+    now: OffsetDateTime,
 ) -> Result<rusqlite::Connection> {
     if !swap::exists(&paths.database())? {
         return Err(Error::HeaderDatabaseMismatch);
@@ -427,11 +429,49 @@ fn open_database(
         &paths.database(),
         &wrap::subkey(data_key, &found.vault_id, Purpose::Database),
     )?;
-    db::migrate(&mut conn, migrations, &mut |_| {
-        Err(Error::UpgradeNeedsBackup)
+    let applied = db::migrate(&mut conn, migrations, &mut |conn| {
+        snapshot_before_upgrade(conn, paths, found, data_key, now)
     })?;
+    if applied > 0 {
+        crate::log::record_at(&conn, LogCode::DatabaseUpgraded, &[], now)?;
+    }
     db::check_identity(&conn, &found.vault_id, found.key_generation)?;
     Ok(conn)
+}
+
+/// The hook `db::migrate` calls before it upgrades a database that holds data: a backup of the
+/// vault into `<root>.snapshots/` (`backup::write`). An upgrade never runs without it:
+/// - written: the upgrade goes ahead;
+/// - `BackupExists`: an earlier attempt in the same second took the snapshot. If the folder
+///   `<root>.snapshots/<backup::folder_name(now)>` passes `backup::verify_with_key` and its
+///   header has this vault id and key generation, it counts as taken;
+/// - any other error is `UpgradeNeedsBackup`, and nothing is upgraded.
+///
+/// An interrupted upgrade is tried again at the next unlock, snapshot first; a retry in a later
+/// second leaves a second snapshot.
+fn snapshot_before_upgrade(
+    conn: &rusqlite::Connection,
+    paths: &VaultPaths,
+    found: &Header,
+    data_key: &SecretBytes<32>,
+    now: OffsetDateTime,
+) -> Result<()> {
+    match backup::write(conn, found, data_key, paths, &paths.snapshots(), now) {
+        Ok(_) => Ok(()),
+        Err(Error::BackupExists) => {
+            let taken = paths.snapshots().join(backup::folder_name(now));
+            match backup::verify_with_key(&taken, data_key) {
+                Ok(header)
+                    if header.vault_id == found.vault_id
+                        && header.key_generation == found.key_generation =>
+                {
+                    Ok(())
+                }
+                _ => Err(Error::UpgradeNeedsBackup),
+            }
+        }
+        Err(_) => Err(Error::UpgradeNeedsBackup),
+    }
 }
 
 /// Step 9 of `unlock_with`, once the vault has opened with `found`:
@@ -476,7 +516,7 @@ pub fn recover(
 ///    nothing has been touched yet;
 /// 2. steps 1 to 6 of `unlock_with` (the vault's own lock, the header);
 /// 3. key B, the recovery wrap (`WrongRecoveryKey`), the header check (`HeaderTampered`);
-/// 4. step 8 of `unlock_with` (the database);
+/// 4. step 8 of `unlock_with` (the database, with the backup before an upgrade);
 /// 5. a new hashing salt, recovery salt and recovery key; both wraps made again with the same
 ///    data key and hashing settings; `passphrase_set_at = now`; sealed; then
 ///    `session::replace_header`, logged as `vault.recovery_used`;
@@ -513,7 +553,7 @@ pub fn recover_at(
     };
     found.verify_check(&data_key)?;
 
-    let conn = open_database(paths, &found, &data_key, db::MIGRATIONS)?;
+    let conn = open_database(paths, &found, &data_key, db::MIGRATIONS, now)?;
 
     let recovery_key = RecoveryKey::generate()?;
     let mut next = found;
