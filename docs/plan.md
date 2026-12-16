@@ -416,7 +416,7 @@ an empty app opens on the owner's Mac.
   Files: `scripts/setup-linux.sh`, `scripts/setup-mac.sh`, `.devcontainer/`.
   Proves it: running `scripts/setup-linux.sh` twice in a row succeeds on Ubuntu 24.04.
   Done when: the Linux script holds only commands that were run and seen to work; the Mac script is marked "not yet run on a Mac" until task 0.8 runs it.
-- [ ] **0.3 Interface skeleton.**
+- [x] **0.3 Interface skeleton.**
   Files: `ui/` (`package.json`, `pnpm-lock.yaml`, `.npmrc`, `vite.config.ts`, `tsconfig.json`, `index.html`, `src/`).
   Proves it: `just test` runs one component test; `just build` writes `ui/dist/`.
   Done when: install scripts are off, the lock file is honoured, and the bundle check finds no outside address beyond the allowed inert strings.

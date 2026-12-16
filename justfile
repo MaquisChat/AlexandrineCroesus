@@ -10,22 +10,25 @@ default:
 # Install locked dependencies. Changes no lock file.
 setup:
     cargo fetch --locked
+    pnpm --dir ui install --frozen-lockfile
 
 # Rust tests for core, cli and fixturegen; interface unit tests.
 test:
     cargo test --locked
+    pnpm --dir ui run test
 
 # Format check, clippy with warnings as errors, TypeScript type check.
 lint:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
+    pnpm --dir ui run typecheck
 
-# Format everything.
+# Format the Rust code. (The interface gets a formatter in stage 3.)
 fmt:
     cargo fmt --all
 
 # Build the interface bundle and the command-line tool.
-build:
+build: ui-build
     cargo build --locked --release --package croesus-cli
 
 # Run the app in development mode against a fresh invented vault.
@@ -38,7 +41,7 @@ e2e:
 
 # Prove the guards, then run every scripts/check-*.sh on this tree.
 # The test variables are removed for the real run: they exist for scripts/test-guards.sh only.
-guards:
+guards: ui-build
     #!/usr/bin/env bash
     set -uo pipefail
     bash scripts/test-guards.sh || exit 1
@@ -55,3 +58,7 @@ lock-report:
 
 # What runs on every push.
 ci: lint test guards
+
+[private]
+ui-build:
+    pnpm --dir ui run build

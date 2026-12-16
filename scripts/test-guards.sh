@@ -52,5 +52,17 @@ fresh_repo; ui_lock_with 1.0.1; expect_fail age-ui-too-young check-lock-age.sh
 fresh_repo; lock_with 1.0.1; ui_lock_with 1.0.1; expect_status age-list-judges-nothing 0 bash "$here/check-lock-age.sh" --list
 unset CROESUS_INDEX_DIR CROESUS_NPM_DIR CROESUS_AGE_CUTOFF
 
+# --- check-pins.sh
+fresh_repo; printf 'croesus-core = { path = "crates/core" }\nmadeup = { version = "=1.0.0", features = ["x"] }\n' >> "$repo/Cargo.toml"; printf '\n[dependencies]\nmadeup = { workspace = true }\n' >> "$repo/crates/cli/Cargo.toml"; expect_pass pins-exact-everywhere check-pins.sh
+fresh_repo; echo 'madeup = "1.0.0"' >> "$repo/Cargo.toml"; expect_fail pins-workspace-version-without-equals check-pins.sh
+fresh_repo; printf '\n[dev-dependencies]\nmadeup = "=1.0.0"\n' >> "$repo/crates/cli/Cargo.toml"; expect_fail pins-version-in-a-crate-manifest check-pins.sh
+fresh_repo; printf '{"devDependencies": {"madeup": "^1.0.0"}}\n' > "$repo/ui/package.json"; expect_fail pins-caret-in-package-json check-pins.sh
+fresh_repo; echo 'ignore-scripts=true' > "$repo/ui/.npmrc"; expect_fail pins-npmrc-without-the-age-line check-pins.sh
+fresh_repo; echo 'minimum-release-age=20160' > "$repo/ui/.npmrc"; expect_fail pins-npmrc-without-scripts-off check-pins.sh
+fresh_repo; printf 'minimumReleaseAgeExclude:\n  - madeup\n' > "$repo/ui/pnpm-workspace.yaml"; expect_fail pins-release-age-exclude check-pins.sh
+# --- check-ui-bundle.sh
+fresh_repo; expect_pass bundle-inert-strings-only check-ui-bundle.sh
+fresh_repo; echo 'fetch("https://telemetry.example.invalid/v1")' > "$repo/ui/dist/app.js"; expect_fail bundle-outside-address check-ui-bundle.sh
+fresh_repo; rm -rf "$repo/ui/dist"; expect_fail bundle-not-built check-ui-bundle.sh
 if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
 echo "test-guards: every guard passes on a clean tree and fails on its planted violation"
