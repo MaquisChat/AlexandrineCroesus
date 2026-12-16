@@ -29,6 +29,15 @@ commit carries it.
   only**, and is 15.0 (`zxcvbn` `guesses_log10`), the planner's choice; the
   owner may change it. A generated passphrase carries 77 bits by construction
   and is exempt; only a generated one can be read back (`reveal_generated`).
+- **2026-12-16, task 1.1b. The word list is vendored and comes from the
+  owner by hand, or from the EFF's site once the owner allows `www.eff.org`
+  on the build machine (as on 2026-12-16)**; it is accepted only with the
+  pinned size and SHA-256. `eff-wordlist` is not used: its licence is
+  AGPL-3.0 and it depends on `rand` 0.8 (read in the crate's source,
+  2026-12-11).
+- **2026-12-16, task 1.1b. Words are chosen by rejection sampling** on 16-bit
+  draws (values of 62,208 and above are discarded). Reason: exact uniformity
+  with no floating point.
 - **2026-12-16, task 1.2. Test builds optimise `argon2` and `blake2`.**
   Reason: tests hash at the real floor; 0.13 s instead of 1.8 s per hash.
 - **2026-12-16, task 1.2. Unsafe code is allowed in exactly three functions**
@@ -99,7 +108,8 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 ## What changes because of it
 
 `crates/core/src/error.rs` and `crates/core/src/vault/` (`mod.rs`,
-`secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2; `wrap.rs`
+`secret.rs`, `passphrase.rs`, `testkit.rs`; the generator in `passphrase.rs`
+and `data/wordlists/` from task 1.1b; `kdf.rs` from task 1.2; `wrap.rs`
 and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 `fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
 `recovery.rs` from task 1.4; `db.rs`, `crates/core/migrations/0001_vault.sql`
@@ -638,3 +648,46 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   it and fails the target unless it holds `test result: ok. 1 passed;`.
   Checked through `just` with a wrong name (fails, "the ignored test did not
   run") and with the right one (passes). No dependency changed.
+- 2026-12-16, task 1.1b, step 0: the word list came from the EFF's site
+  through the owner's network permission, not by hand. The owner allowed
+  `www.eff.org` on the build machine that day instead of downloading the
+  file themselves; it was downloaded from
+  `https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt` (the link on
+  `https://www.eff.org/dice`) and copied byte for byte to
+  `data/wordlists/eff_large_wordlist.txt`. The copy matched the pinned size
+  and hash: 108,800 bytes, SHA-256
+  `addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e`; it
+  has 7,776 lines, each five digits from 1 to 6, one tab and one word, the
+  groups run from `11111` to `66666` in rising order with none missing, and
+  it holds line feeds only. Decision 6 (copied above) and problem 3 of the
+  plan now name this route.
+- 2026-12-16, task 1.1b, step 0: the plan's licence line was "CC BY 3.0 US".
+  Read on the EFF's pages that day: neither the dice page nor the article
+  it links ("EFF's New Wordlists for Random Passphrases", 2016-07-19) states
+  a licence for the list, and the file carries none; both link at their
+  foot, as "Copyright (CC BY)", to the copyright policy
+  (`https://www.eff.org/copyright`), which says "Any and all original
+  material on the EFF website may be freely distributed at will under the
+  Creative Commons Attribution 4.0 International License (CC-BY), unless
+  otherwise noted." Only the badge beside that sentence links to CC BY 3.0
+  US. `data/wordlists/README.md` quotes the policy and gives the line "Word
+  list by the Electronic Frontier Foundation, licensed CC BY 4.0"; the
+  plan's step 0 now says so (note 0011).
+- 2026-12-16, task 1.1b: the plan's step 2 named `generate` among the
+  "cannot find function" errors (E0425); Rust 1.97 reports "no associated
+  function or constant named `generate` found for struct
+  `passphrase::Passphrase`" (E0599). The test of the file needs a name for
+  the embedded text: it is the constant `WORD_LIST`, a fourth missing name
+  at step 2 (E0425). The plan's steps 1 to 3 now say so. No dependency
+  changed and no `expect(dead_code)` was added or removed; clippy is clean
+  with and without test targets and for the core in release.
+- 2026-12-16, task 1.1b, for the review (1.12 item 7). `generate` builds
+  the text in a `Zeroizing<String>` sized before the first word goes in, so
+  it never grows, and `Passphrase` wipes it on drop. Two things stay
+  unwiped, and each gives the words of the passphrase: every draw (the two
+  bytes `random_array` returns by value and the `u16` made from them, on the
+  stack), and the `Vec<&'static str>` that `pick_words` returns (six
+  pointers into the word list, on the heap, freed unwiped). `&str` has no
+  `Zeroize`, so wiping that list needs unsafe code or another interface
+  (indices in a `Zeroizing<Vec<u16>>`); the review decides. The list of
+  7,776 words is public and needs no wiping.

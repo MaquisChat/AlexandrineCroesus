@@ -10,6 +10,15 @@
   against plan section 4: `hmac`, `serde_json`, `libc`, each chosen under the
   14-day rule; every crate of the stage is listed in the note with its
   publication time.
+- **2026-12-16, task 1.1b. The EFF word list is vendored data, not a
+  crate**: `data/wordlists/eff_large_wordlist.txt`, licensed CC BY 4.0 as
+  the EFF's copyright policy states it (quoted, with where it is stated, in
+  `data/wordlists/README.md`; the stage plan had said CC BY 3.0 US, see note
+  0010). `just audit` reads the licences of crates and interface packages,
+  not of files under `data/`, so the licence is recorded there and here. No
+  crate was added or changed: the generator draws through
+  `secret::random_array` (`rand`, task 1.1a) and the test of the file uses
+  `sha2`, as the line under the table says.
 - **2026-12-16, task 1.3b. `serde_json` is locked at 1.0.157 although
   younger than 14 days**: a security fix (RUSTSEC-2026-0649, -0650, -0659);
   the older versions are refused by `just audit`.
@@ -385,6 +394,10 @@ are translation files, not vault data. `futures` comes through
 `cookie-factory`'s default feature `async`, and `pin-project` with `age`'s
 stream types. None opens a connection.
 
+Task 1.1b adds no crate. The word list is public data compiled into the
+core; the words drawn from it reach the passphrase through `rand`, as for
+every other secret. Nothing opens a connection.
+
 Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
 the direct line changes no code path. Removing `hkdf` removes one crate from
 the vault code. None of the changes opens a connection.
@@ -414,5 +427,6 @@ the vault code. None of the changes opens a connection.
 The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
 `[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`,
 `deny.toml` (the exception for `sqlcipher-src`, task 1.5a),
-`docs/decisions/young-versions.txt` (the line for `p521`, task 1.6b) and the
-rows of `docs/plan.md` section 4. The owner sees nothing.
+`docs/decisions/young-versions.txt` (the line for `p521`, task 1.6b), the
+rows of `docs/plan.md` section 4, and `data/wordlists/README.md` (the word
+list's source and licence, task 1.1b). The owner sees nothing.

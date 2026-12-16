@@ -458,7 +458,7 @@ Step-by-step plan: `docs/plans/stage-1-vault.md`. Design 9.2, 9.3, 9.6, 9.7.
 Ends with: a vault can be created, locked, backed up and restored; a wrong
 passphrase and a tampered header both fail; a security review is done.
 
-- [ ] **1.1 Secret types and passphrases.** `vault/secret.rs`, `vault/passphrase.rs`, `data/wordlists/`. Wiped on drop; NFC; six-word generator; a strength floor for self-chosen passphrases.
+- [x] **1.1 Secret types and passphrases.** `vault/secret.rs`, `vault/passphrase.rs`, `data/wordlists/`. Wiped on drop; NFC; six-word generator; a strength floor for self-chosen passphrases.
   Proves it: unit tests, including two keyboard forms of the same accented passphrase.
 - [x] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
   Proves it: settings below the floor or above the ceiling are refused before any hashing.
