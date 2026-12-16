@@ -115,6 +115,23 @@ commit carries it.
   document a new file name, and takes the passphrase itself instead of a
   `Reauth`. A wrong passphrase hands the session back (`RotateFailed`), so a
   typing mistake does not lock the vault.
+- **2026-12-16, task 1.10. `croesus` reads its arguments with `clap`**; stage
+  0's test for an unknown argument now expects `clap`'s text. `croesus vault
+  self-check` exists in debug builds only, so that the crash output and the
+  core-file limit are tested through the real binary.
+- **2026-12-16, task 1.10. `harden_process` and `core_dump_limit` live in the
+  core** (`vault/process.rs`); the first sets the core-file size limit to zero
+  and is called at the start of `main`. Reason: task 3.3 needs the same call
+  for the app.
+- **2026-12-16, task 1.10. Command-line limits on a real vault**:
+  `change-passphrase` and `test-recovery` are refused (design 9.7's list);
+  `create` is allowed but prints the recovery key only to a terminal; a
+  recovery key is typed visibly and, for a real vault, only at a terminal.
+  Reason: design 9.7 wins over the roadmap's longer list; a hidden
+  65-character entry cannot be typed reliably. A restore with the recovery
+  key goes on to `recover` in the same run, so the key typed opens nothing
+  afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem
+  19).
 
 ## Why
 
@@ -173,7 +190,9 @@ with `put`) and the three `rotate.*` failure points from task 1.9;
 `fsutil::create_private_dir_flushed`, `backup::copy_whole`,
 `RestoreReport::needs_recover`, the refusal `backup.invalid
 reason=inside_vault` (and `reason=path`) and `swap::TRASH` made `pub(crate)`
-from the review of tasks 1.1b to 1.9),
+from the review of tasks 1.1b to 1.9; `process.rs` and its two lines in
+`mod.rs` from task 1.10, with `crates/cli/src/main.rs` and
+`crates/cli/src/vault_cmd.rs`, the program the owner may run on a real vault),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -1136,3 +1155,84 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   debug and in release. Not run on a Mac: nothing new beyond
   `fs::canonicalize` and the file copies, renames and folder flushes of tasks
   1.3b, 1.6a and 1.8a.
+- 2026-12-16, task 1.10, corrections to the plan's text. (1) Stage 0's test
+  `argument_that_is_not_text_exits_2_without_echoing_it` (added on
+  2026-12-16, after the stage plan was written) was left out of the task:
+  `clap` 4.6.10 alone answers the argument `--` 0xFF `x` with `error:
+  unexpected argument '--\u{FFFD}x' found`, the argument echoed with its byte
+  replaced. `main` keeps stage 0's check in front of `clap` and answers with
+  `clap`'s own `ErrorKind::InvalidUtf8` error, which names no argument (exit
+  status 2); the test's last assertion now expects that text (Step 1 and
+  Step 3 item 1 say so). (2) Step 2: `cargo test -p croesus-cli` stops once
+  `vault_cli` fails and never runs `version`; the plan now says
+  `--no-fail-fast`. (3) The three tests that run `self-check` carry
+  `#[cfg(debug_assertions)]`, as the command does, so that a release test
+  run passes too (`cargo test --release -p croesus-cli`: 16 and 4 tests).
+- 2026-12-16, task 1.10, a test added: the soft core-file limit is already 0
+  on the cloud machine (hard: unlimited), so `memory_dumps_are_off` passed
+  with `harden_process` left out of `main` (checked). The new test
+  `memory_dumps_are_off_when_the_start_allows_them` starts the binary from a
+  shell that first raises the soft limit to the hard one; without
+  `harden_process` it failed (`18446744073709551615`), with it it passes.
+  Where the hard limit is 0 it shows nothing, and nothing can be dumped.
+- 2026-12-16, task 1.10, two choices the plan left open, each pinned by a
+  test that failed when the choice was undone (checked). `restore` checks the
+  rules also for the vault at `--dir` when `vault::peek` reads one there: the
+  same passphrase or recovery key opens it to back it up, so restoring over a
+  real vault is "against a real vault" (design 9.7); a sixth case in
+  `stdin_passphrase_is_refused_for_a_real_vault` (without the check a debug
+  build answered `vault.real_vault_in_dev_build` from the core, and a release
+  build would have tried the line from standard input on the real vault).
+  `backup` stores `--to` made absolute with `std::path::absolute` (no link is
+  resolved): a relative path stored in the vault would name another folder to
+  a run started elsewhere, and rotation would then list no stale backup
+  there; new test `a_relative_backup_destination_is_stored_absolute`.
+- 2026-12-16, task 1.10, behaviour the plan's text does not spell out. A
+  failing `harden_process` stops `croesus` with `error: io.failed
+  op=setrlimit …` and status 1 before anything else, `--version` included.
+  `create` checks the new passphrase's strength before it calibrates (which
+  takes seconds). A recovery key is parsed as soon as it is read, so a
+  mistyped group is named before the new passphrase is asked for. From
+  `rpassword`, "unexpected end of file" (Ctrl-D at an empty prompt) is
+  `cli.input_ended` and any other error (no `/dev/tty`) `cli.no_terminal`. A
+  line of standard input that is not UTF-8 is `io.failed op=read_input
+  kind=InvalidData`; standard output that cannot be written is `io.failed
+  op=write_output`, and the vault commands do not panic on it. On failure, `rotate`
+  drops the session `RotateFailed` hands back, which locks the vault.
+- 2026-12-16, task 1.10, for the review (1.12 item 7): what `croesus` leaves
+  unwiped. The standard library's buffer of standard input (8 KiB) keeps the
+  last lines read until the process ends: passphrases given with
+  `--passphrase-stdin` (invented vaults only) and a recovery key typed
+  visibly (any vault). Each line is read into a `Zeroizing<String>` with
+  1,024 bytes reserved; a longer line grows it and leaves the shorter buffer
+  unwiped. The standard library's line buffer of standard output keeps the
+  last line printed, which may be a new recovery key or a generated
+  passphrase; such a line is written in parts, so no other string holds it,
+  and `RecoveryKey::to_display` is wrapped in `Zeroizing` at once.
+  `rpassword` 7.5.5 has no wiping feature. Read in its source
+  (`src/lib.rs`, `src/unix.rs`, `src/feedback.rs`, `src/utf8.rs`, and
+  `rtoolbox` 0.0.6 `src/safe_string.rs`): it reads one byte at a time from
+  `/dev/tty` with no buffer of its own, in raw mode, and collects the
+  characters in `rtoolbox`'s `SafeString`, which wipes its last buffer on
+  drop; but that string starts empty and each time it grows while the
+  passphrase is typed the old buffer is freed unwiped, a character of more
+  than one byte passes through a small `Vec` that is not wiped, and Ctrl-W
+  copies the text with `to_string`. The returned `String` is moved into a
+  `Zeroizing` at once. The two entries of a new passphrase are compared as
+  text, not in constant time: both come from the same person at the same
+  moment. `clap` sees no secret: none is an argument.
+- 2026-12-16, task 1.10, for the review and stage 3. `croesus` reads the
+  kind with `vault::peek` and repairs nothing before its rules are checked:
+  a vault whose root folder is missing after an interrupted swap (only
+  `<root>.old` and `<root>.rotating` beside it) is `vault.not_found` to
+  `croesus` until a program that unlocks through the core repairs it. The
+  kind `peek` reads is unproven, but it is bound into both wraps: a real
+  header edited to say "invented" lets `--passphrase-stdin` read a line,
+  and the unlock then fails. `croesus --help` lists `self-check` in a debug
+  build only.
+- 2026-12-16, task 1.10: the vault code gains only `process.rs` and its two
+  lines in `mod.rs`; the dependencies are in note 0011. Clippy is clean with
+  and without test targets, in debug and in release; `vault_cli` (19 tests)
+  and `version` (4) pass in debug, 16 and 4 in release. Not run on a Mac:
+  the prompt on `/dev/tty` and `setrlimit` there; the Mac workflow's
+  `just test` runs `vault_cli` at its next run.

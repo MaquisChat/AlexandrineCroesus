@@ -66,7 +66,7 @@ Everything else in docs/plan.md section 1 also applies.
 | `crates/core/src/vault/rotate.rs`, `crates/core/src/vault/process.rs` | Key rotation; memory dumps off and the check that they are |
 | `crates/core/src/vault/testkit.rs`, `crates/core/src/vault/testdata/header-k.json` | Shared test values and helpers (test builds only) |
 | `crates/cli/src/main.rs` (modify), `crates/cli/src/vault_cmd.rs` | `croesus vault …` through `clap`; `--version` unchanged |
-| `crates/cli/tests/common/mod.rs`, `crates/cli/tests/vault_cli.rs`, `crates/cli/tests/vault_leak.rs`, `crates/cli/tests/version.rs` (modify) | The helper that runs the real binary; end-to-end tests; the marker search; the changed text for an unknown argument |
+| `crates/cli/tests/common/mod.rs`, `crates/cli/tests/vault_cli.rs`, `crates/cli/tests/vault_leak.rs`, `crates/cli/tests/version.rs` (modify) | The helper that runs the real binary; end-to-end tests; the marker search; the changed text for an unknown argument and for one that is not text |
 | `crates/core/tests/vault_interruption.rs`, `crates/core/tests/vault_fixture.rs`, `crates/core/tests/vault_versions.rs` | Fault matrix; the Linux-made fixture opens; pinned database versions and provider |
 | `crates/fixturegen/src/vault_fixture.rs`, `crates/fixturegen/tests/vault_fixture.rs`; `main.rs`, `manifest.rs`, `tree.rs` under `crates/fixturegen/src/` (modify) | The subcommand that makes an invented vault; the manifest and README learn to keep the committed vault |
 | `fixtures/vault-v1/`, `fixtures/vault-v1.recovery-key.txt`; `fixtures/manifest.json`, `fixtures/README.md` (regenerated) | The committed invented vault, made once on Linux |
@@ -1544,7 +1544,8 @@ standard output, one item per line:
                     with --recovery-key then, as recover: "vault recovered" / "passphrase: <six words>" (only with --generate) / "recovery key: <77 characters>"
   self-check        --limits: the core-file limit as a number, or "none";  --panic: panics with the message "self-check CANARY-7QX2M9KA"
 exit status: 0 on success; 1 with "error: <the CliError's Display>" on standard error; 2 for arguments clap refuses, with clap's own text on standard error
-rules checked in this order before any secret is read or anything is changed (kind comes from vault::peek, or from backup::describe_backup for restore):
+rules checked in this order before any secret is read or anything is changed (kind comes from vault::peek; for restore from backup::describe_backup,
+  and the rules are checked again for the vault at --dir when vault::peek reads one there: the same secret opens both):
   1 --passphrase-stdin with a vault that is not invented, or create --passphrase-stdin without --invented    -> "cli.passphrase_stdin_real_vault"
   2 create (not --invented), recover, rotate or restore --recovery-key on a real vault while standard output is not a terminal,
     or recover or restore --recovery-key on a real vault while standard input is not a terminal              -> "cli.recovery_key_needs_terminal"
@@ -1552,7 +1553,7 @@ rules checked in this order before any secret is read or anything is changed (ki
   and, after both have been read: the two new passphrases differ                                             -> "cli.passphrases_differ"
 restore --recovery-key reads every secret, and checks the new passphrase with Passphrase::check_strength, before it restores anything
 ```
-- [ ] **Step 1: Write the failing test.** Add this task's dependencies to the manifests and write `common/mod.rs` in full now (the tests need both). In `vault_cli.rs`, `d`, `d2` and `b` are paths in a new temporary folder; "the real header" is an invented vault (or backup) whose `vault.json` has `"kind"` edited to `"real"`. In `version.rs` replace the last assertion of `unknown_argument_exits_2_with_usage_on_stderr` by the two lines shown.
+- [x] **Step 1: Write the failing test.** Add this task's dependencies to the manifests and write `common/mod.rs` in full now (the tests need both). In `vault_cli.rs`, `d`, `d2` and `b` are paths in a new temporary folder; "the real header" is an invented vault (or backup) whose `vault.json` has `"kind"` edited to `"real"`. In `version.rs` replace the last assertion of `unknown_argument_exits_2_with_usage_on_stderr` by the two lines shown, and the last assertion of `argument_that_is_not_text_exits_2_without_echoing_it` (stage 0) by the one shown: `clap` would echo such an argument with its bytes replaced, so `main` keeps stage 0's check in front of `clap` (step 3).
 ```rust
 // crates/cli/tests/vault_cli.rs
 mod common; use common::{run, run_with, P1, P2};
@@ -1566,7 +1567,8 @@ mod common; use common::{run, run_with, P1, P2};
        and verify accepts it */ }
 #[test] fn stdin_passphrase_is_refused_for_a_real_vault() {
     assert_eq!(run(&["vault", "create", "--passphrase-stdin", "--dir", d], &[P1]).err.trim(), "error: cli.passphrase_stdin_real_vault"); assert!(!Path::new(d).exists());
-    /* with the real header: verify, rotate, backup, recover and restore --from it, each with --passphrase-stdin, give the same error */ }
+    /* with the real header: verify, rotate, backup, recover and restore --from it, each with --passphrase-stdin, give the same error, and so
+       does restore --dir <the real vault> --from <a backup made of it before its header was edited, still invented> (added in task 1.10) */ }
 #[test] fn real_vault_limits() { assert_eq!(run(&["vault", "create", "--dir", d], &[]).err.trim(), "error: cli.recovery_key_needs_terminal");   // standard output is a pipe here
     /* with the real header and no --passphrase-stdin: change-passphrase and test-recovery give "error: cli.not_available_for_real_vault"; recover gives
        "error: cli.recovery_key_needs_terminal"; restore --recovery-key --dir d2 --from <a backup with the real header> gives that error too (standard input is a pipe)
@@ -1591,7 +1593,14 @@ mod common; use common::{run, run_with, P1, P2};
        verify gives exit status 1 and "error: vault.in_use", and vault.json.new still has its bytes */ }
 #[test] fn output_never_contains_a_marker_or_a_typed_passphrase() { /* vault seeded through the core with "CANARY-7QX2M9KA" in settings and a document:
        verify, backup, rotate: neither output stream contains "CANARY" or P1 */ }
+// Added in task 1.10: a backup destination typed as a relative path is stored absolute (step 3).
+#[test] fn a_relative_backup_destination_is_stored_absolute() { /* backup --dir v --to b run in <tmp>; rotate --dir ../v run in <tmp>/elsewhere lists
+       the backup written ("delete old backup: …", compared after fs::canonicalize) */ }
+// self-check exists in debug builds only, and so do the next three tests: each also carries #[cfg(debug_assertions)].
 #[cfg(unix)] #[test] fn memory_dumps_are_off() { assert_eq!(run(&["vault", "self-check", "--limits"], &[]).out, "0\n"); }   // the binary itself, after its own start-up
+// Added in task 1.10: where the soft limit is already 0 (the cloud machine), the test above passes without harden_process.
+#[cfg(unix)] #[test] fn memory_dumps_are_off_when_the_start_allows_them() { /* sh -c 'ulimit -c "$(ulimit -H -c)" && ulimit -c && exec "$0" vault
+       self-check --limits' <the binary>: the line after the raised limit is "0" */ }
 #[test] fn a_crash_prints_only_a_code_location() { let c = run(&["vault", "self-check", "--panic"], &[]); assert!(!c.ok()); assert!(c.out.is_empty());
     let line = c.err.strip_suffix('\n').unwrap(); assert!(!line.contains('\n')); assert!(!line.contains("CANARY"));
     let place = line.strip_prefix("internal error at ").unwrap(); let (file, number) = place.rsplit_once(':').unwrap();
@@ -1599,15 +1608,17 @@ mod common; use common::{run, run_with, P1, P2};
 // crates/cli/tests/version.rs — unknown_argument_exits_2_with_usage_on_stderr now ends:
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.starts_with("error: unexpected argument '--frobnicate' found")); assert!(err.contains("Usage: croesus <COMMAND>"));
+// crates/cli/tests/version.rs — argument_that_is_not_text_exits_2_without_echoing_it now ends:
+    assert_eq!(out.stderr, b"error: invalid UTF-8 was detected in one or more arguments\n\nFor more information, try '--help'.\n");
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-cli` fails: every test of `vault_cli` and the changed test of `version` fail, because the stage 0 binary answers any argument but `--version` with `usage: croesus --version` and exit status 2.
-- [ ] **Step 3: Implement `process.rs`, `vault_cmd.rs` and the new `main`.**
-  1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()`; if the arguments are exactly `--version`, answer as stage 0 does; otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-cli --no-fail-fast` fails: every test of `vault_cli` and the two changed tests of `version` fail, because the stage 0 binary answers any argument but `--version` with `usage: croesus --version` and exit status 2. (Without `--no-fail-fast` Cargo stops after `vault_cli` and never runs `version`.)
+- [x] **Step 3: Implement `process.rs`, `vault_cmd.rs` and the new `main`.**
+  1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()` (a failure prints `error: io.failed op=setrlimit …` and exits with status 1 before anything else); if the arguments are exactly `--version`, answer as stage 0 does; if any argument is not text, `clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(&Cli::command())`, which does not echo it (stage 0's rule; `clap` alone prints it with its bytes replaced); otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
   2. The parser is `#[derive(clap::Parser)] #[command(name = "croesus", disable_version_flag = true, disable_help_subcommand = true)] struct Cli { #[command(subcommand)] command: Command }` with `enum Command { #[command(subcommand)] Vault(VaultCommand) }`. `clap` turns the variant `ChangePassphrase` into `change-passphrase` and the field `passphrase_stdin` into `--passphrase-stdin` (seen with 4.6.10, with the error text the `version` test expects).
-  3. `create` uses `vault::calibrate()`. `backup` stores `--to` with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
+  3. `create` checks the new passphrase's strength, then uses `vault::calibrate()`. `backup` stores `--to`, made absolute with `std::path::absolute` (a relative path would name another folder to a later run started elsewhere), with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
   4. Whether a stream is a terminal comes from `std::io::IsTerminal`. A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
 
 ### Task 1.11a: Leak test and the fault matrix
 **Files:**

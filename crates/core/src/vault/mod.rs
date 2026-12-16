@@ -25,6 +25,7 @@ mod header;
 mod kdf;
 mod lockfile;
 mod passphrase;
+mod process;
 mod recovery;
 pub mod rotate;
 mod secret;
@@ -38,6 +39,7 @@ pub use documents::{DocumentId, DocumentStore};
 pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
+pub use process::{core_dump_limit, harden_process};
 pub use recovery::RecoveryKey;
 pub use session::{
     EARLIER_COPIES_WARNING, PassphraseChanged, REAUTH_FRESH_SECONDS, Reauth, VaultSession,

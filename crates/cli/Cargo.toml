@@ -10,7 +10,14 @@ name = "croesus"
 path = "src/main.rs"
 
 [dependencies]
+clap = { workspace = true }
 croesus-core = { workspace = true }
+rpassword = { workspace = true }
+time = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

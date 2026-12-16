@@ -60,6 +60,11 @@ Publication times as the crates.io index gave them on the day of the task
 | `tempfile` (dev only) | 3.27.0 | 2026-03-11T00:20:04Z | Temporary folders in tests | 1.3b |
 | `rusqlite` (features `bundled-sqlcipher`, `backup`) | 0.43.0 | 2026-11-15T09:44:41Z | The encrypted database (SQLCipher 4.20.0 community, SQLite 3.54.1, bundled through `sqlcipher-src` 420.0.0) | 1.5a |
 | `age` (default features: `legacy`) | 0.13.0 | 2026-12-01T18:54:52Z | The document key (task 1.6b) and document files (task 1.7). Plan section 4 named 0.12.1, which `just audit` refuses (RUSTSEC-2026-0387 in `crypto-bigint` 0.5.5, RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3, no fix in its range). The feature `legacy` is what generates and encrypts to X25519 keys in 0.13.0; `plugin` (which runs other programs) and `ssh` stay off | 1.6b |
+| `clap` (feature `derive`, default features on) | 4.6.10 | 2026-11-24T21:41:19Z | The arguments of `croesus` (`croesus vault …`); its parse errors are the usage texts | 1.10 |
+| `rpassword` | 7.5.5 | 2026-11-10T22:54:04Z | The hidden passphrase prompt of `croesus`, read from the terminal (`/dev/tty` on Unix) | 1.10 |
+
+`croesus-cli` also takes `zeroize`, `time` and (tests only) `tempfile` from
+the table above since task 1.10; their versions are unchanged.
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
@@ -90,6 +95,10 @@ the security exception above. Section 4's rule and the stage plan agree.
 Task 1.6b, read in the crates.io index on 2026-12-16: `age` 0.13.0 is the
 newest version (after 0.12.1 and 0.11.5), so section 4's rule and the stage
 plan agree once 0.12.1 is refused.
+
+Task 1.10, read in the crates.io index on 2026-12-16: `clap` 4.6.10 and
+`rpassword` 7.5.5 are the newest versions of each, so section 4's rule and the
+stage plan agree.
 
 Task 1.5a, read in the crates.io index on 2026-12-16: `rusqlite` 0.44.0
 (2026-12-10T13:41:03Z, with `libsqlite3-sys` 0.41.0) is too young, so 0.43.0
@@ -349,6 +358,46 @@ is in the Linux tree only. `hkdf` 0.13.0, which the review of tasks 1.1a to
 1.4 removed from the core, is back in the lock under `age` and `age-core`;
 the core's own code still does not use it.
 
+## Task 1.10: what the lock gained
+
+`Cargo.lock` went from 525 packages to 540 (15 new; none removed).
+`cargo fetch` chose nothing younger than 14 days when `just guards` ran
+(2026-12-16, about 22:40Z): it printed no `try:` line and no version was
+moved back.
+Six packages came within hours of the limit: `anstream`, `anstyle`,
+`anstyle-parse`, `anstyle-query`, `anstyle-wincon` and `colorchoice` were
+published on 2026-12-02 between 19:20:24Z and 19:20:32Z, so the lock passes
+the 14-day rule only from 2026-12-16T19:20:32Z. `just audit` ended
+`advisories ok, bans ok, licenses ok, sources ok`; `cargo audit` found no
+vulnerability and printed the same two warnings as in task 1.6b (`basic-toml`
+0.1.10, RUSTSEC-2026-0374; `chrono` 0.4.45, RUSTSEC-2026-0543; both
+unmaintained), not silenced. No licence was added to `deny.toml`.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| anstream | 1.0.1 | 2026-12-02 | MIT OR Apache-2.0 |
+| anstyle | 1.0.15 | 2026-12-02 | MIT OR Apache-2.0 |
+| anstyle-parse | 1.0.1 | 2026-12-02 | MIT OR Apache-2.0 |
+| anstyle-query | 1.1.6 | 2026-12-02 | MIT OR Apache-2.0 |
+| anstyle-wincon | 3.0.12 | 2026-12-02 | MIT OR Apache-2.0 |
+| clap, clap_builder | 4.6.10 | 2026-11-24 | MIT OR Apache-2.0 |
+| clap_derive | 4.6.9 | 2026-11-20 | MIT OR Apache-2.0 |
+| clap_lex | 1.1.2 | 2026-11-16 | MIT OR Apache-2.0 |
+| colorchoice | 1.0.6 | 2026-12-02 | MIT OR Apache-2.0 |
+| is_terminal_polyfill | 1.70.2 | 2025-10-21 | MIT OR Apache-2.0 |
+| once_cell_polyfill | 1.70.2 | 2025-10-21 | MIT OR Apache-2.0 |
+| rpassword | 7.5.5 | 2026-11-10 | Apache-2.0 |
+| rtoolbox | 0.0.6 | 2026-08-26 | Apache-2.0 |
+| utf8parse | 0.2.2 | 2024-06-08 | Apache-2.0 OR MIT |
+
+Already in the lock and now also used by the command-line tool: `strsim`
+0.11.1 (under `clap_builder`), `heck` 0.5.0, `proc-macro2`, `quote` and `syn`
+3.0.10 (under `clap_derive`, at build time), `libc` 0.2.191 (under
+`rpassword` and `rtoolbox` on Unix) and `windows-sys` 0.61.2 and 0.101.0 (on
+Windows only). `anstyle-wincon` and `once_cell_polyfill` are in the lock but
+in neither the Linux nor the Mac (`aarch64-apple-darwin`) tree of
+`croesus-cli`.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -398,6 +447,16 @@ Task 1.1b adds no crate. The word list is public data compiled into the
 core; the words drawn from it reach the passphrase through `rand`, as for
 every other secret. Nothing opens a connection.
 
+Task 1.10: `rpassword` (with `rtoolbox`) reads every passphrase typed at the
+terminal, so it sees secrets, although it lives in `croesus-cli` and not in the
+vault code. It has no `zeroize` feature; note 0010 says what it leaves
+unwiped. It opens `/dev/tty`, a file, and on Ctrl-C raises the interrupt
+signal itself. `clap` and the `anstyle` packages read the arguments, which
+never hold a secret, and the colour settings of the environment (such as
+`NO_COLOR`, `CLICOLOR`, `TERM`); colour is used only on a terminal.
+None opens a connection, and `just guards` passes (`check-net-boundary.sh`
+looks at `croesus-cli`'s whole graph).
+
 Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
 the direct line changes no code path. Removing `hkdf` removes one crate from
 the vault code. None of the changes opens a connection.
@@ -425,7 +484,8 @@ the vault code. None of the changes opens a connection.
 ## What changes because of it
 
 The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
-`[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`,
+`[profile.dev.package.*]` tables), `crates/core/Cargo.toml`,
+`crates/cli/Cargo.toml` (task 1.10), `Cargo.lock`,
 `deny.toml` (the exception for `sqlcipher-src`, task 1.5a),
 `docs/decisions/young-versions.txt` (the line for `p521`, task 1.6b), the
 rows of `docs/plan.md` section 4, and `data/wordlists/README.md` (the word

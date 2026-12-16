@@ -195,7 +195,7 @@ Nothing in this table has been run on a Mac yet.
 | `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
 | `zxcvbn` | =3.1.1 | 2026-04-24 | Locked and ran 2026-12-16 (task 1.1a, note 0011). 3.1.2 (2026-11-29) is old enough but not taken: the stage 1 plan's scores were measured with 3.1.1. |
 | `unicode-normalization` | =0.1.26 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
-| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | =1.0.228 (feature `derive`) / =2.0.21 / 4.6.10 / 7.5.5 / =3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); `serde` and `tempfile` (tests only) locked and ran 2026-12-16 (task 1.3b, note 0011); the others looked up only |
+| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | =1.0.228 (feature `derive`) / =2.0.21 / =4.6.10 (feature `derive`) / =7.5.5 / =3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); `serde` and `tempfile` (tests only) locked and ran 2026-12-16 (task 1.3b, note 0011); `clap` and `rpassword` locked and ran 2026-12-16 (task 1.10, note 0011): `croesus vault …`, with the error texts the stage 1 plan quotes; `rpassword` reads the hidden passphrase from `/dev/tty` on Unix and has no wiping feature (note 0010). `clap` brings `anstream`, `colorchoice` and the four `anstyle` packages, published 2026-12-02 from 19:20:24Z to 19:20:32Z: past 14 days only from 2026-12-16T19:20:32Z. |
 | `serde_json` | =1.0.157 | 2026-12-07 | Locked and ran 2026-12-16 (task 1.3b, note 0011): `vault.json`. Younger than 14 days: a security fix (RUSTSEC-2026-0649, -0650, -0659), excepted since note 0005; 1.0.154, the newest older version, is refused by `just audit` |
 | `time` | =0.3.55, features `formatting`, `parsing` | 2026-08-01 | Locked and ran 2026-12-16 (task 1.3b, note 0011): RFC 3339 times in the header |
 | `csv` / `encoding_rs` / `quick-xml` / `toml` / `tar` | 1.4.0 / 0.8.44 / 0.42.0 / 0.9.8 / 0.4.46 | all before 2026-11-01 | Looked up only |
@@ -476,7 +476,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: restore into an empty folder reproduces the vault; a damaged backup is refused; no marker string appears in a backup.
 - [x] **1.9 Rotate keys.** `vault/rotate.rs`. New data key, document key and recovery key; everything re-encrypted; safe against interruption.
   Proves it: the old passphrase-derived key no longer opens anything; interrupting at each step leaves a working vault.
-- [ ] **1.10 Command-line tool.** `crates/cli/`. `vault create | verify | change-passphrase | recover | test-recovery | rotate | backup | restore`, within design 9.7. Crash output is a code location only and memory dumps are switched off (design 9.3).
+- [x] **1.10 Command-line tool.** `crates/cli/`. `vault create | verify | change-passphrase | recover | test-recovery | rotate | backup | restore`, within design 9.7. Crash output is a code location only and memory dumps are switched off (design 9.3).
   Proves it: end-to-end tests on invented vaults; a real vault never accepts a passphrase from anything but the prompt.
 - [ ] **1.11 Leak, interruption and cross-machine tests.** `crates/core/tests/`, `fixtures/vault-v1/`. Marker search over the data and temporary folders; a vault made on Linux committed as a fixture and opened by the Mac job; the database version pinned by a test.
   Proves it: `just test`; the Mac workflow opens the Linux fixture and its own vault is opened on Linux.
