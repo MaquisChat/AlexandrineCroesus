@@ -183,7 +183,7 @@ Nothing in this table has been run on a Mac yet.
 | Node / pnpm | 22 / 10.28.0 | | Ran here |
 | `just` | 1.21 or newer | | Ran here (1.21.0 from Ubuntu). Use only features that exist in 1.21. |
 | `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. Locked 2026-12-16 (note 0005); the whole lock passed the 14-day rule only from 2026-12-16T16:29:14Z, because of `pin-project-lite`. Needs `icons/icon.png` (RGBA) or the build fails. |
-| `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Ran here. Reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` on Linux. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
+| `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Locked and ran 2026-12-16 (task 1.5a, note 0011): reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` (OpenSSL 3.0.13) on Linux. Brings `sqlcipher-src` 420.0.0, which needs a licence exception (note 0011); `hashlink` moved back to 0.12.2 for the 14-day rule. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
 | `argon2` | =0.6.0, feature `zeroize` | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). Feature `zeroize` since the review of tasks 1.1a to 1.4 (note 0010). |
 | `blake2` | =0.11.0, no default features, feature `zeroize` | 2026-08-26 | Under `argon2`; a direct line since the review of tasks 1.1a to 1.4 only to turn on `zeroize`, which `argon2`'s own feature does not (notes 0010, 0011) |
 | `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
@@ -218,7 +218,8 @@ Facts the checks established:
   between two connections holding the same key.
 - **Database noise.** On a wrong key SQLCipher prints `ERROR CORE …` lines to
   standard error. They hold no data, but the app must silence them
-  (`PRAGMA cipher_log_level = NONE`, confirmed to work in stage 1 task 5).
+  (`PRAGMA cipher_log_level = NONE`, confirmed to work in stage 1 task 1.5a,
+  2026-12-16).
 - **Shell.** On Linux and on the Mac target the bare Tauri shell compiles no
   HTTP client: `reqwest` and `hyper` appear in the lock file for other
   platforms only. Check the dependency graph per target, not the lock file.

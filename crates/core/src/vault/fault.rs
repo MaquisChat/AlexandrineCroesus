@@ -11,7 +11,12 @@ use crate::error::Result;
 
 /// Every failure point, in the order the vault code passes them.
 #[cfg(debug_assertions)]
-pub const ALL_POINTS: &[&str] = &["header.new_written", "header.prev_copied", "header.renamed"];
+pub const ALL_POINTS: &[&str] = &[
+    "header.new_written",
+    "header.prev_copied",
+    "header.renamed",
+    "migrate.applied_uncommitted",
+];
 
 #[cfg(debug_assertions)]
 thread_local! {

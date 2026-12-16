@@ -18,6 +18,7 @@ croesus-core = { path = "crates/core" }
 hmac = { version = "=0.13.0", features = ["zeroize"] }
 libc = "=0.2.191"
 rand = "=0.10.4"
+rusqlite = { version = "=0.43.0", features = ["bundled-sqlcipher", "backup"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.1"

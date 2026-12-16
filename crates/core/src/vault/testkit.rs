@@ -4,6 +4,7 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 
+use super::db;
 use super::header::Header;
 
 /// Invented passphrases; each scores 19.27 in `zxcvbn` 3.1.1.
@@ -30,6 +31,17 @@ pub fn t0() -> OffsetDateTime {
 /// The header of the known set K, parsed from `testdata/header-k.json`.
 pub fn k_header() -> Header {
     Header::from_json(include_bytes!("testdata/header-k.json")).unwrap()
+}
+
+/// Every file of `db::MIGRATIONS`, then one more that creates the table `test_upgrade`.
+pub fn one_more() -> Vec<db::Migration> {
+    let mut list = db::MIGRATIONS.to_vec();
+    list.push(db::Migration {
+        number: db::MIGRATIONS.len() as u32 + 1,
+        name: "test",
+        sql: "CREATE TABLE test_upgrade(x);",
+    });
+    list
 }
 
 /// On Unix: `dir` and every folder under it has mode `0o700`, every file `0o600`, and there is

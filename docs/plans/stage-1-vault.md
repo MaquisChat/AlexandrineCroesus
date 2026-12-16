@@ -72,7 +72,7 @@ Everything else in docs/plan.md section 1 also applies.
 | `fixtures/vault-v1/`, `fixtures/vault-v1.recovery-key.txt`; `fixtures/manifest.json`, `fixtures/README.md` (regenerated) | The committed invented vault, made once on Linux |
 | `Cargo.toml`, `crates/*/Cargo.toml`, `Cargo.lock`, `crates/core/src/lib.rs` (modify) | Dependencies; optimised hashing in test builds; module declarations |
 | `deny.toml`, `docs/decisions/young-versions.txt` (modify) | One licence exception for the bundled database source; one security-fix version younger than 14 days (`p521`; `serde_json` 1.0.157 is already excepted by note 0005) |
-| `justfile` (modify) | `fixtures-check` keeps the committed vault; new target `db-source-check` |
+| `justfile` (modify) | `test` runs one ignored test alone (1.5a); `fixtures-check` keeps the committed vault; new target `db-source-check` |
 | `.github/workflows/mac-build.yml` (modify) | The Mac makes a vault; a Linux job opens it |
 | `docs/decisions/0010-vault-format-and-behaviour.md`, `0011-stage-1-dependencies.md`, `0012-vault-fixture.md`, `0013-stage-1-security-review.md` | The stage's three decision notes and the review record |
 | `docs/progress.md`, `docs/plan.md`, `README.md` (modify) | Progress entries; ticked boxes, section 4 and 5.2 rows; status line |
@@ -600,8 +600,8 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
 ### Task 1.5a: Encrypted database and upgrades
 **Files:**
 - Create: `crates/core/src/vault/db.rs`, `crates/core/migrations/0001_vault.sql`
-- Modify: `crates/core/src/vault/mod.rs` (`pub(crate) mod db;`), `crates/core/src/vault/fault.rs` (append `"migrate.applied_uncommitted"`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`rusqlite`), `Cargo.lock`, `deny.toml`, `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4: `rusqlite` locked)
-- Test: unit tests in `db.rs`; `just audit` for the licence exception
+- Modify: `crates/core/src/vault/mod.rs` (`pub(crate) mod db;`), `crates/core/src/vault/fault.rs` (append `"migrate.applied_uncommitted"`), `crates/core/src/vault/testkit.rs`, `Cargo.toml` and `crates/core/Cargo.toml` (`rusqlite`), `Cargo.lock`, `deny.toml`, `justfile` (`test` runs the one ignored test alone), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (section 4: `rusqlite` locked)
+- Test: unit tests in `db.rs`, one of them ignored by `cargo test` and run alone by `just test`; `just audit` for the licence exception
 
 **Interfaces:**
 - Consumes: `SecretBytes`, `to_hex` (1.1a); `VaultId` (1.3a); `fault::point`, `fsutil::write_private_file`, `testkit::assert_private` (1.3b).
@@ -610,8 +610,9 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
 #[derive(Debug, Clone, Copy)] pub(crate) struct Migration { pub number: u32, pub name: &'static str, pub sql: &'static str }
 pub(crate) const MIGRATIONS: &[Migration] = &[Migration { number: 1, name: "vault", sql: include_str!("../../migrations/0001_vault.sql") }];
 pub(crate) const NOT_SQLITE: i32 = -1;  pub(crate) const SETTING_DIFFERS: i32 = -2;  pub(crate) const INTEGRITY: i32 = -3;   // Error::Database codes that SQLite does not give
-pub(crate) fn map_sqlite(e: rusqlite::Error) -> Error;   // SqliteFailure(f, _) -> Error::Database { code: f.extended_code }; any other rusqlite error -> Database { code: NOT_SQLITE }
-pub(crate) fn open(path: &Path, key: &SecretBytes<32>) -> Result<rusqlite::Connection>;   // extended code 26 on the first read -> Error::HeaderDatabaseMismatch
+pub(crate) fn map_sqlite(e: rusqlite::Error) -> Error;   // SqliteFailure(f, _) and SqlInputError { error: f, .. } -> Error::Database { code: f.extended_code };
+                                                         // any other rusqlite error -> Database { code: NOT_SQLITE }
+pub(crate) fn open(path: &Path, key: &SecretBytes<32>) -> Result<rusqlite::Connection>;   // extended code 26 after the key -> Error::HeaderDatabaseMismatch
 pub(crate) fn verify_settings(conn: &rusqlite::Connection) -> Result<()>;                 // reads every setting back; a difference -> Error::Database { code: SETTING_DIFFERS }
 pub(crate) fn migrate(conn: &mut rusqlite::Connection, list: &[Migration],
                       before_upgrade: &mut dyn FnMut(&rusqlite::Connection) -> Result<()>) -> Result<u32>;   // returns how many files it applied
@@ -620,7 +621,7 @@ pub(crate) fn check_identity(conn: &rusqlite::Connection, id: &VaultId, key_gene
 // testkit.rs gains: every file of MIGRATIONS, then Migration { number: MIGRATIONS.len() as u32 + 1, name: "test", sql: "CREATE TABLE test_upgrade(x);" }
 pub fn one_more() -> Vec<db::Migration>;
 ```
-`open`: when `path` does not exist, `fsutil::write_private_file(path, b"")` first (see "Private files"); then `Connection::open`; then exactly this, in this order, with `execute_batch` (the key statement is built in a `zeroize::Zeroizing<String>`); then `verify_settings`.
+`open`: when `path` does not exist, `fsutil::write_private_file(path, b"")` first (see "Private files"); then `Connection::open`; then exactly this, in this order, with `execute_batch` (the key statement is built in a `zeroize::Zeroizing<String>`); then `verify_settings`. Extended code 26 ("not a database") from any statement after the key is `Error::HeaderDatabaseMismatch`: with a wrong key `PRAGMA journal_mode = DELETE` is the first statement that reads the file and fails there (seen; `synchronous` and the first read fail the same way).
 ```sql
 PRAGMA cipher_log_level = NONE;               -- first: SQLCipher otherwise logs "ERROR CORE ..." (standard error on Linux, the system log on a Mac)
 PRAGMA cipher_memory_security = ON;           -- accepted before the key (seen); reads back as 1
@@ -628,7 +629,7 @@ PRAGMA key = "x'<64 lower-case hex digits>'";
 PRAGMA cipher_page_size = 4096;  PRAGMA cipher_hmac_algorithm = HMAC_SHA512;  PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;
 PRAGMA cipher_plaintext_header_size = 0;  PRAGMA temp_store = MEMORY;
 PRAGMA secure_delete = ON;  PRAGMA foreign_keys = ON;  PRAGMA journal_mode = DELETE;  PRAGMA synchronous = FULL;
-SELECT count(*) FROM sqlite_master;           -- the first read: a wrong key fails here
+SELECT count(*) FROM sqlite_master;           -- the first read of the schema (a wrong key has already failed at journal_mode)
 ```
 `crates/core/migrations/0001_vault.sql`, exactly (never edited after merge):
 ```sql
@@ -638,7 +639,8 @@ CREATE TABLE log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, code TEXT NOT NULL, 
 CREATE TABLE secrets (name TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL, updated_at TEXT NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE documents (id INTEGER PRIMARY KEY AUTOINCREMENT, vault_file TEXT NOT NULL UNIQUE, cipher_sha256 TEXT NOT NULL, byte_len INTEGER NOT NULL, created_at TEXT NOT NULL) STRICT;
 ```
-- [ ] **Step 1: Write the failing test.** In these tests `conn` comes from `open` alone unless a test says it is up to date, and `n = MIGRATIONS.len() as i64` (1 in this stage; written this way so the tests stay true when a later stage adds a file).
+- [x] **Step 1: Write the failing test.** In these tests `conn` comes from `open` alone unless a test says it is up to date, `n = MIGRATIONS.len() as i64` (1 in this stage; written this way so the tests stay true when a later stage adds a file), and `db` is a path in a folder made with `fsutil::create_private_dir` inside a new temporary folder (a temporary folder itself has the default mode, `0o755` here).
+  `wrong_key_prints_nothing_to_standard_error` cannot run itself as a child process to capture standard error: `scripts/check-net-boundary.sh` refuses starting a program anywhere under `crates/*/src/` (note 0006). It points SQLCipher's log at a file instead and raises the level to the one a new process starts with. Both settings hold for the whole process, and any other test's `open` reading the level back while it is raised would fail, so `cargo test` ignores it and `just test` runs it alone (note 0010).
 ```rust
 fn key(b: u8) -> SecretBytes<32> { SecretBytes::from_array([b; 32]) }
 fn user_version(c: &rusqlite::Connection) -> i64 { c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap() }
@@ -648,11 +650,13 @@ fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
     assert!(!bytes.starts_with(b"SQLite format 3")); assert!(!bytes.windows(15).any(|w| w == b"CANARY-7QX2M9KA")); }
 #[cfg(unix)] #[test] fn database_file_is_private() { /* as above, on a path that did not exist: assert_private(db.parent().unwrap()) */ }
 #[test] fn wrong_key_fails_on_first_read() { /* as above, then: */ assert!(matches!(open(&db, &key(1)), Err(Error::HeaderDatabaseMismatch))); }
-#[test] fn wrong_key_child() { let Some(p) = std::env::var_os("CROESUS_TEST_DB") else { return }; assert!(open(Path::new(&p), &key(1)).is_err()); }
-#[test] fn wrong_key_prints_nothing_to_standard_error() { /* make a database with key(7) at `db` */
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "vault::db::tests::wrong_key_child", "--nocapture", "--test-threads=1"]).env("CROESUS_TEST_DB", &db).output().unwrap();
-    assert!(out.status.success()); assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed")); assert!(out.stderr.is_empty()); }
+fn log_to(c: &rusqlite::Connection, file: &Path) { let set = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();   // a new process's level, into a file
+    assert_eq!(set(&format!("PRAGMA cipher_log = '{}'", file.display())), "0"); assert_eq!(set("PRAGMA cipher_log_level = WARN"), "WARN"); }
+#[test] #[ignore = "changes SQLCipher's process-wide log settings; `just test` runs it alone"]
+fn wrong_key_prints_nothing_to_standard_error() { /* make a database with key(7) at `db`; conn = open(a second such path, &key(8)); log = a file beside it */ log_to(&conn, &log);
+    assert!(matches!(open(&db, &key(1)), Err(Error::HeaderDatabaseMismatch)));
+    conn.execute_batch(if cfg!(target_vendor = "apple") { "PRAGMA cipher_log = device;" } else { "PRAGMA cipher_log = stderr;" }).unwrap();   // closes the file: writes out its buffer
+    assert_eq!(String::from_utf8(std::fs::read(&log).unwrap()).unwrap(), ""); }
 #[test] fn every_setting_reads_back() { let text = |p: &str| conn.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, String>(0)).unwrap();
     let int = |p: &str| conn.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!([text("cipher_log_level"), text("cipher_page_size"), text("cipher_hmac_algorithm"), text("cipher_kdf_algorithm"), text("cipher_plaintext_header_size"),
@@ -661,6 +665,8 @@ fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
     /* after PRAGMA synchronous = OFF on the same connection: verify_settings is Err(Error::Database { code: SETTING_DIFFERS }) */ }
 #[test] fn migration_0001_creates_exactly_five_tables() { /* after migrate(.., &MIGRATIONS[..1], ..): the names in sqlite_master where type='table' and name not like
        'sqlite_%', sorted, are ["documents","log","secrets","settings","vault_meta"]; an INSERT into log with rows '{"a":1}' fails */ }
+#[test] fn every_migration_file_is_listed_in_order() { /* the file names in crates/core/migrations/ (env!("CARGO_MANIFEST_DIR")), sorted, are
+       format!("{:04}_{}.sql", m.number, m.name) for each m of MIGRATIONS; MIGRATIONS[i].number is i + 1 and its sql is that file's text */ }
 #[test] fn migrations_apply_once() { assert_eq!(migrate(&mut conn, MIGRATIONS, &mut |_| Ok(())).unwrap() as i64, n); assert_eq!(user_version(&conn), n);
     assert_eq!(migrate(&mut conn, MIGRATIONS, &mut |_| Ok(())).unwrap(), 0); }
 #[test] fn upgrade_calls_the_backup_hook_first_and_only_when_data_exists() { let more = one_more(); let mut calls = 0;
@@ -678,17 +684,18 @@ fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
 #[test] fn identity_cross_check() { /* conn up to date; write_identity(id seq(0x00), 1): check with seq(0x00), 1 is Ok; with seq(0x01), 1 and with seq(0x00), 2
        it is Err(Error::HeaderDatabaseMismatch) */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::db` does not compile: `cannot find function `open` in this scope` (E0425), and the same kind of error for `migrate`, `MIGRATIONS` and the other names. Once `rusqlite` is in the lock, `just audit` fails too: `licenses FAILED`, naming `sqlcipher-src` and the licences `blessing` and `WTFPL`. (To see the noise the standard-error test guards against, leave out the first pragma once: the child prints three `ERROR CORE …` lines.)
-- [ ] **Step 3: Implement the Produces list in `db.rs`, and add the licence exception.**
-  `migrate`: read `PRAGMA user_version` (= number of the last file applied); above the highest number in `list` → `DatabaseTooNew`; if it is 1 or more and at least one file is pending, call `before_upgrade` once and return its error unchanged if it fails; then for each pending file, in one transaction: `execute_batch(sql)`, `fault::point("migrate.applied_uncommitted")`, `PRAGMA user_version = <number>`, commit. `Connection::open` appears nowhere else in the workspace.
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::db` does not compile: `cannot find function `open` in this scope` (E0425), and the same kind of error for `migrate`, `MIGRATIONS` and the other names. Once `rusqlite` is in the lock, `just audit` fails too: `licenses FAILED`, naming `sqlcipher-src` and the licences `blessing` and `WTFPL`. (To see the noise the standard-error test guards against, leave out the first pragma and its line in `verify_settings` once: the ignored test fails, its log file holding three `ERROR CORE …` lines. SQLCipher buffers a log file, so the test reads it only after pointing the log elsewhere, which closes it.)
+- [x] **Step 3: Implement the Produces list in `db.rs`, add the licence exception and the line in the `justfile`.**
+  `migrate`: read `PRAGMA user_version` (= number of the last file applied); above the highest number in `list` → `DatabaseTooNew`; if it is 1 or more and at least one file is pending, call `before_upgrade` once and return its error unchanged if it fails; then for each pending file, in one transaction: `execute_batch(sql)`, `fault::point("migrate.applied_uncommitted")`, `PRAGMA user_version = <number>`, commit. `Connection::open` appears nowhere else in the workspace. `map_sqlite` also takes `SqlInputError`: `rusqlite` 0.43.0 gives a statement that SQLite refuses at a known place in its text (`CREATE TABLE` of a table that exists, as in `failed_migration_rolls_back`) in that form, not as `SqliteFailure`.
+  In the `justfile`, `test` gains, after `cargo test --locked`, the line `cargo test --locked --package croesus-core --lib -- --ignored --exact vault::db::tests::wrong_key_prints_nothing_to_standard_error`.
   In `deny.toml`, inside `[licenses]` and before the `[licenses.private]` line, add the three lines below (ran: with them `cargo deny --locked check` ends `licenses ok`). `sqlcipher-src` 420.0.0 declares `MIT AND BSD-3-Clause AND blessing AND WTFPL`: `blessing` is SQLite's own public-domain text and `WTFPL` covers the libtomcrypt files in the package, which neither a Linux nor a Mac build compiles. Neither restricts use or asks for this project's source. The exception is for this one crate; the two licences do not join the general `allow` list.
 ```toml
 exceptions = [
     { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
 ]
 ```
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::db`, then `just audit` ends `advisories ok, bans ok, licenses ok, sources ok`.
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock deny.toml crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add encrypted database with explicit settings and numbered upgrades"`
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::db` (one test ignored), then `just test`, which also runs the ignored test alone, then `just audit` ends `advisories ok, bans ok, licenses ok, sources ok`.
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock deny.toml justfile crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add encrypted database with explicit settings and numbered upgrades"`
 
 ### Task 1.5b: Settings and the log
 **Files:**
@@ -1695,7 +1702,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 8. **Design 9.3: "the previous version is kept"** (of `vault.json`). Kept as written, an old passphrase would still open the vault through the kept copy after a passphrase change (decision 11).
 9. **Design 9.6: "Restoring first snapshots the current state"** cannot be a signed backup when the present vault cannot be opened (an owner who forgot a new passphrase restores an older backup) or is damaged (the usual reason to restore). The folder is then kept whole instead (decision 24).
 10. **Plan 5.4: "Every sensitive operation in design 9.2 takes a `&Reauth` parameter"**. Rotation and restore take the passphrase or recovery key itself, because they need it to make or open wraps (decision 26).
-11. **Plan section 4, "Database noise"**: confirmed, with two additions. On a Mac SQLCipher's default log target is the system log, not standard error, so the capture test proves nothing there; reading `cipher_log_level` back does. And `sqlcipher_export` does not copy `user_version`, which upgrade tracking depends on (task 1.9 sets it by hand).
+11. **Plan section 4, "Database noise"**: confirmed, with two additions. On a Mac SQLCipher's default log target is the system log, not standard error, so the capture test proves nothing there; reading `cipher_log_level` back does. (Since task 1.5a the test points the log at a file, which works on both.) And `sqlcipher_export` does not copy `user_version`, which upgrade tracking depends on (task 1.9 sets it by hand).
 12. **Missing from plan section 4: the crate `sqlcipher-src`**, which holds the bundled database source (design 10: "The bundled source package is new and has a single owner."). Its licence text needs an exception (decision 16), and the design 9.8 check "against the upstream release" needs it named; the comparison was run while this plan was written and the files were identical (task 1.11b). On Linux the provider is the system's OpenSSL, a library no lock file pins; the Mac uses the system's CommonCrypto.
 13. **`rusqlite`'s `backup` feature** is locked in plan section 4 but nothing in this stage uses it: the copy method is `VACUUM INTO` (roadmap 1.8). Left as locked.
 14. **The strength measure is rough.** `zxcvbn` 3.1.1 scores "correct horse battery staple" 19.27 and a random 15-character string 14.48, so the floor of 15.0 passes some famous phrases and refuses some strong short ones. The owner should know before relying on it (decision 4).

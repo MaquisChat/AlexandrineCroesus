@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod db; // settings.rs, log.rs and later stages' migrations reach it
 pub mod fault;
 pub(crate) mod fsutil;
 mod header;

@@ -56,6 +56,11 @@ commit carries it.
   31/32. Parsing reports every wrong group, and the padding bits must be zero.
   `RecoveryKey::generate` returns `Result`, because the operating system's
   randomness can fail and the core must not panic.
+- **2026-12-16, task 1.5a. Database files are created private before SQLite
+  sees them**, the log level and memory wiping are set before the key, and
+  `cipher_use_hmac` is read back, not set. Reason: SQLite creates files
+  readable by others; the first two settings must already hold when the key
+  arrives.
 
 ## Why
 
@@ -69,6 +74,13 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 - A hand-written `Display` instead of `thiserror`: section 5.3 names
   `thiserror`; a test checks that every message starts with its code.
 - A floor on length alone: design 9.2 asks for a strength estimate.
+- Task 1.5a, for the standard-error test: an exception in
+  `scripts/check-net-boundary.sh` for a test that runs its own executable
+  (rejected: it loosens a guard to let a test pass); moving the test to an
+  integration test (it cannot reach `db::open`, which is crate-private);
+  keeping it among the parallel tests behind a lock (another test's `open`
+  could still read the raised level back, unless every later test that
+  opens a database took the lock too).
 
 ## What changes because of it
 
@@ -76,7 +88,8 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 `secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2; `wrap.rs`
 and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 `fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
-`recovery.rs` from task 1.4); the two
+`recovery.rs` from task 1.4; `db.rs`, `crates/core/migrations/0001_vault.sql`
+and the `test` target of the `justfile` from task 1.5a); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
 of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
 `crates/core/Cargo.toml`. The owner sees nothing yet.
@@ -271,3 +284,72 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   crates in section 4). Plan texts of 1.1a, 1.2, 1.3a, 1.3b and 1.4 describe
   the changes above; `hmac` is now first used by 1.3a. Note 0011 gained the
   two sections the format asks for.
+- 2026-12-16, task 1.5a, the plan's test `wrong_key_prints_nothing_to_standard_error`
+  could not work as written. It ran its own test executable as a child
+  (`std::process::Command`) to capture standard error, and
+  `scripts/check-net-boundary.sh`, made stricter by the stage 0 review after
+  this plan was written, refuses starting a program anywhere under
+  `crates/*/src/` (note 0006); `just guards` failed on exactly that line.
+  The guard is not loosened. The test now points SQLCipher's own log at a
+  file (`PRAGMA cipher_log = '<file>'`) and raises the level to `WARN`, the
+  level a new process starts with, then opens with a wrong key and expects
+  the file empty. Left without the first pragma (and its read-back), it fails
+  with the same three `ERROR CORE …` lines the child printed to standard
+  error. It also proves something on a Mac, where the default target is the
+  system log. SQLCipher buffers a log file, so the test reads it only after
+  pointing the log back at its default target, which closes it. Both settings
+  hold for the whole process, and another test's `open` reading the level
+  back while it is raised would fail with `database.failed code=-2`, so the
+  test is `#[ignore]` with that reason and `just test` runs it alone in its
+  own process (a new line in the `justfile`). The test `wrong_key_child` is
+  gone. The plan's Step 1 to 5 text, its Files block and problem 11 say so.
+- 2026-12-16, task 1.5a, three other corrections to the plan, each seen when
+  the tests first ran. A wrong key fails already at `PRAGMA journal_mode =
+  DELETE`, the first statement after the key that reads the file (then
+  `synchronous` and the first read), not at the first read: `open` treats
+  extended code 26 from any statement after the key as
+  `vault.header_database_mismatch`. `rusqlite` 0.43.0 reports a statement
+  that SQLite refuses at a known place in its text (`CREATE TABLE` of a table
+  that exists, as in `failed_migration_rolls_back`) as `SqlInputError`, not
+  `SqliteFailure`: `map_sqlite` gives both SQLite's extended code (the test
+  expects code 1). A new temporary folder has mode `0o755` here (`tempfile`
+  3.27.0 uses the default mode), so `database_file_is_private` failed on the
+  folder, not the file: the tests put each database in a folder made with
+  `create_private_dir`. One test was added to the plan's list:
+  `every_migration_file_is_listed_in_order` (the files in
+  `crates/core/migrations/` are exactly `MIGRATIONS`, numbered from 1, named
+  `<number>_<name>.sql`, with the same text), which is also the one reader of
+  `Migration::name`.
+- 2026-12-16, task 1.5a: `db.rs` (whole module) carries `expect(dead_code)`
+  outside test builds, because the settings, the log (1.5b) and the vault
+  functions (1.6b) are its first users, and `INTEGRITY` carries it in test
+  builds too until `verify` (1.7). Remove each when clippy reports it
+  unfulfilled. The one on `secret.rs` stays (`db.rs` uses `to_hex`, but is
+  itself unused outside tests). Measured that day: SQLCipher 4.20.0
+  community, SQLite 3.54.1, provider `openssl` (OpenSSL 3.0.13) on the cloud
+  machine.
+- 2026-12-16, task 1.5a, for the review (1.12 item 7). `rusqlite` 0.43.0 and
+  `libsqlite3-sys` 0.40.0 have no feature that wipes anything (read in their
+  manifests that day). SQLCipher's own `cipher_memory_security`, turned on
+  before the key, makes every allocation of the database library be
+  overwritten (with random bytes, not zeros) and unlocked when it is freed:
+  the copies of the SQL text, the parsed key, the page cache with decrypted
+  pages. It holds for the whole process and cannot be turned off again. The
+  key statement is written into a `Zeroizing<String>` of its final size, and
+  `rusqlite` hands it to SQLite as a pointer and length without copying it.
+  What stays: SQLCipher keeps the key and the keys it derives from it in its
+  own locked, wiped memory for as long as the connection is open, which is
+  what an unlocked vault is. `rusqlite` copies the SQL text into the
+  `SqlInputError` it returns when SQLite refuses a statement at a known
+  place; for the key statement that copy would be the key in hex, dropped
+  unwiped by `map_sqlite`. The fixed key statement is never refused that way:
+  its text cannot fail to parse, and when the `key` pragma itself fails its
+  message names no place in the text (read in the bundled source that day),
+  so `rusqlite` returns `SqliteFailure`, which holds no SQL. A note, not a
+  finding. OpenSSL's state under SQLCipher was not read. Two more points
+  for the review: `Connection::open` lets SQLite read a path starting with
+  `file:` as a URI (rusqlite's default flags include `SQLITE_OPEN_URI`); the
+  core passes the path its caller chose. And the bundled build compiles
+  SQLite with `SQLITE_ENABLE_LOAD_EXTENSION=1`; `rusqlite`'s
+  `load_extension` feature is off and SQLite keeps extension loading off on
+  every connection unless it is switched on, which nothing does.

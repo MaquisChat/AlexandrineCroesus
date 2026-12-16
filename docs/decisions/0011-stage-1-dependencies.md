@@ -18,6 +18,9 @@
   `hmac`; `sha2` in the core manifest; `blake2` through a direct line that
   exists only for that feature), and `hkdf` is removed: HKDF-SHA256 is two
   `hmac` calls. Versions are unchanged. Reason: note 0010.
+- **2026-12-16, task 1.5a. One licence exception**: `sqlcipher-src` may carry
+  `blessing` and `WTFPL` (SQLite's public-domain text; libtomcrypt files that
+  are not compiled). The general allow list is unchanged.
 
 ## Crates
 
@@ -41,6 +44,7 @@ Publication times as the crates.io index gave them on the day of the task
 | `serde_json` | 1.0.157 | 2026-12-07T03:08:15Z | Not in plan section 4 until this task. Reading and writing `vault.json`. Younger than 14 days: a security fix, excepted since note 0005 | 1.3b |
 | `time` (features `formatting`, `parsing`) | 0.3.55 | 2026-08-01T08:08:34Z | Times passed in, written and read as RFC 3339 | 1.3b |
 | `tempfile` (dev only) | 3.27.0 | 2026-03-11T00:20:04Z | Temporary folders in tests | 1.3b |
+| `rusqlite` (features `bundled-sqlcipher`, `backup`) | 0.43.0 | 2026-11-15T09:44:41Z | The encrypted database (SQLCipher 4.20.0 community, SQLite 3.54.1, bundled through `sqlcipher-src` 420.0.0) | 1.5a |
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
@@ -67,6 +71,12 @@ Task 1.3b, read in the crates.io index on 2026-12-16: `hmac` 0.13.0,
 `serde`, 1.0.229 is yanked and 1.0.230 (2026-12-08) is too young, so 1.0.228
 is the newest that qualifies. `serde_json` 1.0.157 is the newest version and
 the security exception above. Section 4's rule and the stage plan agree.
+
+Task 1.5a, read in the crates.io index on 2026-12-16: `rusqlite` 0.44.0
+(2026-12-10T13:41:03Z, with `libsqlite3-sys` 0.41.0) is too young, so 0.43.0
+is the newest that qualifies; section 4's rule and the stage plan agree.
+`sqlcipher-src` 421.0.0 (SQLCipher 4.21.0, 2026-12-01) and 422.0.0 (4.22.0,
+2026-12-16) exist, but `libsqlite3-sys` 0.40.0 asks for the 420 series.
 
 ## Task 1.1a: what the lock gained
 
@@ -197,6 +207,39 @@ to `deny.toml`.
 | argon2, chacha20poly1305, hmac, sha2, blake2 (direct) | same versions | feature `zeroize` on | as above | yes: key A, wrapping, HMAC and HKDF |
 | chacha20, digest, block-buffer | same versions | feature `zeroize` on, through the crates above | 2026-08-27, 2026-05-03, 2026-06-11 | yes: under the crates above |
 
+## Task 1.5a: what the lock gained
+
+`Cargo.lock` went from 446 packages to 455 (9 new). `cargo fetch` chose
+`hashlink` 0.12.3 (2026-12-09T10:35:48Z, too young); `just guards` printed
+one `try:` line and `cargo update -p hashlink@0.12.3 --precise 0.12.2` moved
+it back. The second run printed none. Without the exception above,
+`just audit` ended `licenses FAILED`, naming `sqlcipher-src` and the
+licences `blessing` and `WTFPL`; with it, `advisories ok, bans ok, licenses
+ok, sources ok`. `cargo audit` found no vulnerability and printed the same
+single warning as in task 1.1a (`chrono` 0.4.45, RUSTSEC-2026-0543,
+unmaintained), not silenced.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| fallible-iterator | 0.3.0 | 2023-05-22 | MIT/Apache-2.0 |
+| fallible-streaming-iterator | 0.1.9 | 2018-05-02 | MIT/Apache-2.0 |
+| hashlink | 0.12.2 | 2026-09-07 | MIT OR Apache-2.0 |
+| libsqlite3-sys | 0.40.0 | 2026-11-11 | MIT |
+| rsqlite-vfs | 0.2.0 | 2026-09-20 | MIT |
+| rusqlite | 0.43.0 | 2026-11-15 | MIT |
+| sqlcipher-src | 420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2 | 2026-10-30 | MIT AND BSD-3-Clause AND blessing AND WTFPL |
+| sqlite-wasm-rs | 0.6.3 | 2026-11-10 | MIT |
+| vcpkg | 0.2.15 | 2021-06-19 | MIT/Apache-2.0 |
+
+Already in the lock and now also used by the database: `hashbrown` 0.17.2
+and `foldhash` 0.2.0 (under `hashlink`), `bitflags` 2.13.2 and `smallvec`
+1.16.6 (under `rusqlite`), and, at build time, `cc` 1.12.0 and `pkg-config`
+0.3.34 (under `libsqlite3-sys`). `sqlite-wasm-rs` and `rsqlite-vfs` are
+`rusqlite`'s route for WebAssembly targets and `vcpkg` a build helper for
+Windows: they are in the lock, but `cargo tree` for Linux shows neither of the
+first two, and the build script calls `vcpkg` only under Microsoft's
+compiler.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -222,6 +265,14 @@ so it is vault code; note 0010 says which of its state it leaves unwiped.
 `tempfile` and the three packages under it are used by tests only. None opens
 a connection.
 
+Task 1.5a: `rusqlite`, `libsqlite3-sys` and `sqlcipher-src` hold the
+database key and every decrypted page while a vault is open, so they are
+vault code; note 0010 says what they wipe and what stays. The bundled
+SQLCipher uses the system's crypto library: OpenSSL's `libcrypto` on Linux
+(OpenSSL 3.0.13 here, which no lock file pins), CommonCrypto on a Mac; the
+libtomcrypt files in `sqlcipher-src` are compiled only for WebAssembly.
+SQLite has no network code. None opens a connection.
+
 Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
 the direct line changes no code path. Removing `hkdf` removes one crate from
 the vault code. None of the changes opens a connection.
@@ -246,5 +297,6 @@ the vault code. None of the changes opens a connection.
 ## What changes because of it
 
 The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
-`[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`, and
-the rows of `docs/plan.md` section 4. The owner sees nothing.
+`[profile.dev.package.*]` tables), `crates/core/Cargo.toml`, `Cargo.lock`,
+`deny.toml` (the exception for `sqlcipher-src`, task 1.5a), and the rows of
+`docs/plan.md` section 4. The owner sees nothing.
