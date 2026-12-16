@@ -466,7 +466,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: changing any header field makes unlock fail; an interrupted write leaves a usable header.
 - [x] **1.4 Recovery key.** `vault/recovery.rs`. 256 bits with a copying check; forgiving input.
   Proves it: round trip; one wrong character is caught and located.
-- [ ] **1.5 Encrypted database and upgrades.** `vault/db.rs`, `migrations/0001_vault.sql`. Raw key; every setting explicit and recorded; vault identifier cross-check.
+- [x] **1.5 Encrypted database and upgrades.** `vault/db.rs`, `migrations/0001_vault.sql`. Raw key; every setting explicit and recorded; vault identifier cross-check.
   Proves it: no readable header in the file; a header from another vault is refused; upgrades apply once and back up first.
 - [ ] **1.6 Create, unlock, recover, change passphrase, lock.** `vault/mod.rs`, `vault/session.rs`, `vault/lockfile.rs`. The data folder and every file in it readable by the owner only; one holder at a time; debug builds open invented vaults only; `Reauth`.
   Proves it: wrong passphrase fails; recovery forces a new passphrase and a new recovery key; after `lock` the database can be opened by another holder.

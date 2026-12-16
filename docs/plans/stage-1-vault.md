@@ -137,7 +137,7 @@ pub use swap::{repair_interrupted, Repair};
 - **No hidden clock.** Every function that needs the time takes `now: time::OffsetDateTime`. The only exceptions are the wrappers that sections 5.3 and 5.4 name without a time parameter (task 1.6b and problem 1). Spans of time in tests are `time::SignedDuration` (in `time` 0.3.55 `time::Duration` is an alias the crate says will be removed).
 - **Hashing cost in tests.** Every vault made by test code is `VaultKind::Invented` with `KdfParams::FLOOR`; keep the number of hashes per test small (one hash is about 0.13 s after task 1.2). The exception is a vault made through the `croesus` binary (1.10, 1.11a): the binary calibrates, which on the cloud machine means three hashes at `create` and about half a second for each later unlock at 262,144 KiB.
   Expect `vault_cli` to take one to two minutes and `vault_leak` about fifteen seconds in a debug build (worked out from the hash time, not measured).
-- **Test conventions.** In test code, unless a test says otherwise: `root` is a path inside a new temporary folder and does not exist yet; `paths = VaultPaths::new(&root)`; `(s, rk) = testkit::new_vault(&root)`; `r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap()`; `d = s.documents()`; `db` is a path for a database file in a new temporary folder; `conn` is a new database opened with `db::open` and brought up to date with `db::migrate(.., db::MIGRATIONS, ..)`; `other` is a second `VaultPaths` on a path that does not exist yet; `dest` is a new empty folder for backups; `backup` is the folder made by `backup::create(&s, &dest, t0())`.
+- **Test conventions.** In test code, unless a test says otherwise: `root` is a path inside a new temporary folder and does not exist yet; `paths = VaultPaths::new(&root)`; `(s, rk) = testkit::new_vault(&root)`; `r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap()`; `d = s.documents()`; `db` is a path for a database file in a new temporary folder; `conn` is a new database opened with `db::open` and brought up to date with `db::migrate(.., db::MIGRATIONS, ..)` (`testkit::up_to_date_conn()` from task 1.5b); `other` is a second `VaultPaths` on a path that does not exist yet; `dest` is a new empty folder for backups; `backup` is the folder made by `backup::create(&s, &dest, t0())`.
   A test that calls `unlock_at`, `recover_at` or `backup::restore` on the folder of `s` locks `s` first (`s.lock()`), except where the refusal `vault.in_use` is the point of the test. A `/* … */` comment inside a test states the rest of the set-up and the assertions exactly: write them out as code. Every test that arms a fault carries `#[cfg(debug_assertions)]`. Integration tests (`crates/*/tests/`) cannot see `testkit`; each defines the constants and helpers it uses at its top.
 - **Step 1 and Step 2 of every task.** Step 1 includes adding the task's `mod` and `pub use` lines to `mod.rs` and creating the new source files with the tests inside `#[cfg(test)] mod tests { use super::*; … }` and nothing else. Step 2's command then fails to compile on the names the tests use and the task has not written yet; each Step 2 names one of them.
 
@@ -700,11 +700,11 @@ exceptions = [
 ### Task 1.5b: Settings and the log
 **Files:**
 - Create: `crates/core/src/settings.rs`, `crates/core/src/log.rs`
-- Modify: `crates/core/src/lib.rs` (`pub mod log; pub mod settings;`), `docs/plan.md` (tick 1.5)
+- Modify: `crates/core/src/lib.rs` (`pub mod log; pub mod settings;`), `crates/core/src/vault/testkit.rs` (`up_to_date_conn`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.5)
 - Test: unit tests in both new files
 
 **Interfaces:**
-- Consumes: `vault::db::{open, migrate, MIGRATIONS}` and `vault::testkit::t0` (tests only).
+- Consumes: `vault::db::map_sqlite` (1.5a); in tests `vault::testkit::t0` (1.3b) and `testkit::up_to_date_conn`, which this task adds over `db::{open, migrate, MIGRATIONS}`: `SecretBytes` is private to `vault`, so tests outside it cannot make a key for `db::open` themselves.
 - Produces:
 ```rust
 // settings.rs
@@ -716,6 +716,7 @@ pub fn backup_destination(conn: &rusqlite::Connection) -> Result<Option<PathBuf>
 pub fn set_backup_destination(conn: &rusqlite::Connection, folder: &Path) -> Result<()>;
 pub fn last_backup_at(conn: &rusqlite::Connection) -> Result<Option<time::OffsetDateTime>>;   // key "last_backup_at", RFC 3339
 pub(crate) fn set_last_backup_at(conn: &rusqlite::Connection, now: time::OffsetDateTime) -> Result<()>;
+pub(crate) fn time_text(time: time::OffsetDateTime) -> Result<String>;                     // UTC to the whole second, RFC 3339, as the header writes it; log.rs uses it too
 // log.rs
 #[non_exhaustive] #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogCode { VaultCreated, PassphraseChanged, RecoveryUsed, RecoveryKeyReplaced, KeysRotated, BackupWritten, DatabaseUpgraded }
@@ -723,8 +724,11 @@ impl LogCode { pub fn as_str(&self) -> &'static str; }   // "vault.created", "va
                                                          // "vault.keys_rotated", "backup.written", "database.upgraded"
 pub fn record(conn: &rusqlite::Connection, code: LogCode, rows: &[i64]) -> Result<()>;       // section 5.3: record_at with time::OffsetDateTime::now_utc()
 pub fn record_at(conn: &rusqlite::Connection, code: LogCode, rows: &[i64], now: time::OffsetDateTime) -> Result<()>;
+// testkit.rs gains: `conn` of the test conventions, in a new temporary folder (returned, so that it lives as long as the connection),
+// opened with db::open and the key [7; 32], then db::migrate(.., db::MIGRATIONS, &mut |_| Ok(()))
+pub fn up_to_date_conn() -> (tempfile::TempDir, rusqlite::Connection);
 ```
-- [ ] **Step 1: Write the failing test** (`conn` is up to date in all three)
+- [x] **Step 1: Write the failing test** (`conn` is up to date in all of them: `let (_dir, conn) = testkit::up_to_date_conn();`)
 ```rust
 #[test] fn idle_lock_defaults_to_300() { assert_eq!(idle_lock_seconds(&conn).unwrap(), 300); set(&conn, "idle_lock_seconds", "120").unwrap(); assert_eq!(idle_lock_seconds(&conn).unwrap(), 120); }
 #[test] fn backup_settings_round_trip() { assert_eq!(backup_destination(&conn).unwrap(), None); assert_eq!(last_backup_at(&conn).unwrap(), None);
@@ -734,10 +738,25 @@ pub fn record_at(conn: &rusqlite::Connection, code: LogCode, rows: &[i64], now: 
     assert_eq!(conn.query_row("SELECT at, code, rows FROM log", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).unwrap(),
                ("2026-12-01T00:00:00Z".into(), "vault.created".into(), "[1,2]".into())); }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::` does not compile: `cannot find function `idle_lock_seconds` in this scope` (E0425), and the same kind of error for `record_at` and `LogCode`.
-- [ ] **Step 3: Implement the Produces list.** `set` is an upsert. A folder path that is not UTF-8 is refused with `Error::Io { op: "path", kind: InvalidInput }`. The setter for the idle time lives on the session (1.6b), because lengthening it needs a `&Reauth`.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::`
-- [ ] **Step 5: Commit** — `git add crates/core docs/plan.md docs/plans` then `git commit -m "Add settings and log rows in the encrypted database"`
+  Added to the plan's list by task 1.5b, one for each choice step 3 makes where the plan was silent (note 0010):
+```rust
+// settings.rs
+#[test] fn stored_values_that_do_not_fit_are_refused() { /* idle_lock_seconds stored as "60" and "1800" reads back as 60 and 1800; stored as each of "59", "1801", "0",
+       "-300", "300.0", "", "five minutes" it is Err(Error::SettingOutOfRange { key: "idle_lock_seconds" }); last_backup_at stored as "2026-12-01" is
+       Err(Error::SettingOutOfRange { key: "last_backup_at" }) */ }
+#[cfg(unix)] #[test] fn destination_that_is_not_utf8_is_refused() { /* set_backup_destination with the bytes b"/invented/\xff" is
+       Err(Error::Io { op: "path", kind: InvalidInput }); backup_destination stays None */ }
+// log.rs
+#[test] fn codes_are_stable_text() { /* as_str of the seven codes, in order, are the seven texts of the Produces list */ }
+#[test] fn record_writes_the_present_time_to_the_second() { /* record(&conn, LogCode::BackupWritten, &[]): `at` parses as RFC 3339, lies between the time before
+       (to the whole second) and after the call, and has 20 characters; code "backup.written"; rows "[]" */ }
+#[test] fn time_before_the_year_0_is_refused() { /* record_at at -0001-01-01T00:00:00Z is Err(Error::Io { op: "time", kind: InvalidInput }); the log has no row */ }
+```
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::` does not compile: `cannot find function `idle_lock_seconds` in this scope` (E0425), the same for `record_at`, `cannot find type `LogCode` in this scope` (E0433), and `unresolved import `crate::vault::testkit::up_to_date_conn`` (E0432) until step 3 adds it.
+- [x] **Step 3: Implement the Produces list.** `set` is an upsert. A folder path that is not UTF-8 is refused with `Error::Io { op: "path", kind: InvalidInput }`. The setter for the idle time lives on the session (1.6b), because lengthening it needs a `&Reauth`.
+  Where the plan was silent (note 0010): a stored `idle_lock_seconds` that is not a whole number from 60 to 1800 is `Error::SettingOutOfRange { key: "idle_lock_seconds" }`, neither clamped nor replaced by the default; a stored `last_backup_at` that is not RFC 3339 is `SettingOutOfRange { key: "last_backup_at" }`. `set_last_backup_at` and `record_at` write the time with `time_text`: in UTC to the whole second, the form of the header; a time with no RFC 3339 form (before the year 0) is `Error::Io { op: "time", kind: InvalidInput }`. `rows` is written as `[` the numbers joined by `,` `]`. `set_last_backup_at` carries `expect(dead_code)` outside test builds until task 1.8a.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core settings:: && cargo test -p croesus-core log::`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add settings and log rows in the encrypted database"`
 
 ### Task 1.6a: Locks, the staged folder swap and repair
 **Files:**

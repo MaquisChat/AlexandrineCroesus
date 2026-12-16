@@ -6,6 +6,7 @@ use time::OffsetDateTime;
 
 use super::db;
 use super::header::Header;
+use super::secret::SecretBytes;
 
 /// Invented passphrases; each scores 19.27 in `zxcvbn` 3.1.1.
 pub const P1: &str = "invented fixture passphrase only";
@@ -42,6 +43,21 @@ pub fn one_more() -> Vec<db::Migration> {
         sql: "CREATE TABLE test_upgrade(x);",
     });
     list
+}
+
+/// `conn` of the test conventions: a new database in a new temporary folder, opened with
+/// `db::open` and brought up to date with `db::MIGRATIONS`. The folder is returned so that it
+/// lives as long as the connection. Code outside `vault` cannot make the key itself, because
+/// `SecretBytes` is private to `vault`.
+pub fn up_to_date_conn() -> (tempfile::TempDir, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = db::open(
+        &dir.path().join("croesus.db"),
+        &SecretBytes::from_array([7; 32]),
+    )
+    .unwrap();
+    db::migrate(&mut conn, db::MIGRATIONS, &mut |_| Ok(())).unwrap();
+    (dir, conn)
 }
 
 /// On Unix: `dir` and every folder under it has mode `0o700`, every file `0o600`, and there is

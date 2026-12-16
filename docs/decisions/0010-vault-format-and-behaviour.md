@@ -89,7 +89,9 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 `fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
 `recovery.rs` from task 1.4; `db.rs`, `crates/core/migrations/0001_vault.sql`
-and the `test` target of the `justfile` from task 1.5a); the two
+and the `test` target of the `justfile` from task 1.5a;
+`testkit::up_to_date_conn` from task 1.5b), and `crates/core/src/settings.rs`
+and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
 of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
 `crates/core/Cargo.toml`. The owner sees nothing yet.
@@ -353,3 +355,38 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   SQLite with `SQLITE_ENABLE_LOAD_EXTENSION=1`; `rusqlite`'s
   `load_extension` feature is off and SQLite keeps extension loading off on
   every connection unless it is switched on, which nothing does.
+- 2026-12-16, task 1.5b: the tests in `settings.rs` and `log.rs` could not
+  open a database as the plan assumed. `SecretBytes` is private to `vault`
+  (`mod secret`), and both files sit outside it, so they cannot make the key
+  `db::open` takes. `testkit` gains `up_to_date_conn()`: a new temporary
+  folder and a database in it, opened with the key `[7; 32]` and brought up to
+  date with `db::MIGRATIONS` (the `conn` of the test conventions). The plan's
+  Files block, Interfaces, Step 1 and test conventions say so. The plan's
+  Step 2 said `LogCode` gives "the same kind of error" as the missing
+  functions (E0425); Rust 1.97 prints "cannot find type `LogCode` in this
+  scope" (E0433), and the missing helper `unresolved import` (E0432). The plan
+  text now says so.
+- 2026-12-16, task 1.5b, choices the plan left open, each pinned by a test
+  added to the plan's list. A stored `idle_lock_seconds` that is not a whole
+  number from 60 to 1800 is `settings.out_of_range key=idle_lock_seconds`: it
+  is neither clamped nor replaced by the default, because the idle lock is a
+  security setting and a value nothing in the program could have written
+  means something is wrong. A stored `last_backup_at` that is not RFC 3339 is
+  `settings.out_of_range key=last_backup_at`. `last_backup_at` and log rows
+  are written in UTC to the whole second, the form of the header
+  (`time_text` in `settings.rs`, which `log.rs` uses too); a time with no
+  RFC 3339 form (before the year 0) is `io.failed op=time kind=InvalidInput`,
+  the same shape as a path that is not UTF-8, so the core does not panic. A
+  log row's numbers are written as `[1,2]` by hand, not through `serde_json`,
+  so writing them cannot fail. Tests added: `settings`
+  `stored_values_that_do_not_fit_are_refused` and
+  `destination_that_is_not_utf8_is_refused`; `log` `codes_are_stable_text`,
+  `record_writes_the_present_time_to_the_second` and
+  `time_before_the_year_0_is_refused`. Removing the range check makes the
+  first fail.
+- 2026-12-16, task 1.5b: `settings::set_last_backup_at` carries
+  `expect(dead_code)` outside test builds, because backups (task 1.8a) are its
+  first user; remove it when clippy reports it unfulfilled. `db::map_sqlite`
+  is now used outside tests; the expectation on `db.rs` stays, because
+  `open`, `migrate` and the identity functions are first used by task 1.6b.
+  No dependency changed.
