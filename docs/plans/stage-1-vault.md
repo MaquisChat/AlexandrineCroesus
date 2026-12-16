@@ -465,14 +465,14 @@ A relative root of one component, such as `mac-vault`, has the parent `""`, and 
   3. The whole object is parsed strictly: an unknown, missing or wrongly typed field → `HeaderCorrupt { field: "json" }`.
   4. Each field is checked and a failure names it by its dotted name (`"kind"`, `"kdf.algorithm"`, `"kdf.version"` ≠ 19, `"kdf.salt"`, `"recovery.algorithm"`, `"wraps.passphrase.nonce"`, `"database.journal_mode"`, …) in `HeaderCorrupt { field }`: a wrong length for a hex field (16, 16, 16, 24, 48, 24, 48, 32 bytes), `key_generation` < 1, a time not in exactly the form `YYYY-MM-DDTHH:MM:SSZ`, and any `database` value other than `cipher_version` that differs from the text above.
   5. `kdf.check()` → `KdfOutOfRange`.
-- **`write_atomic`**: (1) write `vault.json.new`, flushed; point `header.new_written`. (2) If the present `vault.json` passes `from_json`, copy it to `vault.json.prev`, flushed; point `header.prev_copied`. (3) Rename `vault.json.new` over `vault.json`; point `header.renamed`. (4) `sync_dir(root)`.
+- **`write_atomic`**: (1) write `vault.json.new`, flushed; point `header.new_written`. (2) If the present `vault.json` passes `from_json`, copy it to `vault.json.prev`, flushed; point `header.prev_copied` (passed only when the copy was made). (3) Rename `vault.json.new` over `vault.json`; point `header.renamed`. (4) `sync_dir(root)`.
 - **`load`**:
   1. `vault.json` reads and passes `from_json` → `Current`.
   2. `from_json` answered `UnsupportedFormat` or `KdfOutOfRange` → that error. There is no fallback from a header this program must not use.
   3. Otherwise (`vault.json` missing, unreadable or `HeaderCorrupt`) try `vault.json.prev`: it reads and passes → `Previous`.
   4. Neither file present → `NotFound`. `vault.json` missing and the previous copy bad → the previous copy's error. Otherwise the error from `vault.json`.
   A wrong passphrase never causes a fallback: `load` uses no key. What happens to `vault.json` after an unlock from the previous copy is step 9 of `unlock_with` in task 1.6b.
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 fn json(b: &[u8]) -> serde_json::Value { serde_json::from_slice(b).unwrap() }
 const K: &[u8] = include_bytes!("testdata/header-k.json");
@@ -513,10 +513,10 @@ const K: &[u8] = include_bytes!("testdata/header-k.json");
 #[test] fn the_parent_of_a_bare_name_is_the_current_folder() {
     assert_eq!(parent_of(Path::new("mac-vault")), PathBuf::from(".")); assert_eq!(parent_of(Path::new("/x/Croesus")), PathBuf::from("/x")); sync_dir(&parent_of(Path::new("v"))).unwrap(); }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::header` does not compile: `failed to resolve: use of undeclared type `Header`` (E0433), and the same kind of error for `load`, `write_atomic` and the other names.
-- [ ] **Step 3: Implement the Produces list** as the four rules above say. Times are written with `time::format_description::well_known::Rfc3339` after `replace_nanosecond(0)`. `fault::point` uses a thread-local cell.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::header`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add vault header with integrity check and atomic write"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::header` does not compile: `cannot find type `Header` in this scope` (E0433, labelled "use of undeclared type `Header`"), and the same kind of error for `load`, `write_atomic` and the other names.
+- [x] **Step 3: Implement the Produces list** as the four rules above say. Times are written with `time::format_description::well_known::Rfc3339` after converting to UTC and `replace_nanosecond(0)` (without the conversion a time with another offset would be written in a form `from_json` refuses). `fault::point` uses a thread-local cell.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::header`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add vault header with integrity check and atomic write"`
 
 ### Task 1.4: Recovery key
 **Files:**

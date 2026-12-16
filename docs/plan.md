@@ -188,13 +188,15 @@ Nothing in this table has been run on a Mac yet.
 | `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
 | `chacha20poly1305` | =0.11.0 | 2026-06-28 | Locked and ran 2026-12-16 (task 1.3a, note 0011): XChaCha20-Poly1305 with associated data |
 | `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | `hkdf` locked and ran 2026-12-16 (task 1.3a, note 0011); `sha2` locked in stage 0 (note 0007) |
+| `hmac` | =0.13.0 | 2026-03-29 | Locked and ran 2026-12-16 (task 1.3b, note 0011): HMAC-SHA256 for the header check; the backup manifest in task 1.8a |
 | `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
 | `age` | =0.12.1 | 2026-07-14 | Ran here: encrypt to an X25519 recipient and decrypt |
 | `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
 | `zxcvbn` | =3.1.1 | 2026-04-24 | Locked and ran 2026-12-16 (task 1.1a, note 0011). 3.1.2 (2026-11-29) is old enough but not taken: the stage 1 plan's scores were measured with 3.1.1. |
 | `unicode-normalization` | =0.1.26 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
-| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | 1.0.228 / 2.0.21 / 4.6.10 / 7.5.5 / 3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); the others looked up only |
-| `time` | 0.3.55 | 2026-08-01 | Looked up only |
+| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | =1.0.228 (feature `derive`) / =2.0.21 / 4.6.10 / 7.5.5 / =3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); `serde` and `tempfile` (tests only) locked and ran 2026-12-16 (task 1.3b, note 0011); the others looked up only |
+| `serde_json` | =1.0.157 | 2026-12-07 | Locked and ran 2026-12-16 (task 1.3b, note 0011): `vault.json`. Younger than 14 days: a security fix (RUSTSEC-2026-0649, -0650, -0659), excepted since note 0005; 1.0.154, the newest older version, is refused by `just audit` |
+| `time` | =0.3.55, features `formatting`, `parsing` | 2026-08-01 | Locked and ran 2026-12-16 (task 1.3b, note 0011): RFC 3339 times in the header |
 | `csv` / `encoding_rs` / `quick-xml` / `toml` / `tar` | 1.4.0 / 0.8.44 / 0.42.0 / 0.9.8 / 0.4.46 | all before 2026-11-01 | Looked up only |
 | `cargo-deny` / `cargo-audit` | 0.22.0 / 0.23.0 | 2026-11-19 / 2026-11-10 | Prebuilt Linux binaries downloaded from each project's GitHub releases; the advisory database is reachable |
 | `react`, `react-dom` | 19.3.1 | 2026-10-14 | Ran here |
@@ -458,7 +460,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: unit tests, including two keyboard forms of the same accented passphrase.
 - [x] **1.2 Passphrase hashing.** `vault/kdf.rs`. Floor, ceiling, calibration.
   Proves it: settings below the floor or above the ceiling are refused before any hashing.
-- [ ] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
+- [x] **1.3 Wrapped keys and the header.** `vault/wrap.rs`, `vault/header.rs`. Sub-keys by label; `vault.json` written atomically with the previous generation kept.
   Proves it: changing any header field makes unlock fail; an interrupted write leaves a usable header.
 - [ ] **1.4 Recovery key.** `vault/recovery.rs`. 256 bits with a copying check; forgiving input.
   Proves it: round trip; one wrong character is caught and located.

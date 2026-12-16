@@ -38,6 +38,17 @@ commit carries it.
   data, the header's canonical bytes and the manifest's canonical bytes are
   the `lp` sequences in tasks 1.3a, 1.3b and 1.8a. Reason: no dependence on
   JSON formatting.
+- **2026-12-16, task 1.3b. Header fallback and retirement.** `vault.json.prev`
+  is used only when `vault.json` is missing, unreadable or damaged; never
+  after a wrong passphrase, and never in place of a header with a later
+  format or out-of-range hashing settings. An unlock from the previous copy
+  writes the header back. After a passphrase change, recovery or
+  recovery-key replacement the previous copy is overwritten. Reason:
+  otherwise the old passphrase would still open the vault from the kept copy.
+- **2026-12-16, task 1.3b. Failure points for tests exist only in debug
+  builds** (`cfg(debug_assertions)`), which also never open a real vault.
+  Reason: integration tests need them without a feature flag; release builds
+  carry none.
 
 ## Why
 
@@ -56,7 +67,8 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 
 `crates/core/src/error.rs` and `crates/core/src/vault/` (`mod.rs`,
 `secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2; `wrap.rs`
-and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a); the two
+and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
+`fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`. The owner sees
 nothing yet.
 
@@ -111,3 +123,36 @@ nothing yet.
   wiped: the opened data key goes from the library's buffer straight into
   `Zeroizing` (which wipes the whole allocation), and the cipher checks the
   tag before it decrypts, so a failed unwrap leaves no plain key behind.
+- 2026-12-16, task 1.3b: the plan's Step 2 quoted the compiler error for
+  the missing `Header` as "failed to resolve: use of undeclared type
+  `Header`" (E0433); Rust 1.97 prints "cannot find type `Header` in this
+  scope" (E0433) with the label "use of undeclared type `Header`". The plan
+  text now says so. Two clarifications were added to the plan text at the
+  same time: times are converted to UTC before they are written (a time with
+  another offset would be written in a form `from_json` refuses), and the
+  point `header.prev_copied` is passed only when the copy was made.
+- 2026-12-16, task 1.3b: `header.rs` (whole module) and
+  `fsutil::create_private_dir` and `fsutil::parent_of` carry
+  `expect(dead_code)` outside test builds, because the vault functions of
+  tasks 1.6a to 1.6c are their first users; `FORMAT`'s attribute is now also
+  limited to builds that are not tests, because the header's tests use it.
+  Remove each when clippy reports it unfulfilled; the ones on `wrap.rs` and
+  `secret.rs` stay. `wrap.rs` now exports `KDF_ALGORITHM`, `ARGON2_VERSION`
+  and `RECOVERY_ALGORITHM`, so the header and the associated data name the
+  algorithms from one place (the known answers are unchanged).
+  `VaultKind` gained its header text (`"real"`, `"invented"`); `VaultPaths`
+  and `Header` derive `Debug`, `Clone`, `PartialEq` and `Eq`. Two tests were
+  added to the plan's list: `retire_previous_overwrites_the_kept_copy` and
+  `testkit` `t0_is_the_time_of_the_known_set`. All the task's known answers
+  (492 canonical bytes, the header check of K) matched on the first run and
+  were also reproduced by an independent script.
+- 2026-12-16, task 1.3b, for the review (1.12 item 7): `hmac` 0.13.0 as
+  locked (default features, so its `zeroize` feature is off) does not wipe
+  its own state. Read in its source that day: `new_from_slice` leaves the
+  padded key (the header-check sub-key XOR the outer pad, 64 bytes) on the
+  stack, and the inner and outer hash states keyed with it are dropped
+  unwiped. The padded key gives the header-check sub-key, and the keyed
+  states alone are enough to forge a header check; neither opens the data
+  key. Not changed here, because the plan locks the line
+  `hmac = "=0.13.0"`; the review decides together with the findings above.
+  The sub-key itself is held in `SecretBytes` and wiped.

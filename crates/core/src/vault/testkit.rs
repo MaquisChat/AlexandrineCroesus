@@ -1,5 +1,11 @@
 //! Shared test values and helpers (test builds only).
 
+use std::path::Path;
+
+use time::OffsetDateTime;
+
+use super::header::Header;
+
 /// Invented passphrases; each scores 19.27 in `zxcvbn` 3.1.1.
 pub const P1: &str = "invented fixture passphrase only";
 pub const P2: &str = "second invented passphrase here";
@@ -16,6 +22,54 @@ pub fn seq<const N: usize>(start: u8) -> [u8; N] {
     out
 }
 
+/// 2026-12-01T00:00:00Z, the time of the known set K.
+pub fn t0() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_796_083_200).unwrap()
+}
+
+/// The header of the known set K, parsed from `testdata/header-k.json`.
+pub fn k_header() -> Header {
+    Header::from_json(include_bytes!("testdata/header-k.json")).unwrap()
+}
+
+/// On Unix: `dir` and every folder under it has mode `0o700`, every file `0o600`, and there is
+/// nothing else (no links). Elsewhere it checks nothing.
+pub fn assert_private(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(dir).unwrap();
+        assert!(meta.is_dir(), "not a folder: {}", dir.display());
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o700,
+            "folder mode: {}",
+            dir.display()
+        );
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                assert_private(&path);
+            } else {
+                assert!(
+                    meta.is_file(),
+                    "neither file nor folder: {}",
+                    path.display()
+                );
+                assert_eq!(
+                    meta.permissions().mode() & 0o777,
+                    0o600,
+                    "file mode: {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -24,5 +78,14 @@ mod tests {
     fn seq_counts_up_from_its_start() {
         assert_eq!(seq::<4>(0x10), [0x10, 0x11, 0x12, 0x13]);
         assert_eq!(seq::<3>(0xfe), [0xfe, 0xff, 0x00]);
+    }
+
+    #[test]
+    fn t0_is_the_time_of_the_known_set() {
+        assert_eq!(t0().unix_timestamp(), 1_796_083_200);
+        assert_eq!(
+            (k_header().created_at, k_header().passphrase_set_at),
+            (t0(), t0())
+        );
     }
 }

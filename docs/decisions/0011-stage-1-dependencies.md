@@ -10,6 +10,9 @@
   against plan section 4: `hmac`, `serde_json`, `libc`, each chosen under the
   14-day rule; every crate of the stage is listed in the note with its
   publication time.
+- **2026-12-16, task 1.3b. `serde_json` is locked at 1.0.157 although
+  younger than 14 days**: a security fix (RUSTSEC-2026-0649, -0650, -0659);
+  the older versions are refused by `just audit`.
 
 ## Crates
 
@@ -27,6 +30,11 @@ Publication times as the crates.io index gave them on the day of the task
 | `libc` | 0.2.191 | 2026-10-16T22:56:46Z | Not in plan section 4 until this task. Physical memory size (`sysconf`); the core-file limit (task 1.10) | 1.2 |
 | `chacha20poly1305` | 0.11.0 | 2026-06-28T17:41:38Z | Wrapping the data key (XChaCha20-Poly1305 with associated data) | 1.3a |
 | `hkdf` | 0.13.0 | 2026-03-30T14:36:50Z | Sub-keys of the data key; key B from the recovery key (HKDF-SHA256) | 1.3a |
+| `hmac` | 0.13.0 | 2026-03-29T23:19:21Z | Not in plan section 4 until this task. HMAC-SHA256 for the header check (and the backup manifest, task 1.8a) | 1.3b |
+| `serde` (feature `derive`) | 1.0.228 | 2025-09-27T16:51:35Z | The header's structure (and the manifest's, task 1.8a) | 1.3b |
+| `serde_json` | 1.0.157 | 2026-12-07T03:08:15Z | Not in plan section 4 until this task. Reading and writing `vault.json`. Younger than 14 days: a security fix, excepted since note 0005 | 1.3b |
+| `time` (features `formatting`, `parsing`) | 0.3.55 | 2026-08-01T08:08:34Z | Times passed in, written and read as RFC 3339 | 1.3b |
+| `tempfile` (dev only) | 3.27.0 | 2026-03-11T00:20:04Z | Temporary folders in tests | 1.3b |
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
@@ -46,6 +54,12 @@ change with its own note.
 Task 1.3a, read in the crates.io index on 2026-12-16: `chacha20poly1305`
 0.11.0 and `hkdf` 0.13.0 are the newest versions of each (only release
 candidates came before them), so section 4's rule and the stage plan agree.
+
+Task 1.3b, read in the crates.io index on 2026-12-16: `hmac` 0.13.0,
+`time` 0.3.55 and `tempfile` 3.27.0 are the newest versions of each; for
+`serde`, 1.0.229 is yanked and 1.0.230 (2026-12-08) is too young, so 1.0.228
+is the newest that qualifies. `serde_json` 1.0.157 is the newest version and
+the security exception above. Section 4's rule and the stage plan agree.
 
 ## Task 1.1a: what the lock gained
 
@@ -131,6 +145,32 @@ stage plan names for task 1.3b, which will only add its line.
 task 1.1a (`chrono` 0.4.45, RUSTSEC-2026-0543, unmaintained), not silenced.
 No licence was added to `deny.toml`.
 
+## Task 1.3b: what the lock gained
+
+`Cargo.lock` went from 443 packages to 447 (4 new, all under `tempfile`,
+which only tests use). `hmac` 0.13.0 (through `hkdf`), `serde` 1.0.228,
+`serde_json` 1.0.157 and `time` 0.3.55 were already in the lock at the
+versions the plan names; the core now uses them directly. `cargo fetch`
+chose nothing younger than 14 days apart from `serde_json` 1.0.157, which
+was already there: `just guards` printed no `try:` line and no version was
+moved back. `serde_json` 1.0.157 (2026-12-07) stays excepted by the line
+`cargo serde_json 1.0.157 0005` in `young-versions.txt`; read in the
+advisory database that day: RUSTSEC-2026-0649 and -0650 are patched in
+1.0.157 and RUSTSEC-2026-0659 in 1.0.156, so 1.0.154, the newest version
+older than 14 days, is refused.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| errno | 0.3.15 | 2026-11-12 | MIT OR Apache-2.0 |
+| linux-raw-sys | 0.12.1 | 2025-12-23 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| rustix | 1.1.6 | 2026-10-27 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| tempfile | 3.27.0 | 2026-03-11 | MIT OR Apache-2.0 |
+
+`just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed the same single warning as in
+task 1.1a (`chrono` 0.4.45, RUSTSEC-2026-0543, unmaintained), not silenced.
+No licence was added to `deny.toml`.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -148,3 +188,10 @@ Task 1.3a: `chacha20poly1305` (with `aead`, `cipher`, `inout`, `poly1305`,
 (with `hmac`) turns the data key into sub-keys and the recovery key into key
 B, so both are vault code; note 0010 says which of their state they leave
 unwiped. None opens a connection.
+
+Task 1.3b: `hmac` computes the header check under a sub-key of the data key,
+so it is vault code; note 0010 says which of its state it leaves unwiped.
+`serde` and `serde_json` read and write `vault.json`, which holds no secret
+(the wrapped keys are ciphertext); `time` reads and writes its times.
+`tempfile` and the three packages under it are used by tests only. None opens
+a connection.

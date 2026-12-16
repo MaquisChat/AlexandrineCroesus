@@ -1,0 +1,10 @@
+{ "format": 1, "vault_id": "000102030405060708090a0b0c0d0e0f", "kind": "invented", "key_generation": 1,
+  "created_at": "2026-12-01T00:00:00Z", "passphrase_set_at": "2026-12-01T00:00:00Z",
+  "kdf": { "algorithm": "argon2id", "version": 19, "memory_kib": 65536, "passes": 3, "lanes": 4, "salt": "101112131415161718191a1b1c1d1e1f" },
+  "recovery": { "algorithm": "hkdf-sha256", "salt": "202122232425262728292a2b2c2d2e2f" },
+  "wraps": { "passphrase": { "nonce": "808182838485868788898a8b8c8d8e8f9091929394959697", "ciphertext": "3d7fd4b86f3fb4726161ebd55be725bae185ad5ad07c6364fd0d09732623a62bfa44b39427a9f4697830a9995a279edb" },
+             "recovery": { "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7", "ciphertext": "9af724de873629c2f9f6549e64a3ec8bd1efb7caccca14942a56d9a473e87078ea4eb277cee16bb77c82613554818f6a" } },
+  "database": { "cipher_version": "4.20.0 community", "cipher_page_size": 4096, "cipher_hmac_algorithm": "HMAC_SHA512", "cipher_kdf_algorithm": "PBKDF2_HMAC_SHA512",
+                "cipher_plaintext_header_size": 0, "cipher_memory_security": "ON", "temp_store": "MEMORY", "secure_delete": "ON", "foreign_keys": "ON",
+                "journal_mode": "DELETE", "synchronous": "FULL" },
+  "header_check": "edd1be66bca61a12b289e2323c19adf9487d4a5c37d51ed785facb542ca18b25" }

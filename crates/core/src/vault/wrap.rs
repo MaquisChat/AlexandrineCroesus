@@ -26,8 +26,12 @@ const RECOVERY_WRAP_LABEL: &[u8] = b"croesus/v1/recovery-wrap";
 /// Which of the two wraps: the passphrase's (key A) or the recovery key's (key B).
 const BY_PASSPHRASE: u8 = 0x01;
 const BY_RECOVERY_KEY: u8 = 0x02;
+/// The hashing that turns the passphrase into key A, as the header and the associated data name it.
+pub(crate) const KDF_ALGORITHM: &str = "argon2id";
 /// Argon2 version 0x13, the only one used.
-const ARGON2_VERSION: u32 = 19;
+pub(crate) const ARGON2_VERSION: u32 = 19;
+/// How the recovery key becomes key B, as the header and the associated data name it.
+pub(crate) const RECOVERY_ALGORITHM: &str = "hkdf-sha256";
 
 /// Appends `field` to `out` with its length in front, as 4 big-endian bytes.
 pub(crate) fn lp(out: &mut Vec<u8>, field: &[u8]) {
@@ -86,7 +90,7 @@ pub(crate) fn aad_passphrase(
     salt: &[u8; 16],
 ) -> Vec<u8> {
     let mut out = aad_start(format, id, kind, BY_PASSPHRASE);
-    lp(&mut out, b"argon2id");
+    lp(&mut out, KDF_ALGORITHM.as_bytes());
     lp(&mut out, &ARGON2_VERSION.to_be_bytes());
     lp(&mut out, &kdf.memory_kib.to_be_bytes());
     lp(&mut out, &kdf.passes.to_be_bytes());
@@ -99,7 +103,7 @@ pub(crate) fn aad_passphrase(
 /// recovery key becomes key B. 120 bytes.
 pub(crate) fn aad_recovery(format: u32, id: &VaultId, kind: VaultKind, salt: &[u8; 16]) -> Vec<u8> {
     let mut out = aad_start(format, id, kind, BY_RECOVERY_KEY);
-    lp(&mut out, b"hkdf-sha256");
+    lp(&mut out, RECOVERY_ALGORITHM.as_bytes());
     lp(&mut out, RECOVERY_WRAP_LABEL);
     lp(&mut out, salt);
     out
