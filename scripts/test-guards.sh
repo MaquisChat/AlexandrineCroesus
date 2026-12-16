@@ -103,5 +103,13 @@ fresh_repo; git_q update-ref refs/remotes/origin/main HEAD; expect_pass decision
 fresh_repo; git_q update-ref refs/remotes/origin/main HEAD; expect_fail decision-default-branch-rewritten check-decision-note.sh "$gone"
 unset CROESUS_DEFAULT_BRANCH
 branch_off_main; expect_fail decision-unknown-base-and-no-default-branch check-decision-note.sh "$zero"
+# --- deny.toml: the ban list that `just audit` enforces
+plant_crate() {  # an empty local crate called $1, added to crates/$2 under the manifest table $3
+  mkdir -p "$repo/vendor/$1/src"; printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n' "$1" > "$repo/vendor/$1/Cargo.toml"; : > "$repo/vendor/$1/src/lib.rs"
+  printf '\n[%s]\n%s = { path = "../../vendor/%s" }\n' "$3" "$1" "$1" >> "$repo/crates/$2/Cargo.toml"; (cd "$repo" && cargo generate-lockfile --offline -q)
+}
+fresh_repo; cp "$here/../deny.toml" "$repo/"; expect_status audit-no-banned-crate 0 cargo deny --locked --offline check bans
+fresh_repo; cp "$here/../deny.toml" "$repo/"; plant_crate harmless cli dependencies; expect_status audit-unbanned-crate-is-accepted 0 cargo deny --locked --offline check bans
+fresh_repo; cp "$here/../deny.toml" "$repo/"; plant_crate ureq cli dependencies; expect_status audit-banned-crate-is-refused 2 cargo deny --locked --offline check bans
 if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
 echo "test-guards: every guard passes on a clean tree and fails on its planted violation"

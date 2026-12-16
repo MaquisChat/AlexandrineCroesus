@@ -694,7 +694,7 @@ One more test sits in `tree.rs`: `readme_ends_with_exactly_one_line_feed` (the R
 - Consumes: `cargo-deny` 0.22.0 and `cargo-audit` 0.23.0 (0.2); `plant_crate` (0.5c).
 - Produces: `deny.toml`; target `just audit`; harness helper `expect_status NAME STATUS COMMAND…`.
 
-- [ ] **Step 1: Write the check.** Add to the `justfile`:
+- [x] **Step 1: Write the check.** Add to the `justfile`:
 ```just
 # Known vulnerabilities, licences, banned crates, crate sources.
 audit:
@@ -708,8 +708,8 @@ expect_status() { local name="$1" want="$2" status=0; shift 2; ( cd "$repo" && C
 fresh_repo; cp "$here/../deny.toml" "$repo/"; expect_status audit-no-banned-crate 0 cargo deny --locked --offline check bans
 fresh_repo; cp "$here/../deny.toml" "$repo/"; plant_crate ureq cli dependencies; expect_status audit-banned-crate-is-refused 2 cargo deny --locked --offline check bans
 ```
-- [ ] **Step 2: Run it and see it fail** — `just audit`. Expected: with no `deny.toml`, cargo-deny uses its defaults, under which no licence is allowed; the last line is `advisories ok, bans ok, licenses FAILED, sources ok`. `just guards` stops at `cp: cannot stat` for `deny.toml`.
-- [ ] **Step 3: Write `deny.toml`** (ran: all four checks pass with this text on the 2026-12-11 lock).
+- [x] **Step 2: Run it and see it fail** — `just audit`. Expected: with no `deny.toml`, cargo-deny uses its defaults, under which no licence is allowed; the last line is `advisories ok, bans ok, licenses FAILED, sources ok`. `just guards` stops at `cp: cannot stat` for `deny.toml`.
+- [x] **Step 3: Write `deny.toml`** (ran: all four checks pass with this text on the 2026-12-11 lock).
 ```toml
 # What `just audit` enforces. Changing this file needs a note in docs/decisions/.
 [graph]
@@ -745,8 +745,8 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
 ```
 The licence list must be what your lock needs and nothing more. Run `cargo deny --locked list` to see which crates use which licence; remove from `allow` any licence cargo-deny reports as an `unmatched license allowance`; add one only after reading what it permits, and name it in the note with the crates that need it. Do not add a licence that restricts use or requires publishing this project's source without asking the owner first.
-- [ ] **Step 4: Run it and see it pass** — `just audit`: `advisories ok, bans ok, licenses ok, sources ok`, then `cargo audit` exits 0. It may list warnings such as an unmaintained crate (on 2026-12-11: one, in a crate no target of ours compiles); warnings do not fail it. Copy each warning into the progress log. `just guards`: two `ok   audit-…` lines. Add `audit` after `guards` in the `justfile`'s `ci` line and run `just ci`.
-- [ ] **Step 5: Commit.** Write `docs/decisions/0006-guards-and-audit-policy.md`: decisions D12 to D15, and each allowed licence with the crates that need it. Tick 0.5. Then `git add deny.toml justfile scripts/test-guards.sh docs/decisions/0006-guards-and-audit-policy.md docs/plan.md` and `git commit -m "Add the dependency audit: advisories, licences, banned crates, sources"`.
+- [x] **Step 4: Run it and see it pass** — `just audit`: `advisories ok, bans ok, licenses ok, sources ok`, then `cargo audit` exits 0. It may list warnings such as an unmaintained crate (on 2026-12-11: one, in a crate no target of ours compiles); warnings do not fail it. Copy each warning into the progress log. `just guards`: two `ok   audit-…` lines. Add `audit` after `guards` in the `justfile`'s `ci` line and run `just ci`.
+- [x] **Step 5: Commit.** Write `docs/decisions/0006-guards-and-audit-policy.md`: decisions D12 to D15, and each allowed licence with the crates that need it. Tick 0.5 once 0.5c is also done. Then `git add deny.toml justfile scripts/test-guards.sh docs/decisions/0006-guards-and-audit-policy.md docs/plan.md` and `git commit -m "Add the dependency audit: advisories, licences, banned crates, sources"`.
 
 ### Task 0.7: Checks on every push
 **Files:**
@@ -1032,7 +1032,7 @@ Each is written so it can be copied into the decision note named in brackets, wi
 - **D10 [0005].** The placeholder icon is one flat colour, drawn by a short Node script kept in `scripts/`, so no picture of unknown origin enters the repository. Stage 3 replaces it.
 - **D11 [0009].** The Mac build is universal (Apple and Intel chips), minimum macOS 11.0, signed without a certificate, on the named machine `macos-26`. Why universal: the owner's Mac model is not known yet (owner question 4).
 - **D12 [0006].** `check-no-real-data.sh` also looks at files not yet committed, compares extensions without regard to case, and expects one manifest line per file. `fixtures/README.md` is written by the generator so that "every file under `fixtures/`" holds without exception.
-- **D13 [0006].** `check-decision-note.sh` compares the base with the working tree, takes the base from its argument, then `CROESUS_BASE`, then `HEAD~1`, falls back to `HEAD~1` when the base is not a commit it can see, counts only `docs/decisions/NNNN-*.md` as a note, and turns rename detection off.
+- **D13 [0006].** `check-decision-note.sh` compares the base with the working tree, takes the base from its argument, then `CROESUS_BASE`, then `HEAD~1`, when the base is not a commit it can see compares with where the branch left `origin/$CROESUS_DEFAULT_BRANCH` and fails if it cannot find that point (changed while building 0.5b; see note 0006), counts only `docs/decisions/NNNN-*.md` as a note, and turns rename detection off.
 - **D14 [0006].** `check-net-boundary.sh` also fails when `croesus-core` or `croesus-cli` depends on `tauri`, `tauri-build`, `wry` or `tao` (plan 5.1: "No Tauri, no window code").
 - **D15 [0006].** `cargo audit` fails on vulnerabilities and not on warnings; warnings are copied into the progress log. `cargo deny`: withdrawn versions are refused, several versions of one crate are allowed, wildcard requirements are refused except for the workspace's own path crates, crates come only from crates.io, and the workspace's own unpublished crates are exempt from the licence check.
 - **D16 [0007].** Generator: SplitMix64, a multiply-and-shift bounded draw, one stream per file seeded from `SEED` and the FNV-1a hash of the file's path, so adding a file never changes another. Seed `0x0043_524F_4553_5553`. Name tables and the sample file as in task 0.6. No dependency but `sha2`; JSON written as text. Flags parsed by hand.

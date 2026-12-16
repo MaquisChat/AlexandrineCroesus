@@ -35,6 +35,36 @@ three and `.devcontainer/` go beyond `docs/plan.md` section 1: weakening a
 guard, or changing what the build container installs, should leave a trace
 as much as changing a lock file does.
 
+**Audit (`deny.toml` and `just audit`, task 0.5d).** `just audit` runs
+`cargo deny --locked check` and then `cargo audit`, and is part of `just ci`.
+
+- *Advisories.* A known vulnerability fails both tools. A yanked (withdrawn)
+  version fails. An advisory that a crate is unsound fails wherever the crate
+  sits in the graph (`unsound = "all"`); one that a crate is unmaintained fails
+  only for crates the workspace names directly (`unmaintained = "workspace"`),
+  because an unmaintained crate deep in Tauri's graph is not ours to replace.
+  `cargo audit` fails on vulnerabilities, not on warnings; each warning it
+  prints is copied into the progress log. On 2026-12-16 it printed none.
+- *Licences.* Only `MIT` and `Apache-2.0` are allowed, because those are the
+  only ones the lock uses: every one of its ten outside crates (sha2,
+  block-buffer, cfg-if, const-oid, cpufeatures, crypto-common, digest,
+  hybrid-array, libc, typenum) offers both. The plan listed five more
+  (`Apache-2.0 WITH LLVM-exception`, `BSD-3-Clause`, `MPL-2.0`, `Unicode-3.0`,
+  `Zlib`) for the app shell's graph; each is added, with the crates that need
+  it, when task 0.4 brings that graph in. The workspace's own crates are not
+  published and are exempt.
+- *Bans.* Ten networking crates are refused anywhere in the graph (reqwest,
+  hyper, ureq, curl, isahc, attohttpc, surf, minreq, tungstenite,
+  native-tls). Stage 4 lifts exactly one, with a note, for `core::net`.
+  Wildcard version requirements are refused except for the workspace's own
+  path crates. Several versions of one crate are allowed.
+- *Sources.* Crates come only from crates.io; no other registry, no git.
+- *Targets.* The graph is judged for Linux x86-64 and both kinds of Mac.
+
+The guard harness proves the ban list three ways: the real `deny.toml` passes
+on a clean invented workspace, passes with an invented crate that is not
+banned, and fails with an invented crate called `ureq`.
+
 ## Why
 
 The guards exist because the repository is public and the rules in
@@ -45,6 +75,10 @@ silently protects little.
 
 - Falling back to `HEAD~1` when the base is unknown: on the first push of a
   new branch it would check only the last commit.
+- Keeping the plan's seven-licence list now: an allowance nothing uses is a
+  door left open for the next crate, and cargo-deny warns about it.
+- `unmaintained = "all"`: it would fail the build on advisories about crates
+  deep in the window toolkit's graph that no one here can replace.
 
 ## What changes because of it
 

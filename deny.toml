@@ -1,0 +1,39 @@
+# What `just audit` enforces. Changing this file needs a note in docs/decisions/.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "all"
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.93
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { crate = "reqwest", reason = "only core::net may open a connection; stage 4 adds the one client with a decision note" },
+    { crate = "hyper", reason = "networking library outside core::net" },
+    { crate = "ureq", reason = "networking library outside core::net" },
+    { crate = "curl", reason = "networking library outside core::net" },
+    { crate = "isahc", reason = "networking library outside core::net" },
+    { crate = "attohttpc", reason = "networking library outside core::net" },
+    { crate = "surf", reason = "networking library outside core::net" },
+    { crate = "minreq", reason = "networking library outside core::net" },
+    { crate = "tungstenite", reason = "networking library outside core::net" },
+    { crate = "native-tls", reason = "networking library outside core::net" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

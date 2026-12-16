@@ -57,6 +57,11 @@ guards: ui-build
 lock-report:
     @env -u CROESUS_AGE_CUTOFF -u CROESUS_INDEX_DIR -u CROESUS_NPM_DIR bash scripts/check-lock-age.sh --list
 
+# Known vulnerabilities, licences, banned crates, crate sources.
+audit:
+    cargo deny --locked check
+    cargo audit
+
 # Regenerate fixtures/ from the fixed seed.
 fixtures:
     cargo run --locked --quiet --package croesus-fixturegen -- --out fixtures
@@ -70,8 +75,8 @@ fixtures-check:
     cargo run --locked --quiet --package croesus-fixturegen -- --out "$tmp"
     diff -r "$tmp" fixtures
 
-# What runs on every push. (audit joins in task 0.5d.)
-ci: lint test guards fixtures-check
+# What runs on every push.
+ci: lint test guards audit fixtures-check
 
 [private]
 ui-build:
