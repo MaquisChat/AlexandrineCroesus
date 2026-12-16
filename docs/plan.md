@@ -470,7 +470,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: no readable header in the file; a header from another vault is refused; upgrades apply once and back up first.
 - [x] **1.6 Create, unlock, recover, change passphrase, lock.** `vault/mod.rs`, `vault/session.rs`, `vault/lockfile.rs`. The data folder and every file in it readable by the owner only; one holder at a time; debug builds open invented vaults only; `Reauth`.
   Proves it: wrong passphrase fails; recovery forces a new passphrase and a new recovery key; after `lock` the database can be opened by another holder.
-- [ ] **1.7 Document store.** `vault/documents.rs`. One `age` file per document under a document key kept in the database; each file tied to its record.
+- [x] **1.7 Document store.** `vault/documents.rs`. One `age` file per document under a document key kept in the database; each file tied to its record.
   Proves it: round trip; a swapped or altered file is refused.
 - [ ] **1.8 Backup and restore.** `vault/backup.rs`. Self-contained snapshot with header, the database copied with `VACUUM INTO` (checked on 2026-12-11 to give an encrypted copy); verified after writing; restore snapshots the present state first.
   Proves it: restore into an empty folder reproduces the vault; a damaged backup is refused; no marker string appears in a backup.

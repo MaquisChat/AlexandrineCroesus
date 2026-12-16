@@ -32,12 +32,14 @@ mod swap;
 pub(crate) mod testkit;
 mod wrap;
 
+pub use documents::{DocumentId, DocumentStore};
 pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
 pub use recovery::RecoveryKey;
 pub use session::{
     EARLIER_COPIES_WARNING, PassphraseChanged, REAUTH_FRESH_SECONDS, Reauth, VaultSession,
+    VerifyReport,
 };
 pub use swap::{Repair, repair_interrupted};
 
@@ -346,7 +348,9 @@ pub fn unlock_at(
 /// 7. key A, the passphrase wrap (`WrongPassphrase`), the header check (`HeaderTampered`);
 /// 8. the database: there must be one (`HeaderDatabaseMismatch`, and none is created); opened
 ///    with its sub-key, upgraded (task 1.8b gives the hook a backup), its identity checked;
-/// 9. the header upkeep (`header_upkeep`).
+/// 9. the header upkeep (`header_upkeep`);
+/// 10. the files in `vault/` that no row names are removed
+///     (`session.documents().sweep_orphans()`): what an interrupted `put` left behind.
 pub(crate) fn unlock_with(
     paths: &VaultPaths,
     passphrase: &Passphrase,
@@ -373,14 +377,9 @@ pub(crate) fn unlock_with(
     let conn = open_database(paths, &found, &data_key, migrations)?;
     header_upkeep(paths, &found, source)?;
 
-    Ok(VaultSession::new(
-        conn,
-        data_key,
-        found,
-        source,
-        paths.clone(),
-        vault_lock,
-    ))
+    let session = VaultSession::new(conn, data_key, found, source, paths.clone(), vault_lock);
+    session.documents().sweep_orphans()?;
+    Ok(session)
 }
 
 /// Steps 1 to 6 of `unlock_with`: the vault's own lock, held, and the header with the file it
@@ -440,8 +439,6 @@ fn open_database(
 /// - loaded from `vault.json`, and `vault.json.prev` exists with other bytes:
 ///   `header::retire_previous`. This finishes a header change cut off right after its rename,
 ///   whose kept copy may still hold the old wraps.
-///
-/// Task 1.7 adds step 10 after it.
 fn header_upkeep(paths: &VaultPaths, found: &Header, source: HeaderSource) -> Result<()> {
     match source {
         HeaderSource::Previous => header::write_atomic(paths, found),
@@ -485,6 +482,8 @@ pub fn recover(
 /// 6. nothing that can fail: the change is done, and its new recovery key must reach the
 ///    caller. Step 9 of `unlock_with` has nothing to do for the header just written (the
 ///    pattern retired the kept copy, or left it to the next unlock), so it is not run.
+///    Step 10 is run after the change, and its error is not returned: the next unlock sweeps
+///    again.
 ///
 /// The key generation does not change. The session reports the file the header was first
 /// loaded from, as `unlock` does. An error is returned only while the old header is still in
@@ -553,6 +552,8 @@ pub fn recover_at(
     )?;
 
     let session = VaultSession::new(conn, data_key, written, source, paths.clone(), vault_lock);
+    // Not returned (step 6): the change is done.
+    let _ = session.documents().sweep_orphans();
     Ok((session, recovery_key))
 }
 

@@ -21,6 +21,7 @@ pub const ALL_POINTS: &[&str] = &[
     "swap.new_renamed",
     "swap.committed",
     "create.staged_built",
+    "document.file_written",
 ];
 
 #[cfg(debug_assertions)]

@@ -84,6 +84,11 @@ commit carries it.
 - **2026-12-16, task 1.6c. `replace_recovery_key` is added.** Reason: design
   9.2 lists replacing the recovery key among the actions that need the
   passphrase again, and no roadmap task names it.
+- **2026-12-16, task 1.7. Document ids** come from `AUTOINCREMENT` and are
+  reserved inside the transaction before the file is written; the document
+  key is read from the database per operation; `put` opens its own
+  transaction and must be called with none open. Reason: the id must be
+  inside the file before the row exists; nothing extra to wipe at lock.
 
 ## Why
 
@@ -122,7 +127,11 @@ task 1.6a; `session.rs`, `documents.rs` (the document key only),
 `recover`, `recover_at`, `test_recovery_key` and the second half of
 `unlock_with`'s step 9 in `mod.rs`, and `change_passphrase`,
 `replace_recovery_key`, `replace_header`, `PassphraseChanged` and
-`EARLIER_COPIES_WARNING` in `session.rs` from task 1.6c),
+`EARLIER_COPIES_WARNING` in `session.rs` from task 1.6c; the document store
+in `documents.rs` (`DocumentId`, `DocumentStore`, `MAGIC`, `seal_document`,
+`open_document`), `VaultSession::documents`, `verify` and `VerifyReport` in
+`session.rs`, step 10 of `unlock_with` and the sweep in `recover_at` in
+`mod.rs`, and the point `document.file_written` from task 1.7),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -691,3 +700,70 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `Zeroize`, so wiping that list needs unsafe code or another interface
   (indices in a `Zeroizing<Vec<u16>>`); the review decides. The list of
   7,776 words is public and needs no wiping.
+- 2026-12-16, task 1.7: the plan's Step 2 named E0599 for `documents` and
+  "cannot find type `DocumentId` in this scope". Rust 1.97 gives E0599 ("no
+  method named `documents` found for struct `session::VaultSession` in the
+  current scope") for `documents` and `verify`, and `unresolved imports`
+  (E0432) for `DocumentId`, `DocumentStore` and `VerifyReport` in the two
+  `pub use` lines; a name whose import failed raises no second error in the
+  tests, which import `crate::vault::*`. The plan text now says so.
+- 2026-12-16, task 1.7, choices the plan left open, each in the plan's text
+  now. `put` checks `now` with `settings::time_text` in step 1, as
+  `create_at` does, so a time with no RFC 3339 form is `io.failed op=time`
+  before any file is written (no test: the other checks of `now` are pinned
+  in 1.6b and 1.6c). `get` and `verify_all` also refuse, as
+  `document.corrupt`, a row whose `vault_file` is not 32 lower-case hex
+  digits and `.age` (a row cannot make the store read a file outside
+  `vault/`) or whose `byte_len` differs from the decrypted content; the
+  test `a_row_that_does_not_fit_its_file_is_refused` is added to the plan's
+  list, and removing either check makes it fail (checked). The swapped-files
+  test stores two contents of the same length, so that only the id inside
+  the file can refuse them; removing the id check makes it fail (checked). A
+  `document-key` row that is missing, not a blob or not UTF-8 is
+  `database.failed code=-3` (`INTEGRITY`), and so is a key `seal_document`
+  cannot parse; `open_document` gives `document.corrupt` for it, as the plan
+  says of any failure there. A failure inside `age` while sealing (it cannot
+  happen with one X25519 recipient writing to memory) is `io.failed
+  op=seal_document`. `sweep_orphans` leaves folders alone, and a missing
+  `vault/` holds nothing to remove (`Ok(0)`), so a vault that lost its empty
+  `vault/` still opens; `put` then fails with `io.failed op=open`.
+  `verify` runs `PRAGMA cipher_integrity_check` first: seen with SQLCipher
+  4.20.0, it names a page whose check fails in a row ("HMAC verification
+  failed for page 13"), where `integrity_check`, the plan's first, stops at
+  that page with SQLite's own code 11, so a damaged page came back as
+  `database.failed code=11` and not `code=-3` as the plan intends. The test
+  `verify_finds_a_damaged_page` is added; with the plan's order it fails
+  (checked). Removing step 10 from `unlock_with` makes the two sweep tests
+  fail (checked).
+- 2026-12-16, task 1.7: `db::INTEGRITY` lost its `expect(dead_code)`, as
+  `verify` uses it. The test helper `rows` serves only the test that arms a
+  fault and carries `#[cfg(debug_assertions)]`, so the core's tests build in
+  release too. `git grep -n "allow(deprecated)" crates` still prints one line:
+  `Identity::to_public` returns the deprecated `x25519::Recipient` but names
+  no deprecated item in our code, and gives no warning. Clippy is clean with
+  and without test targets, in debug and in release. No dependency changed.
+  `fault::ALL_POINTS` now holds 10 points. Not run on a Mac: nothing new
+  beyond the file write and folder flush of tasks 1.3b and 1.6a.
+- 2026-12-16, task 1.7, for the review (1.12 item 7). The document key is
+  read from SQLite's own memory (wiped by `cipher_memory_security`) straight
+  into a `Zeroizing<String>` of its exact size, parsed into an
+  `x25519::Identity` (whose `StaticSecret` is wiped on drop, `x25519-dalek`'s
+  `zeroize` feature being on), and both are dropped when the operation ends.
+  `age` keeps the file key, the header MAC key and the payload key in wiped
+  buffers, wipes each plaintext chunk it buffers, and its `ChaCha20Poly1305`
+  is the one locked with `zeroize`. `open_document` reads the plaintext into
+  a `Zeroizing<Vec<u8>>` the size of the ciphertext, which never moves, and
+  takes the 16-byte prefix off in place; the caller gets it wiped on drop.
+  What stays (read in the sources that day): `Identity::from_str` makes the
+  key's 32 bytes as an array and passes it by value to `StaticSecret::from`,
+  a stack copy that reveals the document key, once per operation; the scalar
+  arithmetic inside `x25519-dalek` (`to_public`, the shared secret) leaves
+  its own stack copies; `age` derives the per-file keys with `hkdf` 0.13.0,
+  which has no `zeroize` feature, so the pseudo-random key of each
+  derivation stays on the stack (each reveals at most one document's
+  content). Also:
+  `age` draws the file key, the nonce and the ephemeral key with
+  `UnwrapErr(SysRng)`, which panics if the operating system's randomness
+  fails, so `put` can panic where the core's own draws return
+  `system.random_unavailable` (as recorded for `Identity::generate` in
+  1.6b). The review decides.

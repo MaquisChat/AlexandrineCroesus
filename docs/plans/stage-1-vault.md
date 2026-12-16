@@ -909,7 +909,7 @@ When the root was absent, the rename of the staged folder into place is itself t
 7. `derive_key_a`; `wrap::unwrap` with `aad_passphrase` (`None` → `WrongPassphrase`); `verify_check` (`HeaderTampered`).
 8. `croesus.db` missing → `HeaderDatabaseMismatch`, and no empty database is made in its place. `db::open` with the database sub-key; `db::migrate(&mut conn, migrations, &mut |_| Err(Error::UpgradeNeedsBackup))` (task 1.8b replaces this hook; with one migration file it cannot fire); `db::check_identity(id, key_generation)`.
 9. Header upkeep. When the header came from `Previous`: `header::write_atomic(paths, &header)`, which puts the header just verified in place of the damaged `vault.json`; the session still reports `HeaderSource::Previous`. (Task 1.6c adds the second half of this step.)
-10. (Task 1.7 adds `sweep_orphans` here.)
+10. `session.documents().sweep_orphans()` (added by task 1.7).
 
 `set_idle_lock_seconds`: a value outside 60 to 1800 → `SettingOutOfRange { key: "idle_lock_seconds" }`; a value above the present one needs `Some(reauth)` (`ReauthRequired`) that passes `Reauth::check`; a value at or below the present one needs neither. A present value that cannot be read (`settings::idle_lock_seconds` gives `SettingOutOfRange`) counts as shorter than any new one, so replacing it needs a `reauth`; any other error is returned.
 `lock` closes the connection (an error from closing is ignored: dropping the connection closes it again), then wipes the data key, then frees `vault.lock`. `VaultSession`'s `Debug` prints the vault id, kind, key generation and header source, never a key.
@@ -1096,24 +1096,27 @@ pub struct VerifyReport { pub documents: u32, pub key_generation: u64, pub heade
 impl VaultSession { pub fn documents(&self) -> DocumentStore<'_>;   /* 5.4 */   pub fn verify(&self) -> Result<VerifyReport>; }
 ```
 `put`, in order:
-1. `content.len() > MAX_BYTES` → `DocumentTooLarge`.
+1. `content.len() > MAX_BYTES` → `DocumentTooLarge`; `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time` before anything is written, as in `create_at`; added by task 1.7).
 2. `conn.unchecked_transaction()`. With a transaction already open on the connection SQLite refuses this (`Error::Database { code: 1 }`, seen) before any file exists. A later stage that stores a document together with rows of its own calls `put` first and opens its transaction afterwards.
 3. id = `SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'documents'), 0) + 1`.
 4. `seal_document(key, id, content)`; name = `to_hex(&random_array::<16>()?) + ".age"`.
 5. Write `<name>.partial` in `paths.documents()` with `write_private_file`, rename it to `<name>`, flush the folder. Point `document.file_written`.
 6. `INSERT` the row with that explicit id, the name, the file's SHA-256, `byte_len = content.len()` and `created_at = now`; commit.
 
-`get`: no row → `DocumentNotFound`. File missing, larger than `MAX_BYTES + 65_536` (refused unread), SHA-256 different from the row (compared before decrypting), or `open_document` failing → `DocumentCorrupt`.
-`verify`: `PRAGMA integrity_check` must return the one row `ok`, and `PRAGMA cipher_integrity_check` and `PRAGMA foreign_key_check` no row, else `Error::Database { code: db::INTEGRITY }`; then `db::verify_settings`, `db::check_identity`, `verify_all`.
+`get`: no row → `DocumentNotFound`. File missing, larger than `MAX_BYTES + 65_536` (refused unread), SHA-256 different from the row (compared before decrypting), or `open_document` failing → `DocumentCorrupt`. Added by task 1.7: a row whose `vault_file` is not 32 lower-case hex digits and `.age` (so a row cannot name a file outside `vault/`), or whose `byte_len` differs from the decrypted content's length, → `DocumentCorrupt`; `verify_all` checks every row the same way.
+The document key: a missing `document-key` row, or one that is not a blob of UTF-8 text, is `Error::Database { code: db::INTEGRITY }`, and so is a key `seal_document` cannot parse (`open_document` gives `DocumentCorrupt` for it, as for any failure).
+`verify`: `PRAGMA cipher_integrity_check` and `PRAGMA foreign_key_check` must return no row and `PRAGMA integrity_check` the one row `ok`, else `Error::Database { code: db::INTEGRITY }`; then `db::verify_settings`, `db::check_identity`, `verify_all`. The page check runs first: it names a damaged page in a row, where `integrity_check` stops at that page with SQLite's own code 11 (seen by task 1.7 with SQLCipher 4.20.0; this plan first listed `integrity_check` first).
+`sweep_orphans` leaves folders alone, and a missing `vault/` holds nothing to remove (`Ok(0)`), so a vault whose empty `vault/` was lost still opens.
 Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`. Where `recover_at` runs it too, it comes after the header change, so an error from it there is not returned: the next unlock sweeps again (task 1.6c: nothing after the pattern may return an error).
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 #[test] fn round_trip() { let a = d.put(b"CANARY-R6N1YD4H invented receipt", t0()).unwrap(); let b = d.put(b"", t0()).unwrap(); assert_eq!((a, b), (DocumentId(1), DocumentId(2)));
     assert_eq!(d.get(a).unwrap().as_slice(), b"CANARY-R6N1YD4H invented receipt"); assert_eq!(d.get(b).unwrap().len(), 0); assert_eq!(d.verify_all().unwrap(), 2);
     /* each file under vault/: name is 32 hex digits + ".age", starts with b"age-encryption.org/v1", holds no "CANARY"; the first row's byte_len is 32 and its
        cipher_sha256 is the file's SHA-256 in hex */ assert_private(paths.root()); }
 #[test] fn altered_file_is_refused() { /* flip one byte of a's file: */ assert!(matches!(d.get(a), Err(Error::DocumentCorrupt))); }
-#[test] fn swapped_files_are_refused_even_with_matching_hashes() { /* exchange the two files' contents: get(a) and get(b) are Err(DocumentCorrupt) (hash).
+#[test] fn swapped_files_are_refused_even_with_matching_hashes() { /* a and b of the same length, so that only the id inside the file tells them apart;
+       exchange the two files' contents: get(a) and get(b) are Err(DocumentCorrupt) (hash).
        Then also exchange the two rows' cipher_sha256 with SQL: still Err(DocumentCorrupt) (the id inside the file) */ }
 #[test] fn missing_file_and_unknown_id() { /* delete a's file: get(a) is Err(Error::DocumentCorrupt), verify_all is Err; get(DocumentId(99)) is Err(Error::DocumentNotFound) */ }
 #[test] fn too_large_is_refused_before_any_work() { let big = vec![0u8; DocumentStore::MAX_BYTES + 1];
@@ -1126,11 +1129,17 @@ Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`. Where `re
 #[test] fn ids_are_never_reused() { /* put (1), put (2), DELETE row 2 with SQL, lock, unlock, put returns DocumentId(3) */ }
 #[test] fn verify_reports_counts() { /* two documents are put first */ let v = s.verify().unwrap();
     assert_eq!((v.documents, v.key_generation, v.header_source), (2, 1, HeaderSource::Current)); }
+// Added by task 1.7 (note 0010): the checks of a row and verify's page check.
+#[test] fn a_row_that_does_not_fit_its_file_is_refused() { /* a put; byte_len set to 20 with SQL: get(a) and verify_all are Err(DocumentCorrupt). A copy of
+       a's file at <root>/copy.age, and the row set to byte_len 21, vault_file '../copy.age': get(a) and verify_all are still Err(DocumentCorrupt) */ }
+#[test] fn verify_finds_a_damaged_page() { /* a put, then CREATE TABLE filler (x BLOB) with one zeroblob(20000) row, so the last page belongs to a table unlock
+       does not read; verify is Ok; lock; one bit of the last 4,096-byte page of croesus.db flipped; unlock_at works and verify is
+       Err(Database { code: db::INTEGRITY }) */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::documents` does not compile: `no method named `documents` found for struct `VaultSession`` (E0599), and `cannot find type `DocumentId` in this scope`.
-- [ ] **Step 3: Implement the Produces list** following the rules above. The document key is read from `secrets` for each operation, as bytes, into a `zeroize::Zeroizing<String>`, parsed with `age::x25519::Identity::from_str`, and never kept in the session. Encrypt with `age::Encryptor::with_recipients(std::iter::once(&identity.to_public() as &dyn age::Recipient))` and `wrap_output`; decrypt with `age::Decryptor::new(..)?.decrypt(std::iter::once(&identity as &dyn age::Identity))` (both seen working with `age` 0.13.0). Everything stays in memory.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::documents`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add document store with files tied to their records"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::documents` does not compile: `no method named `documents` found for struct `session::VaultSession` in the current scope` (E0599), and the same for `verify`; the `pub use documents::…` and `pub use session::…` lines give `unresolved imports` (E0432) for `DocumentId`, `DocumentStore` and `VerifyReport`. (Rust 1.97 reports no "cannot find type `DocumentId`": the tests import `crate::vault::*`, and a name whose import failed raises no second error.)
+- [x] **Step 3: Implement the Produces list** following the rules above. The document key is read from `secrets` for each operation, as bytes, into a `zeroize::Zeroizing<String>`, parsed with `age::x25519::Identity::from_str`, and never kept in the session. Encrypt with `age::Encryptor::with_recipients(std::iter::once(&identity.to_public() as &dyn age::Recipient))` and `wrap_output`; decrypt with `age::Decryptor::new(..)?.decrypt(std::iter::once(&identity as &dyn age::Identity))` (both seen working with `age` 0.13.0). Everything stays in memory.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::documents`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add document store with files tied to their records"`
 
 ### Task 1.8a: Backup, verify and describe
 **Files:**

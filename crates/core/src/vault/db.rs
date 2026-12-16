@@ -47,8 +47,6 @@ pub(crate) const NOT_SQLITE: i32 = -1;
 /// A setting read back differs from the one `open` set.
 pub(crate) const SETTING_DIFFERS: i32 = -2;
 /// An integrity check failed.
-// `verify` (task 1.7) is its first user; remove this when clippy reports it unfulfilled.
-#[expect(dead_code, reason = "first used by task 1.7")]
 pub(crate) const INTEGRITY: i32 = -3;
 
 /// SQLite's result code when a file is not a database, as after a wrong key.

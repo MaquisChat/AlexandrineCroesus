@@ -16,6 +16,8 @@ use std::fs;
 
 use time::{OffsetDateTime, SignedDuration};
 
+use super::db;
+use super::documents::DocumentStore;
 use super::header::{self, Header, HeaderSource};
 use super::kdf::derive_key_a;
 use super::lockfile::VaultLock;
@@ -41,6 +43,15 @@ pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not prote
 #[derive(Debug)]
 pub struct PassphraseChanged {
     pub warning: &'static str,
+}
+
+/// What `VaultSession::verify` found: how many documents it checked, and the key generation and
+/// header file of the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyReport {
+    pub documents: u32,
+    pub key_generation: u64,
+    pub header_source: HeaderSource,
 }
 
 /// The new secrets a replaced header must open with before the old one is given up: key A of
@@ -220,6 +231,43 @@ impl VaultSession {
         self.header_source
     }
 
+    /// The vault's documents (docs/plan.md section 5.4).
+    pub fn documents(&self) -> DocumentStore<'_> {
+        DocumentStore::new(self)
+    }
+
+    /// Checks the whole vault, in order: `PRAGMA cipher_integrity_check` and
+    /// `PRAGMA foreign_key_check` return no row and `PRAGMA integrity_check` the one row `ok`,
+    /// else `Error::Database { code: db::INTEGRITY }`; every setting reads back as `db::open`
+    /// set it (`db::verify_settings`); the database holds this vault's identifier and key
+    /// generation (`db::check_identity`); every document opens (`DocumentStore::verify_all`).
+    /// The page check comes first: it names a page whose check fails in a row, where
+    /// `integrity_check` stops at that page with SQLite's own code 11 (seen with SQLCipher
+    /// 4.20.0).
+    pub fn verify(&self) -> Result<VerifyReport> {
+        if !pragma_rows(&self.conn, "cipher_integrity_check")?.is_empty()
+            || !pragma_rows(&self.conn, "foreign_key_check")?.is_empty()
+            || pragma_rows(&self.conn, "integrity_check")?
+                != [rusqlite::types::Value::Text("ok".to_string())]
+        {
+            return Err(Error::Database {
+                code: db::INTEGRITY,
+            });
+        }
+        db::verify_settings(&self.conn)?;
+        db::check_identity(
+            &self.conn,
+            &self.header.vault_id,
+            self.header.key_generation,
+        )?;
+        let documents = self.documents().verify_all()?;
+        Ok(VerifyReport {
+            documents,
+            key_generation: self.header.key_generation,
+            header_source: self.header_source,
+        })
+    }
+
     /// Sets the idle lock. A value outside `IDLE_LOCK_MIN_SECONDS` to `IDLE_LOCK_MAX_SECONDS`
     /// is `SettingOutOfRange`. A value above the present one needs a `reauth` that passes
     /// `Reauth::check` (`ReauthRequired` without one); a value at or below it needs neither.
@@ -357,6 +405,18 @@ impl VaultSession {
             }
         }
     }
+}
+
+/// The first column of every row `PRAGMA <name>` returns.
+fn pragma_rows(conn: &rusqlite::Connection, name: &str) -> Result<Vec<rusqlite::types::Value>> {
+    let mut statement = conn
+        .prepare(&format!("PRAGMA {name}"))
+        .map_err(db::map_sqlite)?;
+    let rows = statement
+        .query_map([], |r| r.get(0))
+        .map_err(db::map_sqlite)?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(db::map_sqlite)
 }
 
 /// Prints the vault's identifier, kind, key generation and header source; never a key.
