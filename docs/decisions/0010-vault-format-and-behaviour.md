@@ -91,7 +91,9 @@ commit carries it.
   inside the file before the row exists; nothing extra to wipe at lock.
 - **2026-12-16, task 1.8a. A backup is verified after its final rename**; a
   failed verification deletes the folder. Two backups in the same second: the
-  second is refused.
+  second is refused. (Extended by the review of tasks 1.1b to 1.9: no backup
+  is written inside the vault folder or the folders a swap uses, and restore
+  refuses one found there; see the dated lines.)
 - **2026-12-16, task 1.8b. Local safety copies go to `<root>.snapshots/`**:
   the backup before a database upgrade, the backup before a restore, and a
   set-aside folder. Reason: the chosen destination may be an unplugged drive;
@@ -105,7 +107,9 @@ commit carries it.
 - **2026-12-16, task 1.8b. An upgrade never runs without its snapshot.** A
   failing snapshot gives `vault.upgrade_needs_backup`; a verified snapshot of
   this vault and key generation already taken in the same second counts as
-  taken; a retry later takes another.
+  taken; a retry later takes another. (Changed by the review of tasks 1.1b
+  to 1.9: a vault whose own content cannot be signed is copied whole instead,
+  and the upgrade goes ahead; see the dated lines.)
 - **2026-12-16, task 1.9. Rotation keeps** the vault id, hashing settings,
   `created_at` and `passphrase_set_at`, raises `key_generation`, gives every
   document a new file name, and takes the passphrase itself instead of a
@@ -165,7 +169,11 @@ point `restore.staged_built`, and `OldFolder::KeepAs` used outside tests
 from task 1.8b; `rotate.rs`, `db::export_rekeyed`,
 `VaultSession::close_keeping_lock` (which `lock` now calls),
 `documents::new_file_name` and `documents::sha256_hex` (`pub(super)`, shared
-with `put`) and the three `rotate.*` failure points from task 1.9),
+with `put`) and the three `rotate.*` failure points from task 1.9;
+`fsutil::create_private_dir_flushed`, `backup::copy_whole`,
+`RestoreReport::needs_recover`, the refusal `backup.invalid
+reason=inside_vault` (and `reason=path`) and `swap::TRASH` made `pub(crate)`
+from the review of tasks 1.1b to 1.9),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -1027,3 +1035,104 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   which are whole vaults under older keys; and step 10 swallows a folder it
   cannot read, so an unplugged or unreadable destination shows no stale
   backups.
+- 2026-12-16, review of tasks 1.1b to 1.9, backups inside the vault (task
+  1.8a, with 1.8b and 1.9). `write` took any destination, and rotation and
+  restore discard the old root whole (`OldFolder::Discard`): a backup made
+  into `<root>/Backups` was deleted by the next rotation, which then listed
+  no stale backup because the destination was gone, and a restore from it
+  deleted the backup it restored from and every older one beside it. `write`
+  now refuses, before anything is touched, a destination that is the root or
+  lies inside it or inside `<root>.rotating`, `.old` or `.trash`:
+  `backup.invalid reason=inside_vault`. Paths are compared after
+  `fs::canonicalize` of their longest part that exists, the rest appended,
+  so a link to the root is found (on a Mac, where temporary folders under
+  `/var` lead to `/private/var`, both sides are resolved alike). A rest that
+  holds a `..` after a folder not yet made is `reason=path`: `create_dir_all`
+  follows it back up (before the fix `<tmp>/missing/../vault/Backups` wrote
+  into the vault), and where it leads cannot be checked before the folders
+  exist. `create`, the snapshot before an upgrade and restore's snapshot all
+  go through `write`. `restore` refuses a backup inside the same four
+  folders the same way, after the time check and before anything is read:
+  one put there by hand would go with the old folder once the present state
+  was backed up, and one in `.rotating` or `.old` would be deleted or moved
+  by the repair of step 2. The reasons are new texts of `BackupInvalid`, not
+  a new error variant. New tests `no_backup_is_written_inside_the_vault` and
+  `restore_refuses_a_backup_inside_the_vault`; both failed before the fix
+  (the backup was written into the root; the restore succeeded with
+  `BackedUp`), and each fails when `.rotating` is left out of the four
+  folders or the `..` rule is removed (checked).
+- 2026-12-16, review of tasks 1.1b to 1.9, the snapshot before an upgrade
+  (task 1.8b; decision 25 changed, problem 9 extended). The hook turned every
+  failure of `write` into `vault.upgrade_needs_backup`, and `write` refuses a
+  vault with one document file missing (`document.corrupt`) or altered
+  (`backup.invalid reason=identity`): after any update that adds a migration,
+  one damaged receipt would have locked the owner out of the whole vault in
+  the new program, against decision 24 and problem 9. The hook now takes
+  `document.corrupt`, and `backup.invalid` with the reason `database` or
+  `identity`, as the vault's own content, and makes `backup::copy_whole`:
+  `<root>.snapshots/Croesus-copy-<time>`, built as `….partial` with a private
+  copy of every regular file in the root but `vault.lock` and of every
+  regular file in `vault/`, flushed, renamed, and the folder flushed; then the
+  upgrade goes ahead. The database file is copied as it is: the hook runs
+  with no transaction open and the journal mode is `DELETE`, so the file is
+  whole (the test compares every byte of the copy with the vault before the
+  unlock, and the copy opens at the old `user_version`). A copy of that name
+  already there, or any failure of the copy, is still
+  `vault.upgrade_needs_backup`; an unlock a second later takes its own. Every
+  other failure of `write` (of `<root>.snapshots` itself, or of the signed
+  backup's own files) still refuses the upgrade. The name is not restore's
+  `Croesus-replaced-`: the folder is a copy, not a folder a restore replaced,
+  and a restore in the same second would otherwise meet
+  `backup.already_exists`. `remove_partial_folders` (step 1 of `write`, step 4
+  of `restore`) now also deletes `Croesus-copy-*.partial`. `backup::create`
+  and `rotate` still refuse a damaged vault, as their steps say: a backup or a
+  rotation would carry the damage under a new signature or new keys, and
+  `verify` names it. Like the set-aside folders, the copies are not shown by
+  `list`, cannot be removed with `delete` (its name check) and are not among
+  a rotation's `stale_backups`, although after a rotation they are whole
+  vaults under older keys; stage 3 (task 3.12) shows and removes them. New
+  test `upgrade_of_a_damaged_vault_copies_it_whole_first`; it failed before
+  the fix (`UpgradeNeedsBackup`), and fails when the copy keeps `vault.lock`,
+  leaves a `*.partial` folder or takes a copy already there for its own
+  (checked).
+- 2026-12-16, review of tasks 1.1b to 1.9, flushing a new destination (task
+  1.8a). Step 1 of `write` made a missing destination with
+  `create_private_dir`, which flushes no parent, and nothing later flushed the
+  folder above it: power lost after an upgrade committed could lose the entry
+  of a new `<root>.snapshots`, and the first backup into a new destination
+  could vanish after `last_backup_at` was written. The new
+  `fsutil::create_private_dir_flushed` makes the folder and its missing
+  parents, then flushes each folder it made into the folder that holds it,
+  outermost first; `write` and `copy_whole` use it. Its test
+  (`each_new_folder_is_flushed_into_the_folder_that_holds_it`) checks the
+  list of folders it flushes; the flush itself cannot be seen from a test, as
+  for the other folder flushes. Restore's set-aside folder was already
+  covered by `swap::install`. Not changed, for the review of task 1.12:
+  `create_at` (task 1.6b) makes `<root>.rotating` with `create_private_dir`,
+  so where the folders above the root were missing, their entries are not
+  flushed either.
+- 2026-12-16, review of tasks 1.1b to 1.9, restoring with the recovery key
+  (task 1.8b, with 1.10; problem 19). `restore` installs the backup's
+  `vault.json` unchanged, so the recovery key typed still opened the vault
+  afterwards, and nothing in the report or in task 1.10's command led to
+  `recover`, against design 9.2 ("using it forces a new passphrase and issues
+  a new recovery key"). Both of the review's options are taken:
+  `RestoreReport` gains `needs_recover` (true exactly when the credential was
+  the recovery key), so that every caller sees it, stage 3's included; and
+  task 1.10's `croesus vault restore --recovery-key` now reads the new
+  passphrase (or takes `--generate`) and checks it before it restores, then
+  goes on to `recover` and prints the new key, with a new test
+  `restore_with_the_recovery_key_recovers`; its rule 2 also asks for a
+  terminal on standard output for a real vault, because a new recovery key is
+  printed. Decision 29 says so (task 1.10 copies it here). The core does not
+  run `recover` inside `restore`: `Credential` would have to carry the new
+  passphrase, and a failure after the swap would leave a restore whose report
+  never reached the caller. `restore_with_a_recovery_key_then_recover` now
+  checks `needs_recover`, and that after `recover_at` the old key and the old
+  passphrase open nothing; it failed before the fix (no such field).
+- 2026-12-16, review of tasks 1.1b to 1.9: no dependency changed, and no
+  finding was reported for tasks 1.1b and 1.7. `fault::ALL_POINTS` is
+  unchanged (17 points). Clippy is clean with and without test targets, in
+  debug and in release. Not run on a Mac: nothing new beyond
+  `fs::canonicalize` and the file copies, renames and folder flushes of tasks
+  1.3b, 1.6a and 1.8a.

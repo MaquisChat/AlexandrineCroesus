@@ -31,7 +31,7 @@ pub(crate) const IGNORED: [&str; 2] = ["vault.lock", ".DS_Store"];
 /// The suffixes of N, O and T.
 pub(crate) const NEW: &str = ".rotating";
 pub(crate) const OLD: &str = ".old";
-const TRASH: &str = ".trash";
+pub(crate) const TRASH: &str = ".trash";
 
 /// What a repair did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

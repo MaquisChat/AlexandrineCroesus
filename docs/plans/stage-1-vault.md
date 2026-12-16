@@ -1146,6 +1146,7 @@ Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`. Where `re
 - Create: `crates/core/src/vault/backup.rs`
 - Modify: `crates/core/src/vault/mod.rs` (`pub mod backup;`), `crates/core/src/vault/db.rs`, `crates/core/src/vault/fault.rs` (append `"backup.database_copied"`, `"backup.documents_copied"`, `"backup.manifest_written"`), `crates/core/src/vault/session.rs` (`header` and `data_key`, both `pub(super)`; `pragma_rows` moves to `db.rs`), `crates/core/src/vault/documents.rs` (`is_document_file_name` becomes `pub(super)`), `crates/core/src/vault/wrap.rs` and `crates/core/src/settings.rs` (the `expect(dead_code)` on `Purpose::Backup` and `set_last_backup_at` removed), `docs/decisions/0010-vault-format-and-behaviour.md`
 - Test: unit tests in `backup.rs` and `db.rs`
+- Since the review of tasks 1.1b to 1.9 also: `crates/core/src/vault/fsutil.rs` (`create_private_dir_flushed` and its test), `crates/core/src/vault/swap.rs` (`TRASH` becomes `pub(crate)`)
 
 **Interfaces:**
 - Consumes: `VaultSession` (1.6b, 1.7); `Header`, `fsutil`, `testkit::assert_private` (1.3b); `wrap::{subkey, Purpose, lp}` (1.3a); `db::{open, check_identity}` (1.5a); `settings::set_last_backup_at`, `log::record_at` (1.5b).
@@ -1169,6 +1170,8 @@ pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<
 pub(crate) fn pragma_rows(conn: &rusqlite::Connection, name: &str) -> Result<Vec<rusqlite::types::Value>>;   // moved from session.rs
 // session.rs: the backup reads the session's header and data key (task 1.9 too)
 impl VaultSession { pub(super) fn header(&self) -> &Header; pub(super) fn data_key(&self) -> &SecretBytes<32>; }
+// fsutil.rs (added by the review of tasks 1.1b to 1.9): create_private_dir, then each folder it created flushed into the folder that holds it
+pub(crate) fn create_private_dir_flushed(path: &Path) -> Result<Vec<PathBuf>>;   // the folders it created, outermost first
 ```
 `snapshot_into`: `dest.to_str()` must be `Some` (a path that is not UTF-8 → `Error::Io { op: "path", kind: InvalidInput }`); `fsutil::write_private_file(dest, b"")`; `conn.execute("VACUUM INTO ?1", [text])`; open the new file and `sync_all`. (`Path` cannot be bound as a parameter; the text can. Seen: the copy opens with the same key and keeps mode `0o600`.)
 
@@ -1183,7 +1186,7 @@ impl VaultSession { pub(super) fn header(&self) -> &Header; pub(super) fn data_k
 `hmac` = HMAC-SHA256 under `subkey(data_key, id, Purpose::Backup)` of `lp("croesus/v1/backup-manifest") lp(format) lp(vault id) lp(key_generation as u64) lp(created_at)`, then for each file in order `lp(path) lp(size as u64) lp(sha256, 32 bytes)`. The example is the known answer for K (218 canonical bytes).
 
 `write`, in order (P = `<destination>/<folder_name(now)>.partial`):
-1. If the destination does not exist, `create_private_dir` it. Delete every `Croesus-backup-*.partial` folder in it.
+1. A destination that is the root, or lies inside it or inside `<root>.rotating`, `<root>.old` or `<root>.trash`, → `BackupInvalid { reason: "inside_vault" }`, before anything is touched: a rotation or a restore discards those folders whole, with every backup in them. Paths are compared after `fs::canonicalize` of their longest part that exists, the rest appended; a rest holding a `..` (after a folder not yet made, which `create_dir_all` would follow back up) → `BackupInvalid { reason: "path" }`. If the destination does not exist, `create_private_dir_flushed` it, which flushes each folder it creates into the folder that holds it. Delete every `Croesus-backup-*.partial` and `Croesus-copy-*.partial` folder in it. (The check, the flush and the second name were added by the review of tasks 1.1b to 1.9: a backup written into `<root>/Backups` was deleted by the next rotation or restore, and a new destination's own entry was never flushed.)
 2. `<destination>/<folder_name(now)>` already there → `BackupExists`.
 3. `create_private_dir(P)` and `P/vault`.
 4. `snapshot_into(conn, P/croesus.db)`. Point `backup.database_copied`.
@@ -1236,6 +1239,14 @@ Where the plan was silent (note 0010, task 1.8a):
 #[test] fn more_damage_is_named() { /* a file or a folder beside the manifest is "extra_file"; a document cut short is "size" */ }
 #[test] fn a_damaged_vault_gives_no_backup() { /* a flipped byte in a document of the vault: Err(BackupInvalid { reason: "identity" }) and dest is empty;
     the file deleted: Err(DocumentCorrupt), list(&dest) is empty, last_backup_at is None; the file put back: create is Ok */ }
+// Added by the review of tasks 1.1b to 1.9 (note 0010).
+#[test] fn no_backup_is_written_inside_the_vault() { /* create into the root, <root>/Backups, <root>/vault/Backups, <root>.rotating/Backups, <root>.old,
+    <root>.trash/Backups and (Unix) <a link to the root>/Backups: Err(BackupInvalid { reason: "inside_vault" }); into <tmp>/missing/../vault/Backups:
+    Err(BackupInvalid { reason: "path" }); the root's files and names and the folder that holds it unchanged, last_backup_at is None;
+    create into <tmp>/Backups and into <root>.snapshots is Ok */ }
+// fsutil.rs, added by the review of tasks 1.1b to 1.9
+#[test] fn each_new_folder_is_flushed_into_the_folder_that_holds_it() { /* create_private_dir_flushed(<tmp>/a/b) returns [<tmp>/a, <tmp>/a/b], both private;
+    called again, and on <tmp>, it returns nothing */ }
 // db.rs
 #[cfg(unix)] #[test] fn snapshot_refuses_a_path_that_is_not_text() { use std::os::unix::ffi::OsStrExt; let bad = db.with_file_name(std::ffi::OsStr::from_bytes(b"\xff.db"));
     assert!(matches!(snapshot_into(&conn, &bad), Err(Error::Io { op: "path", kind: std::io::ErrorKind::InvalidInput }))); }
@@ -1257,28 +1268,32 @@ Where the plan was silent (note 0010, task 1.8a):
 ```rust
 pub enum Credential<'a> { Passphrase(&'a Passphrase), RecoveryKey(&'a RecoveryKey) }
 #[derive(Debug, PartialEq, Eq)] pub enum Previous { None, BackedUp(PathBuf), SetAside(PathBuf) }
-pub struct RestoreReport { pub vault_id: VaultId, pub key_generation: u64, pub backup_created_at: OffsetDateTime, pub previous: Previous }
+pub struct RestoreReport { pub vault_id: VaultId, pub key_generation: u64, pub backup_created_at: OffsetDateTime, pub previous: Previous,
+    pub needs_recover: bool }   // needs_recover: added by the review of tasks 1.1b to 1.9
 pub fn restore(backup: &Path, paths: &VaultPaths, credential: Credential<'_>, now: OffsetDateTime) -> Result<RestoreReport>;
 pub fn delete(session: &VaultSession, reauth: &Reauth, backup: &Path, now: OffsetDateTime) -> Result<()>;
+// Added by the review of tasks 1.1b to 1.9: the snapshot before an upgrade when the vault's own content cannot be signed (hook rules below)
+pub(crate) fn copy_whole(paths: &VaultPaths, now: OffsetDateTime) -> Result<PathBuf>;
 ```
 `restore`, in order (R, N as in task 1.6a; "holds a vault" is `swap::holds_vault`):
-1. Read the backup's `vault.json`: missing → `BackupInvalid { reason: "missing_file" }`; an error from `Header::from_json` is returned unchanged. In a debug build a `Real` header → `RealVaultInDevBuild`, and then `swap::refuse_real_in_debug(paths)` for the present root. Nothing has been touched.
+1. A backup that lies inside R, N, `<root>.old` or `<root>.trash` (paths compared as in step 1 of `write`) → `BackupInvalid { reason: "inside_vault" }`: the swap or its repair would move or delete it (added by the review of tasks 1.1b to 1.9). Read the backup's `vault.json`: missing → `BackupInvalid { reason: "missing_file" }`; an error from `Header::from_json` is returned unchanged. In a debug build a `Real` header → `RealVaultInDevBuild`, and then `swap::refuse_real_in_debug(paths)` for the present root. Nothing has been touched.
 2. `SwapLock` (busy → `InUse`); `repair_siblings`. If R holds a vault: `VaultLock` (busy → `InUse`) and `repair_in_root`. If it holds none, R must pass `is_empty_or_absent`, else `FolderNotEmpty`.
 3. Unwrap the backup's data key with the credential (`WrongPassphrase` or `WrongRecoveryKey`); `verify_check`; `verify_with_key(backup, &data_key)`. A refusal up to here has changed nothing on disk.
 4. If R holds a vault, save its present state. Try, in this order: `header::load(paths)`; unwrap with the same credential; `verify_check`; `db::open` under its database sub-key; `backup::write` into `paths.snapshots()`; close the database.
    - All of it worked → `Previous::BackedUp(path)`; the old folder is discarded at the swap.
-   - Anything failed (another passphrase, a damaged header or database, a missing document file, a failed write; only an `InjectedFault` is returned as it is) → delete every `Croesus-backup-*.partial` folder in `paths.snapshots()` and keep the old folder whole: `Previous::SetAside(<root>.snapshots/Croesus-replaced-<YYYYMMDDTHHMMSSZ>)`. A folder of that name already there → `BackupExists`, with nothing changed.
+   - Anything failed (another passphrase, a damaged header or database, a missing document file, a failed write; only an `InjectedFault` is returned as it is) → delete every `Croesus-backup-*.partial` and `Croesus-copy-*.partial` folder in `paths.snapshots()` and keep the old folder whole: `Previous::SetAside(<root>.snapshots/Croesus-replaced-<YYYYMMDDTHHMMSSZ>)`. A folder of that name already there → `BackupExists`, with nothing changed.
    - R holds no vault → `Previous::None`.
 5. Build N: `create_private_dir(N)` and `N/vault`; `copy_private_file` for `vault.json`, `croesus.db` and every `vault/` file the manifest lists; check each copy's size and SHA-256 against the manifest (`BackupInvalid { reason: "size" }` or `"hash"`); flush `N/vault` and N. Point `restore.staged_built`. A failure here leaves N for the next repair to remove.
 6. `swap::install` with `OldFolder::KeepAs(&set_aside)` after `SetAside`, otherwise `OldFolder::Discard`.
-7. Return the report. No session is returned: the caller then calls `unlock` (or `recover`, after a recovery key).
+7. Return the report; `needs_recover` is true when the credential was the recovery key. No session is returned: the caller then calls `unlock`, or, when `needs_recover` is true, `recover` with the same key, which makes the owner choose a new passphrase and take a new recovery key (design 9.2). (`needs_recover` was added by the review of tasks 1.1b to 1.9: the restored header still opens with the key typed, and nothing told a caller to replace it; task 1.10's command does it, problem 19.)
 
 `delete`, in order: `reauth.check`; the folder's name must start with `Croesus-backup-` (`BackupInvalid { reason: "name" }`); its `manifest.json` must parse (`"manifest"`) and carry this session's vault id (`BackupOtherVault`); it may hold only regular files the manifest lists plus `manifest.json` and the `vault` folder (`"extra_file"`); only then remove it and flush its parent.
 
 The hook in step 8 of `unlock_with` becomes `backup::write(conn, &header, &data_key, paths, &paths.snapshots(), now)`, with these rules:
 - `Ok` → the upgrade goes ahead.
 - `Err(BackupExists)`: an earlier attempt in the same second already took the snapshot. If the folder `paths.snapshots()/folder_name(now)` passes `verify_with_key` and its header has this vault id and key generation, it counts as taken and the upgrade goes ahead.
-- Every other error is returned as `Error::UpgradeNeedsBackup` and nothing is upgraded.
+- `Err(DocumentCorrupt)`, or `Err(BackupInvalid { reason })` with `reason` `"database"` or `"identity"`: the vault's own content cannot be signed (a document file missing or altered, a database copy that fails its check). The snapshot is then `backup::copy_whole(paths, now)`, in order (S = `paths.snapshots()`): `now` checked; a missing S `create_private_dir_flushed`; every `Croesus-backup-*.partial` and `Croesus-copy-*.partial` folder in S deleted; `S/Croesus-copy-<YYYYMMDDTHHMMSSZ>` already there → `BackupExists`; `<that name>.partial` and its `vault/` made private, with a private copy (`copy_private_file`) of every regular file in the root but `vault.lock` and of every regular file in `vault/` (links and other folders are not copied); both folders flushed; renamed to the final name; S flushed. Once the copy is made the upgrade goes ahead; any failure of it, a copy of that name already there included, is `UpgradeNeedsBackup` (an unlock a second later takes its own). The database file is copied as it is: no transaction is open when `migrate` calls the hook, and the journal mode is `DELETE`, so the file is whole. Nothing in the copy is checked; it is the vault as it was, damage included, and opens with its passphrase. (Changed by the review of tasks 1.1b to 1.9, decision 25: refusing the upgrade locked the owner out of a vault with one damaged document after any update that adds a migration, against decision 24 and problem 9.)
+- Every other error is returned as `Error::UpgradeNeedsBackup` and nothing is upgraded: a failure of `<root>.snapshots` itself, or of the signed backup's own files.
 - When `migrate` applied at least one file: `log::record_at(conn, LogCode::DatabaseUpgraded, &[], now)`.
 - An upgrade that was interrupted is simply tried again at the next unlock, snapshot first; a retry in a later second leaves a second snapshot.
 
@@ -1293,6 +1308,7 @@ Where the plan was silent (note 0010, task 1.8b):
 ```rust
 #[test] fn restore_into_an_empty_folder_reproduces_the_vault() {
     let report = restore(&backup, &other, Credential::Passphrase(&Passphrase::new(P1)), t0()).unwrap(); assert_eq!(report.previous, Previous::None); assert_private(other.root());
+    assert!(!report.needs_recover);   // added by the review of tasks 1.1b to 1.9
     let r = unlock_at(&other, &Passphrase::new(P1), t0()).unwrap(); /* same vault id, same settings row, both documents byte for byte, r.verify() is Ok */ }
 #[test] fn restore_refuses_damaged_backup_and_changes_nothing() { /* one flipped byte in the backup's croesus.db: Err(BackupInvalid { reason: "hash" });
        every file under the present root is byte for byte as before; no sibling folders */ }
@@ -1310,7 +1326,9 @@ Where the plan was silent (note 0010, task 1.8b):
     assert_eq!(std::fs::metadata(kept.join("croesus.db")).unwrap().len(), 100); unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap().verify().unwrap();
     /* a second case, on a fresh vault with two documents: the database is whole and one document file is deleted before the restore. SetAside again,
        and paths.snapshots() holds the set-aside folder and nothing else (no *.partial folder) */ }
-#[test] fn restore_with_a_recovery_key_then_recover() { /* restore(.., Credential::RecoveryKey(&rk), ..) is Ok; recover_at(&paths, &rk, P2) is Ok */ }
+#[test] fn restore_with_a_recovery_key_then_recover() { /* restore(.., Credential::RecoveryKey(&rk), ..) is Ok; recover_at(&paths, &rk, P2) is Ok.
+       Added by the review of tasks 1.1b to 1.9: report.needs_recover is true; after recover_at, test_recovery_key with rk is Err(WrongRecoveryKey),
+       with the new key Ok, and unlock_at with P1 is Err(WrongPassphrase) */ }
 #[cfg(debug_assertions)] #[test] fn restore_interrupted_at_each_point_leaves_old_or_new() {
     for (point, state) in [("restore.staged_built", "old"), ("swap.marker_written", "old"), ("swap.old_renamed", "old"), ("swap.new_renamed", "old"), ("swap.committed", "new")] {
         /* present vault has row ("state", "old"), the backup has ("state", "new"); arm; restore is Err(InjectedFault); unlock_at(P1) is Ok, the row equals `state`,
@@ -1347,6 +1365,15 @@ Where the plan was silent (note 0010, task 1.8b):
     vault/: "extra_file"; on Unix a link to the backup: "manifest"; each leaves the folder as it was; a backup missing a document and croesus.db is deleted */ }
 #[test] fn only_a_verified_snapshot_of_this_vault_counts_as_taken() { /* another vault's backup made at t0() into <root>.snapshots:
     unlock_with(.., t0(), &one_more()) is Err(UpgradeNeedsBackup); unlock_at gives user_version n and no test_upgrade table */ }
+// Added by the review of tasks 1.1b to 1.9 (note 0010).
+#[test] fn restore_refuses_a_backup_inside_the_vault() { /* a copy of a good backup in <root>/Backups, then in <root>.rotating: restore from it is
+    Err(BackupInvalid { reason: "inside_vault" }); the root's files unchanged, the copy still there, no <root>.snapshots */ }
+#[test] fn upgrade_of_a_damaged_vault_copies_it_whole_first() { /* a vault with two documents, locked, one document file deleted (then, on a fresh
+    vault, one flipped byte in it): unlock_with(.., t0(), &one_more()) is Ok with user_version n + 1; <root>.snapshots holds exactly
+    Croesus-copy-20261201T000000Z, list of it is empty; the copy is private and holds every file of the root as it was before the unlock, vault.lock
+    aside; unlock_at on the copy gives user_version n and no test_upgrade table. A third vault with a document deleted and a folder
+    Croesus-copy-20261201T000000Z already in <root>.snapshots: Err(UpgradeNeedsBackup), that folder still empty, user_version n; at t0 + 1 second
+    the upgrade is Ok and <root>.snapshots holds both copies */ }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `restore` in this scope` (E0425) and the same for `delete`; `cannot find type `Credential` in this scope` (E0433) and the same for `Previous`.
 - [x] **Step 3: Implement the Produces list** following the two ordered lists and the hook rules above.
@@ -1464,7 +1491,7 @@ Where the plan was silent (note 0010, task 1.9):
 - Test: `crates/cli/tests/vault_cli.rs`, `crates/cli/tests/version.rs`
 
 **Interfaces:**
-- Consumes: the whole public vault interface; `vault::calibrate` (1.2); `Passphrase::generate` (1.1b); `backup::describe_backup` (1.8a); `rotate::RotateFailed` (1.9).
+- Consumes: the whole public vault interface; `vault::calibrate` (1.2); `Passphrase::generate` (1.1b); `backup::describe_backup` (1.8a); `RestoreReport::needs_recover` (1.8b, since the review of tasks 1.1b to 1.9); `rotate::RotateFailed` (1.9).
 - Produces (stage 2 builds on `Common`, `CliError`, `open_vault` and the test helper):
 ```rust
 // crates/core/src/vault/process.rs — each function carries #[allow(unsafe_code)] and a SAFETY line (the struct is a local, fully initialised value)
@@ -1496,10 +1523,10 @@ croesus vault recover           --dir <folder> [--generate] [--passphrase-stdin]
 croesus vault test-recovery     --dir <folder> [--passphrase-stdin]
 croesus vault rotate            --dir <folder> [--passphrase-stdin]
 croesus vault backup            --dir <folder> --to <folder> [--passphrase-stdin]
-croesus vault restore           --dir <folder> --from <backup folder> [--recovery-key] [--passphrase-stdin]
+croesus vault restore           --dir <folder> --from <backup folder> [--recovery-key [--generate]] [--passphrase-stdin]
 croesus vault self-check        --limits | --panic        (debug builds only: the variant carries #[cfg(debug_assertions)])
 
-secrets, in this order: the present passphrase or the recovery key, then the new passphrase (not with --generate)
+secrets, in this order: the present passphrase or the recovery key, then the new passphrase (not with --generate; restore asks for one only with --recovery-key)
   without --passphrase-stdin:
     a passphrase   rpassword::prompt_password, kept in zeroize::Zeroizing: "Passphrase: "  "New passphrase: "  "New passphrase again: ";  no terminal -> "cli.no_terminal"
     a recovery key the text "Recovery key: " on standard error, then one visible line from standard input
@@ -1513,15 +1540,17 @@ standard output, one item per line:
   test-recovery     "recovery key ok"
   rotate            "keys rotated" / "key generation: <n>" / "recovery key: <77 characters>" / "delete old backup: <path>" per stale backup
   backup            "backup written: <path>"
-  restore           "vault restored" / "previous vault backed up: <path>" or "previous vault set aside: <path>"
+  restore           "vault restored" / "previous vault backed up: <path>" or "previous vault set aside: <path>";
+                    with --recovery-key then, as recover: "vault recovered" / "passphrase: <six words>" (only with --generate) / "recovery key: <77 characters>"
   self-check        --limits: the core-file limit as a number, or "none";  --panic: panics with the message "self-check CANARY-7QX2M9KA"
 exit status: 0 on success; 1 with "error: <the CliError's Display>" on standard error; 2 for arguments clap refuses, with clap's own text on standard error
 rules checked in this order before any secret is read or anything is changed (kind comes from vault::peek, or from backup::describe_backup for restore):
   1 --passphrase-stdin with a vault that is not invented, or create --passphrase-stdin without --invented    -> "cli.passphrase_stdin_real_vault"
-  2 create (not --invented), recover or rotate on a real vault while standard output is not a terminal,
+  2 create (not --invented), recover, rotate or restore --recovery-key on a real vault while standard output is not a terminal,
     or recover or restore --recovery-key on a real vault while standard input is not a terminal              -> "cli.recovery_key_needs_terminal"
   3 change-passphrase or test-recovery on a real vault                                                       -> "cli.not_available_for_real_vault"
   and, after both have been read: the two new passphrases differ                                             -> "cli.passphrases_differ"
+restore --recovery-key reads every secret, and checks the new passphrase with Passphrase::check_strength, before it restores anything
 ```
 - [ ] **Step 1: Write the failing test.** Add this task's dependencies to the manifests and write `common/mod.rs` in full now (the tests need both). In `vault_cli.rs`, `d`, `d2` and `b` are paths in a new temporary folder; "the real header" is an invented vault (or backup) whose `vault.json` has `"kind"` edited to `"real"`. In `version.rs` replace the last assertion of `unknown_argument_exits_2_with_usage_on_stderr` by the two lines shown.
 ```rust
@@ -1550,6 +1579,11 @@ mod common; use common::{run, run_with, P1, P2};
 #[test] fn mistyped_recovery_key_names_the_group() { /* key with its 8th character changed: "error: vault.recovery_key_groups groups=2" */ }
 #[test] fn rotate_prints_new_recovery_key_and_old_backups() { /* backup --to b; rotate: "key generation: 2", a new key, and "delete old backup: <b>/Croesus-backup-…" */ }
 #[test] fn backup_then_restore_round_trip() { /* backup --to b; restore --dir d2 --from <that folder>: "vault restored"; verify --dir d2 is ok */ }
+// Added by the review of tasks 1.1b to 1.9 (problem 19).
+#[test] fn restore_with_the_recovery_key_recovers() { /* backup --to b; restore --dir d2 --from <that folder> --recovery-key --passphrase-stdin with the
+       lines [key, P2]: the output is "vault restored", then "vault recovered", then "recovery key: <77 characters>" with a new key; verify --dir d2 with P2
+       is ok and with P1 fails; test-recovery --dir d2 with the old key gives "error: vault.wrong_recovery_key". With the lines [key, "olive kettle dragon"]
+       into a new d3: "error: vault.passphrase_too_weak" and d3 does not exist */ }
 #[test] fn relative_dir_works() { /* every call through run_with(|c| { c.current_dir(&tmp); }, ..) with "--dir", "v": create --invented, rotate and verify succeed,
        and <tmp>/v/vault.json exists */ }
 #[test] fn input_that_ends_early_is_reported() { /* verify --passphrase-stdin with no lines: exit status 1, "error: cli.input_ended", standard output empty */ }
@@ -1570,7 +1604,7 @@ mod common; use common::{run, run_with, P1, P2};
 - [ ] **Step 3: Implement `process.rs`, `vault_cmd.rs` and the new `main`.**
   1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()`; if the arguments are exactly `--version`, answer as stage 0 does; otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
   2. The parser is `#[derive(clap::Parser)] #[command(name = "croesus", disable_version_flag = true, disable_help_subcommand = true)] struct Cli { #[command(subcommand)] command: Command }` with `enum Command { #[command(subcommand)] Vault(VaultCommand) }`. `clap` turns the variant `ChangePassphrase` into `change-passphrase` and the field `passphrase_stdin` into `--passphrase-stdin` (seen with 4.6.10, with the error text the `version` test expects).
-  3. `create` uses `vault::calibrate()`. `backup` stores `--to` with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` does not unlock afterwards. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
+  3. `create` uses `vault::calibrate()`. `backup` stores `--to` with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
   4. Whether a stream is a terminal comes from `std::io::IsTerminal`. A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
 - [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
 - [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
@@ -1784,9 +1818,9 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
   11. Errors and logs carry codes, field names and row numbers only (`Error` fields; `log` rows; command-line output; the panic hook).
   12. Interruption (plan section 6, item 3): the repair table in 1.6a matches `swap.rs`; every point in `fault::ALL_POINTS` has a scenario; by hand, stop the `croesus` process abruptly (signal 9) during `rotate`, `backup` and `restore` on an invented vault three times each and confirm `croesus vault verify` passes afterwards.
   13. Typing the secret differently (section 6, item 4): by hand, try five mistyped recovery keys and both accent forms through the command-line tool.
-  14. Recovery: a well-formed wrong key fails at unwrap; `recover` always sets a new passphrase and returns a new key; `test_recovery_key` writes nothing.
+  14. Recovery: a well-formed wrong key fails at unwrap; `recover` always sets a new passphrase and returns a new key, also after a restore with the recovery key (`needs_recover`, and `croesus vault restore --recovery-key`); `test_recovery_key` writes nothing.
   15. Rotation: afterwards nothing under the vault folder opens with the old data key, old document key or old recovery key, and older backups are listed.
-  16. Backup and restore: the manifest is verified before restore changes anything; the state before a restore is always kept, also when the present vault is damaged; `delete` removes only a folder proven to be a Croesus backup of this vault.
+  16. Backup and restore: the manifest is verified before restore changes anything; the state before a restore is always kept, also when the present vault is damaged; `delete` removes only a folder proven to be a Croesus backup of this vault; no backup is written into, or restored from, the vault folder or a folder a swap discards; a vault too damaged to sign is copied whole before an upgrade.
   17. Command-line tool (design 9.7): a real vault takes its passphrase only from the prompt and its recovery key only from a terminal; secrets never appear in arguments; the limits on real vaults hold; nothing prints amounts, descriptions or secrets.
   18. Two programs at once: a program refused with `vault.in_use` has changed nothing inside the vault folder (read `unlock_with`, `restore` and `repair_interrupted` against the order given in 1.6a and 1.6b).
   19. Debug builds refuse real vaults before touching them; the fault hook and `self-check` compile to nothing in a release build (read `fault.rs`; `cargo build --release -p croesus-cli` succeeds and `croesus vault self-check --limits` is refused with exit status 2).
@@ -1820,14 +1854,14 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 19. **[0011, 1.6b] `age` is locked at 0.13.0, not 0.12.1**, which `just audit` refuses; with it `p521` 0.14.1, a security fix younger than 14 days. Documents stay X25519 files: `Identity::generate` is marked deprecated in favour of `age::pq`, and the one call carries `#[allow(deprecated)]`.
 20. **[0010, 1.6c] `replace_recovery_key` is added.** Reason: design 9.2 lists replacing the recovery key among the actions that need the passphrase again, and no roadmap task names it.
 21. **[0010, 1.7] Document ids** come from `AUTOINCREMENT` and are reserved inside the transaction before the file is written; the document key is read from the database per operation; `put` opens its own transaction and must be called with none open. Reason: the id must be inside the file before the row exists; nothing extra to wipe at lock.
-22. **[0010, 1.8a] A backup is verified after its final rename**; a failed verification deletes the folder. Two backups in the same second: the second is refused.
+22. **[0010, 1.8a] A backup is verified after its final rename**; a failed verification deletes the folder. Two backups in the same second: the second is refused. No backup is written inside the vault folder or the folders a swap uses (`<root>`, `.rotating`, `.old`, `.trash`), which rotation and restore discard whole, and restore refuses a backup found there (added by the review of tasks 1.1b to 1.9).
 23. **[0010, 1.8b] Local safety copies go to `<root>.snapshots/`**: the backup before a database upgrade, the backup before a restore, and a set-aside folder. Reason: the chosen destination may be an unplugged drive; these must never block.
 24. **[0010, 1.8b] Restore keeps the present vault in one of two ways**: a full backup when the credential opens it and the backup succeeds; in every other case (another passphrase, a damaged header or database, a missing document) the folder is set aside whole. Reason: a damaged vault is the usual reason to restore, and a signed backup cannot be made of it.
-25. **[0010, 1.8b] An upgrade never runs without its snapshot.** A failing snapshot gives `vault.upgrade_needs_backup`; a verified snapshot of this vault and key generation already taken in the same second counts as taken; a retry later takes another.
+25. **[0010, 1.8b] An upgrade never runs without its snapshot.** A failing snapshot gives `vault.upgrade_needs_backup`; a verified snapshot of this vault and key generation already taken in the same second counts as taken; a retry later takes another. When the vault's own content stops a signed snapshot (a document file missing or altered, a database copy that fails its check), the snapshot is a whole copy of the folder, `<root>.snapshots/Croesus-copy-<time>`, and the upgrade goes ahead; only a failure of that copy or of `<root>.snapshots` itself refuses it (changed by the review of tasks 1.1b to 1.9: one damaged document locked the owner out after any update that adds a migration).
 26. **[0010, 1.9] Rotation keeps** the vault id, hashing settings, `created_at` and `passphrase_set_at`, raises `key_generation`, gives every document a new file name, and takes the passphrase itself instead of a `Reauth`. A wrong passphrase hands the session back (`RotateFailed`), so a typing mistake does not lock the vault.
 27. **[0010, 1.10] `croesus` reads its arguments with `clap`**; stage 0's test for an unknown argument now expects `clap`'s text. `croesus vault self-check` exists in debug builds only, so that the crash output and the core-file limit are tested through the real binary.
 28. **[0010, 1.10] `harden_process` and `core_dump_limit` live in the core** (`vault/process.rs`); the first sets the core-file size limit to zero and is called at the start of `main`. Reason: task 3.3 needs the same call for the app.
-29. **[0010, 1.10] Command-line limits on a real vault**: `change-passphrase` and `test-recovery` are refused (design 9.7's list); `create` is allowed but prints the recovery key only to a terminal; a recovery key is typed visibly and, for a real vault, only at a terminal. Reason: design 9.7 wins over the roadmap's longer list; a hidden 65-character entry cannot be typed reliably.
+29. **[0010, 1.10] Command-line limits on a real vault**: `change-passphrase` and `test-recovery` are refused (design 9.7's list); `create` is allowed but prints the recovery key only to a terminal; a recovery key is typed visibly and, for a real vault, only at a terminal. Reason: design 9.7 wins over the roadmap's longer list; a hidden 65-character entry cannot be typed reliably. A restore with the recovery key goes on to `recover` in the same run, so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19).
 30. **[0010, 1.11a] The leak test lives in `crates/cli/tests/`** and seeds its markers by re-running its own test executable as a child. Reason: Cargo exposes the binary's path only there; the seeding must happen in a process whose temporary and home folders are searched.
 31. **[0012, 1.11b] The vault fixture is not reproducible.** It is made once, kept by the generator, listed with source `vault-fixture` by the hash of its bytes, and its recovery key (of an invented vault) is committed beside it; `just fixtures-check` copies it before comparing. The generator now depends on `croesus-core` and `time`, which replaces stage 0's decision that it depends on nothing but `sha2`. Reason: random keys, salts and nonces; the check is "opens and holds the expected rows".
 32. **[0011, 1.11b] `just db-source-check`** compares the bundled database source with the upstream tag `v4.20.0` (commit `355d4db92d3404e71faa8088d071a71d767807f4`); result on the day it is run.
@@ -1843,7 +1877,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 6. **Design 9.7: "only import, backup, restore, recover, rotate and verify are available"** against a real vault, while roadmap 1.10 lists `create`, `change-passphrase` and `test-recovery` as well. The design is followed, except that `create` is allowed because a real vault has to come from somewhere before stage 3 (decision 29). The owner should confirm.
 7. **Design 9.2: "show or replace the recovery key".** The key is stored nowhere (only a wrap made with it), so it cannot be shown again. Replacing is possible, but no roadmap task names it (decision 20).
 8. **Design 9.3: "the previous version is kept"** (of `vault.json`). Kept as written, an old passphrase would still open the vault through the kept copy after a passphrase change (decision 11).
-9. **Design 9.6: "Restoring first snapshots the current state"** cannot be a signed backup when the present vault cannot be opened (an owner who forgot a new passphrase restores an older backup) or is damaged (the usual reason to restore). The folder is then kept whole instead (decision 24).
+9. **Design 9.6: "Restoring first snapshots the current state"** cannot be a signed backup when the present vault cannot be opened (an owner who forgot a new passphrase restores an older backup) or is damaged (the usual reason to restore). The folder is then kept whole instead (decision 24). The same holds for the backup "before every database upgrade": a vault with one damaged document cannot be signed, and refusing the upgrade would lock the owner out after any update that adds a migration, so it is copied whole instead (decision 25; found by the review of tasks 1.1b to 1.9).
 10. **Plan 5.4: "Every sensitive operation in design 9.2 takes a `&Reauth` parameter"**. Rotation and restore take the passphrase or recovery key itself, because they need it to make or open wraps (decision 26).
 11. **Plan section 4, "Database noise"**: confirmed, with two additions. On a Mac SQLCipher's default log target is the system log, not standard error, so the capture test proves nothing there; reading `cipher_log_level` back does. (Since task 1.5a the test points the log at a file, which works on both.) And `sqlcipher_export` does not copy `user_version`, which upgrade tracking depends on (task 1.9 sets it by hand).
 12. **Missing from plan section 4: the crate `sqlcipher-src`**, which holds the bundled database source (design 10: "The bundled source package is new and has a single owner."). Its licence text needs an exception (decision 16), and the design 9.8 check "against the upstream release" needs it named; the comparison was run while this plan was written and the files were identical (task 1.11b). On Linux the provider is the system's OpenSSL, a library no lock file pins; the Mac uses the system's CommonCrypto.
@@ -1853,6 +1887,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 16. **Not covered by either document: a crash between the commit of a rotation, a recovery, a recovery-key replacement or a first creation and the new recovery key reaching the owner** leaves a working vault whose recovery key nobody saw. (An error after the commit of a header change is not returned, task 1.6c; `create_at` still returns one when reopening the new vault fails, as its step list says.) The passphrase still opens it and `replace_recovery_key` issues a new key. Stage 3 should make the owner confirm each new key and offer a replacement when a run was cut short.
 17. **Plan section 4 lacks `hmac`, `libc` and `serde_json`**, which this stage needs, and its last rule would pick `serde_json` 1.0.154, which `just audit` refuses (decisions 5 and 13).
 18. **Plan section 5.2 has no target for the design 9.8 source check.** Task 1.11b adds `just db-source-check` (decision 32).
+19. **Design 9.2: "Using it forces a new passphrase and issues a new recovery key"** does not say what a restore opened with the recovery key does. The restored header opens with the same key, so without a step after the restore the key typed would go on working. `RestoreReport::needs_recover` tells every caller (task 1.8b), `croesus vault restore --recovery-key` goes on to `recover` (task 1.10, decision 29), and stage 3's restore must do the same (found by the review of tasks 1.1b to 1.9).
 
 ## Self-review
 
@@ -1862,7 +1897,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 | 9.2 random data key; sub-keys by label | 1.3a |
 | 9.2 passphrase: six generated words, strength minimum, NFC | 1.1a, 1.1b |
 | 9.2 Argon2id: calibration, floor, ceiling, checked at every unlock, never defaults | 1.2, 1.3b, 1.6b |
-| 9.2 recovery key: 256 bits, copying check, test action; using it forces a new passphrase and a new key | 1.4, 1.6c; typing it back at setup: stage 3, task 3.4 |
+| 9.2 recovery key: 256 bits, copying check, test action; using it forces a new passphrase and a new key | 1.4, 1.6c; after a restore with it, 1.8b (`needs_recover`) and 1.10; typing it back at setup: stage 3, task 3.4 |
 | 9.2 header integrity; vault identifier also in the database | 1.3a, 1.3b, 1.5a, 1.6b |
 | 9.2 raw database key; every setting explicit and recorded in the header | 1.5a, 1.3b |
 | 9.2 locking ends the session and drops the keys; idle default 5 minutes, maximum 30 | 1.5b, 1.6b; interface teardown, the timer and the triggers (idle, sleep, screen lock): stage 3, task 3.4; timer held during a bank link: stage 4, task 4.6 |

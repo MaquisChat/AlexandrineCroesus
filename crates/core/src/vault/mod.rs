@@ -446,6 +446,12 @@ fn open_database(
 /// - `BackupExists`: an earlier attempt in the same second took the snapshot. If the folder
 ///   `<root>.snapshots/<backup::folder_name(now)>` passes `backup::verify_with_key` and its
 ///   header has this vault id and key generation, it counts as taken;
+/// - `DocumentCorrupt`, or `BackupInvalid` with the reason `database` or `identity`: the
+///   vault's own content cannot be signed (a document file missing or altered, a database copy
+///   that fails its check). The snapshot is then the whole copy `backup::copy_whole` makes; once
+///   it is made the upgrade goes ahead, and any failure of it (a copy of the same name already
+///   there included) is `UpgradeNeedsBackup`. Refusing the upgrade instead would lock the owner
+///   out of a vault with one damaged document after any update that adds a migration;
 /// - any other error is `UpgradeNeedsBackup`, and nothing is upgraded.
 ///
 /// An interrupted upgrade is tried again at the next unlock, snapshot first; a retry in a later
@@ -471,6 +477,14 @@ fn snapshot_before_upgrade(
                 _ => Err(Error::UpgradeNeedsBackup),
             }
         }
+        Err(
+            Error::DocumentCorrupt
+            | Error::BackupInvalid {
+                reason: "database" | "identity",
+            },
+        ) => backup::copy_whole(paths, now)
+            .map(|_| ())
+            .map_err(|_| Error::UpgradeNeedsBackup),
         Err(_) => Err(Error::UpgradeNeedsBackup),
     }
 }

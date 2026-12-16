@@ -12,11 +12,13 @@
 //! `restore` puts a verified backup in place of a vault with the staged folder swap (task
 //! 1.6a), after keeping the present state: a backup of it in `<root>.snapshots/` when the same
 //! passphrase or recovery key opens it, otherwise the whole folder set aside there. `unlock`
-//! takes a backup into `<root>.snapshots/` before it upgrades the database.
+//! takes a backup into `<root>.snapshots/` before it upgrades the database, or a whole copy of
+//! the folder (`copy_whole`) when the vault's own content is too damaged to be signed. No backup
+//! is written into, or restored from, the vault folder or a folder a swap discards.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,8 @@ use time::{OffsetDateTime, SignedDuration, UtcOffset};
 
 use super::documents::is_document_file_name;
 use super::fsutil::{
-    copy_private_file, create_private_dir, remove_tree_marker_last, sync_dir, write_private_file,
+    copy_private_file, create_private_dir, create_private_dir_flushed, remove_tree_marker_last,
+    sync_dir, write_private_file,
 };
 use super::header::{self, Header};
 use super::kdf::derive_key_a;
@@ -46,6 +49,9 @@ use crate::settings::{self, time_text};
 const FOLDER_PREFIX: &str = "Croesus-backup-";
 /// The start of the name of a vault folder `restore` set aside whole in `<root>.snapshots/`.
 const REPLACED_PREFIX: &str = "Croesus-replaced-";
+/// The start of the name of the whole copy of a vault `copy_whole` makes in `<root>.snapshots/`
+/// before an upgrade, when the vault's own content stops a signed backup.
+const COPY_PREFIX: &str = "Croesus-copy-";
 /// The end of the name of a backup folder still being written.
 const PARTIAL_SUFFIX: &str = ".partial";
 /// The files and the folder of a backup, as the manifest names them.
@@ -53,6 +59,8 @@ const MANIFEST_FILE: &str = "manifest.json";
 const DATABASE_FILE: &str = "croesus.db";
 const HEADER_FILE: &str = "vault.json";
 const DOCUMENTS_FOLDER: &str = "vault";
+/// The lock file in a vault's root, which `copy_whole` leaves out.
+const LOCK_FILE: &str = "vault.lock";
 /// The manifest format this program writes and reads.
 const MANIFEST_FORMAT: u32 = 1;
 /// The first field of the manifest's canonical bytes.
@@ -129,6 +137,10 @@ pub struct RestoreReport {
     pub key_generation: u64,
     pub backup_created_at: OffsetDateTime,
     pub previous: Previous,
+    /// The recovery key opened the backup. Using it forces a new passphrase and a new recovery
+    /// key (docs/design.md section 9.2), so the caller goes on to `recover` with the same key
+    /// before the vault is used; the restored header still opens with it until then.
+    pub needs_recover: bool,
 }
 
 /// What a backup's `vault.json` and `manifest.json` say before any key has checked them.
@@ -379,10 +391,12 @@ pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>> {
 
 /// Puts the backup at `backup` in place of the vault at `paths`, which may be absent or an empty
 /// folder. In order (R the root, N `<root>.rotating`):
-/// 1. `now` must have an RFC 3339 form; the backup's `vault.json` must be a regular file
-///    (`BackupInvalid { reason: "missing_file" }`) and pass `Header::from_json` (its error is
-///    returned unchanged); in a debug build a `Real` header is `RealVaultInDevBuild`, and so is a
-///    real vault at `paths` (`swap::refuse_real_in_debug`). Nothing has been touched;
+/// 1. `now` must have an RFC 3339 form; a backup that lies inside R, N, `<root>.old` or
+///    `<root>.trash` is `BackupInvalid { reason: "inside_vault" }` (`refuse_inside_vault`): the
+///    swap or its repair would move or delete it; the backup's `vault.json` must be a regular
+///    file (`BackupInvalid { reason: "missing_file" }`) and pass `Header::from_json` (its error
+///    is returned unchanged); in a debug build a `Real` header is `RealVaultInDevBuild`, and so is
+///    a real vault at `paths` (`swap::refuse_real_in_debug`). Nothing has been touched;
 /// 2. the swap lock (busy: `InUse`) and the repair beside the root. If R holds a vault, its own
 ///    lock (busy: `InUse`) and the repair inside it; otherwise R must be empty or absent
 ///    (`FolderNotEmpty`);
@@ -392,7 +406,7 @@ pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>> {
 /// 4. the present state kept, if R holds a vault: `header::load`, the same credential, the
 ///    database opened under its sub-key, and `write` into `<root>.snapshots/`
 ///    (`Previous::BackedUp`). If any of it fails (an injected fault is returned as it is), the
-///    `Croesus-backup-*.partial` folders there are deleted and R will be kept whole as
+///    `*.partial` folders this module makes there are deleted and R will be kept whole as
 ///    `<root>.snapshots/Croesus-replaced-<YYYYMMDDTHHMMSSZ>` (`Previous::SetAside`; a folder of
 ///    that name already there is `BackupExists`, and nothing has changed);
 /// 5. N built: every file the manifest lists copied into it, each copy's size (`"size"`) and
@@ -400,8 +414,8 @@ pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>> {
 ///    `restore.staged_built`). A failure leaves N for the next repair to delete;
 /// 6. `swap::install`, keeping R as step 4 decided or discarding it.
 ///
-/// No session is returned: the caller then unlocks with the passphrase, or recovers with the
-/// recovery key.
+/// No session is returned: the caller then unlocks with the passphrase, or, when the report's
+/// `needs_recover` says the recovery key opened the backup, recovers with that key.
 pub fn restore(
     backup: &Path,
     paths: &VaultPaths,
@@ -409,6 +423,7 @@ pub fn restore(
     now: OffsetDateTime,
 ) -> Result<RestoreReport> {
     let stamp = utc_stamp(whole_second(now)?);
+    refuse_inside_vault(paths, backup)?;
     let header_path = backup.join(HEADER_FILE);
     if !is_regular_file(&header_path).unwrap_or(false) {
         return Err(invalid("missing_file"));
@@ -472,6 +487,7 @@ pub fn restore(
         key_generation: found.key_generation,
         backup_created_at: manifest.created_at,
         previous,
+        needs_recover: matches!(credential, Credential::RecoveryKey(_)),
     })
 }
 
@@ -561,8 +577,12 @@ pub fn backup_due(now: OffsetDateTime, last: Option<OffsetDateTime>) -> bool {
 /// data key `data_key`, into `destination`. `now` must have an RFC 3339 form
 /// (`settings::time_text`) before anything is touched. Then, in order (P is
 /// `<destination>/<folder_name(now)>.partial`):
-/// 1. a missing destination is created private; every `Croesus-backup-*.partial` folder in it
-///    is deleted;
+/// 1. a destination that is the root, or lies inside it or inside `<root>.rotating`,
+///    `<root>.old` or `<root>.trash`, is `BackupInvalid { reason: "inside_vault" }`, before
+///    anything is touched (`refuse_inside_vault`): a rotation or a restore discards those folders
+///    whole, with every backup in them. A missing destination is created private, and each
+///    folder created is flushed into the folder that holds it; every `*.partial` folder this
+///    module makes in it is deleted (`remove_partial_folders`);
 /// 2. a folder of the final name already there is `BackupExists`;
 /// 3. P and `P/vault`, private;
 /// 4. `db::snapshot_into(conn, P/croesus.db)` (point `backup.database_copied`);
@@ -585,9 +605,10 @@ pub(crate) fn write(
     now: OffsetDateTime,
 ) -> Result<BackupInfo> {
     let created_at = whole_second(now)?;
+    refuse_inside_vault(root, destination)?;
 
     if !swap::exists(destination)? {
-        create_private_dir(destination)?;
+        create_private_dir_flushed(destination)?;
     }
     remove_partial_folders(destination)?;
 
@@ -660,6 +681,68 @@ pub(crate) fn write(
         key_generation: header.key_generation,
         files: u32::try_from(manifest.files.len()).unwrap_or(u32::MAX),
     })
+}
+
+/// A whole copy of the vault at `paths`, which stands for the backup before an upgrade when the
+/// vault's own content stops `write` (a document file missing or altered, a database copy that
+/// fails its check): a signed backup cannot be made of such a vault, and refusing the upgrade
+/// would lock the owner out of it after an update. In order (S is `<root>.snapshots`):
+/// 1. `now` must have an RFC 3339 form; a missing S is created private, and each folder created
+///    is flushed into the folder that holds it; every `*.partial` folder this module makes in S
+///    is deleted;
+/// 2. a folder `Croesus-copy-<YYYYMMDDTHHMMSSZ>` already there is `BackupExists`;
+/// 3. `<that name>.partial` and its `vault/`, private; a private copy of every regular file in
+///    the root but `vault.lock`, and of every regular file in `vault/` (links and other folders
+///    are not copied); both folders flushed;
+/// 4. renamed to the final name; S flushed.
+///
+/// Returns the copy's path. Nothing in it is checked: it holds the vault as it was, damage
+/// included, and opens with the vault's passphrase or recovery key. The database is copied as
+/// its file holds it, which is whole while no transaction is open (journal mode `DELETE`), as
+/// when `db::migrate` calls the hook.
+pub(crate) fn copy_whole(paths: &VaultPaths, now: OffsetDateTime) -> Result<PathBuf> {
+    let stamp = utc_stamp(whole_second(now)?);
+    let snapshots = paths.snapshots();
+    if !swap::exists(&snapshots)? {
+        create_private_dir_flushed(&snapshots)?;
+    }
+    remove_partial_folders(&snapshots)?;
+    let name = format!("{COPY_PREFIX}{stamp}");
+    let final_path = snapshots.join(&name);
+    if swap::exists(&final_path)? {
+        return Err(Error::BackupExists);
+    }
+    let partial = snapshots.join(format!("{name}{PARTIAL_SUFFIX}"));
+    let staged = VaultPaths::new(&partial);
+    create_private_dir(staged.root())?;
+    create_private_dir(&staged.documents())?;
+    copy_regular_files(paths.root(), staged.root(), Some(LOCK_FILE))?;
+    copy_regular_files(&paths.documents(), &staged.documents(), None)?;
+    sync_dir(&staged.documents())?;
+    sync_dir(staged.root())?;
+    fs::rename(&partial, &final_path).map_err(io_error("rename"))?;
+    sync_dir(&snapshots)?;
+    Ok(final_path)
+}
+
+/// Copies every regular file directly in `from` into `to` with `copy_private_file`, but the one
+/// named `except`; links, folders and anything else are left. A missing `from` holds none.
+fn copy_regular_files(from: &Path, to: &Path, except: Option<&str>) -> Result<()> {
+    let entries = match fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error("read_dir")(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(io_error("read_dir"))?;
+        let name = entry.file_name();
+        let skipped = except.is_some_and(|except| name == except);
+        if skipped || !entry.file_type().map_err(io_error("file_type"))?.is_file() {
+            continue;
+        }
+        copy_private_file(&entry.path(), &to.join(&name))?;
+    }
+    Ok(())
 }
 
 /// Checks the backup at `backup` with `data_key` and returns its header. In order; unless
@@ -837,16 +920,73 @@ fn document_files(conn: &rusqlite::Connection) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Deletes every folder in `destination` named `Croesus-backup-*.partial` (a link of that name
-/// is left alone), then flushes `destination` if it deleted any.
+/// A `path` that is the root of the vault at `paths`, or lies inside it or inside
+/// `<root>.rotating`, `<root>.old` or `<root>.trash`, is
+/// `BackupInvalid { reason: "inside_vault" }`: a rotation or a restore discards those folders
+/// whole, and the repair of a swap moves or deletes them. Each path is compared as `resolved`
+/// gives it, so a link or a `..` does not hide where `path` leads.
+fn refuse_inside_vault(paths: &VaultPaths, path: &Path) -> Result<()> {
+    let target = resolved(path)?;
+    for folder in [
+        paths.root().to_path_buf(),
+        paths.sibling(swap::NEW),
+        paths.sibling(swap::OLD),
+        paths.sibling(swap::TRASH),
+    ] {
+        if target.starts_with(resolved(&folder)?) {
+            return Err(invalid("inside_vault"));
+        }
+    }
+    Ok(())
+}
+
+/// `path` as the file system leads to it: its longest ancestor that exists, with every link and
+/// `..` resolved (`fs::canonicalize`; an empty ancestor is the current folder), then the rest of
+/// `path`, which does not exist yet. A rest that holds anything but plain names (a `..` after a
+/// folder that does not exist yet) is `BackupInvalid { reason: "path" }`: where it leads
+/// depends on folders not yet made, so it cannot be checked.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    for ancestor in path.ancestors() {
+        let existing = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        let base = match fs::canonicalize(existing) {
+            Ok(base) => base,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(io_error("canonicalize")(e)),
+        };
+        let Ok(rest) = path.strip_prefix(ancestor) else {
+            continue;
+        };
+        if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(invalid("path"));
+        }
+        return Ok(base.join(rest));
+    }
+    Err(invalid("path"))
+}
+
+/// Deletes every folder in `destination` named `Croesus-backup-*.partial` or
+/// `Croesus-copy-*.partial` (a link of that name is left alone), then flushes `destination` if
+/// it deleted any.
 fn remove_partial_folders(destination: &Path) -> Result<()> {
     let mut removed = false;
     for entry in fs::read_dir(destination).map_err(io_error("read_dir"))? {
         let entry = entry.map_err(io_error("read_dir"))?;
         let name = entry.file_name();
-        let partial = name
-            .to_str()
-            .is_some_and(|name| name.starts_with(FOLDER_PREFIX) && name.ends_with(PARTIAL_SUFFIX));
+        let partial = name.to_str().is_some_and(|name| {
+            (name.starts_with(FOLDER_PREFIX) || name.starts_with(COPY_PREFIX))
+                && name.ends_with(PARTIAL_SUFFIX)
+        });
         if partial && entry.file_type().map_err(io_error("file_type"))?.is_dir() {
             fs::remove_dir_all(entry.path()).map_err(io_error("remove_dir"))?;
             removed = true;
@@ -954,8 +1094,8 @@ mod tests {
     use crate::vault::wrap::{Purpose, subkey};
     // Named one by one: `crate::vault::*` would bring in the vault's own `create`.
     use crate::vault::{
-        KdfParams, Passphrase, VaultId, VaultKind, VaultSession, create_at, recover_at, unlock_at,
-        unlock_with,
+        KdfParams, Passphrase, VaultId, VaultKind, VaultSession, create_at, recover_at,
+        test_recovery_key, unlock_at, unlock_with,
     };
 
     /// The helpers of task 1.5a (db.rs), for the tests of task 1.8b.
@@ -1434,6 +1574,58 @@ mod tests {
         assert_eq!(names_in(dest.path()), ["Croesus-backup-20261201T000000Z"]);
     }
 
+    // Added by the review of tasks 1.1b to 1.9 (note 0010): a rotation or a restore discards the
+    // vault folder and the folders of a swap whole, with any backup in them, so none is written
+    // there. A link does not hide where a destination leads, and a `..` after a folder that does
+    // not exist yet, which `create_dir_all` would follow back up, is refused as it is.
+    #[test]
+    fn no_backup_is_written_inside_the_vault() {
+        let (tmp, s) = marked_vault();
+        let paths = s.paths().clone();
+        let mut refused = vec![
+            (paths.root().to_path_buf(), "inside_vault"),
+            (paths.root().join("Backups"), "inside_vault"),
+            (paths.documents().join("Backups"), "inside_vault"),
+            (paths.sibling(".rotating").join("Backups"), "inside_vault"),
+            (paths.sibling(".old"), "inside_vault"),
+            (paths.sibling(".trash").join("Backups"), "inside_vault"),
+            (
+                tmp.path()
+                    .join("missing")
+                    .join("..")
+                    .join("vault")
+                    .join("Backups"),
+                "path",
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(paths.root(), tmp.path().join("link")).unwrap();
+            refused.push((tmp.path().join("link").join("Backups"), "inside_vault"));
+        }
+        let before = contents_under(paths.root());
+        let beside = names_in(tmp.path());
+        for (destination, reason) in &refused {
+            let result = create(&s, destination, t0());
+            assert!(
+                matches!(result, Err(Error::BackupInvalid { reason: r }) if r == *reason),
+                "{}: {result:?}",
+                destination.display()
+            );
+        }
+        assert_eq!(contents_under(paths.root()), before);
+        assert_eq!(
+            names_in(paths.root()),
+            ["croesus.db", "vault", "vault.json", "vault.lock"]
+        );
+        assert_eq!(names_in(tmp.path()), beside);
+        assert_eq!(settings::last_backup_at(s.conn()).unwrap(), None);
+
+        // Beside the vault, and in its folder of safety copies, a backup is written.
+        create(&s, &tmp.path().join("Backups"), t0()).unwrap();
+        create(&s, &paths.snapshots(), t0()).unwrap();
+    }
+
     // Task 1.8b: restore, delete, and the backup before an upgrade.
 
     /// Two invented documents.
@@ -1498,6 +1690,7 @@ mod tests {
             ),
             (s.vault_id(), 1, t0())
         );
+        assert!(!report.needs_recover);
         assert_private(other.root());
         let r = unlock_at(&other, &Passphrase::new(P1), t0()).unwrap();
         assert_eq!(r.vault_id(), s.vault_id());
@@ -1719,13 +1912,66 @@ mod tests {
             "{:?}",
             report.previous
         );
-        recover_at(
+        // Added by the review of tasks 1.1b to 1.9 (note 0010): the report says the recovery key
+        // was used, so that the caller goes on to `recover`, which makes the owner choose a new
+        // passphrase and take a new recovery key (design 9.2); the key typed then opens nothing.
+        assert!(report.needs_recover);
+        let (s, rk2) = recover_at(
             &paths,
             &rk,
             &Passphrase::new(P2),
             t0() + SignedDuration::hours(1),
         )
         .unwrap();
+        s.lock();
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::WrongRecoveryKey)
+        ));
+        test_recovery_key(&paths, &rk2).unwrap();
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t0()),
+            Err(Error::WrongPassphrase)
+        ));
+    }
+
+    // Added by the review of tasks 1.1b to 1.9 (note 0010): a backup put inside the vault folder
+    // by hand would go with the old folder once the present state was backed up, and one inside
+    // a folder of a swap would be moved or deleted by the repair, so restore refuses it before
+    // anything is touched.
+    #[test]
+    fn restore_refuses_a_backup_inside_the_vault() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        for folder in [paths.root().join("Backups"), paths.sibling(".rotating")] {
+            let inside = folder.join(backup.file_name().unwrap());
+            std::fs::create_dir_all(&folder).unwrap();
+            copy_tree(&backup, &inside);
+            let before = contents_under(paths.root());
+            let result = restore(
+                &inside,
+                &paths,
+                Credential::Passphrase(&Passphrase::new(P1)),
+                t0() + SignedDuration::hours(1),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::BackupInvalid {
+                        reason: "inside_vault"
+                    })
+                ),
+                "{}: {result:?}",
+                folder.display()
+            );
+            assert_eq!(contents_under(paths.root()), before);
+            assert!(inside.join("manifest.json").is_file());
+            assert!(!paths.snapshots().exists());
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -2170,5 +2416,86 @@ mod tests {
         assert_eq!(user_version(s.conn()), db::MIGRATIONS.len() as i64);
         assert!(!table_exists(s.conn(), "test_upgrade"));
         verify(&other, &others).unwrap();
+    }
+
+    // Added by the review of tasks 1.1b to 1.9 (note 0010, decision 25): a vault whose own content
+    // stops a signed snapshot (a document file missing or altered) is copied whole into
+    // `<root>.snapshots` before the upgrade, so that one damaged document does not lock the owner
+    // out after an update that adds a migration. A copy of the same name already there is not
+    // taken for one.
+    #[test]
+    fn upgrade_of_a_damaged_vault_copies_it_whole_first() {
+        let (more, n) = (one_more(), db::MIGRATIONS.len() as i64);
+        let copy_name = "Croesus-copy-20261201T000000Z";
+        for damage in ["delete a document", "flip a byte in a document"] {
+            let (_tmp, paths) = fresh();
+            let (s, _rk) = new_vault(paths.root());
+            for content in [ONE, TWO] {
+                s.documents().put(content, t0()).unwrap();
+            }
+            s.lock();
+            let first = paths
+                .documents()
+                .join(names_in(&paths.documents()).remove(0));
+            match damage {
+                "delete a document" => std::fs::remove_file(&first).unwrap(),
+                "flip a byte in a document" => flip_a_byte(&first),
+                _ => unreachable!(),
+            }
+            let before = contents_under(paths.root());
+
+            let s = unlock_with(&paths, &Passphrase::new(P1), t0(), &more).unwrap();
+            assert_eq!(user_version(s.conn()), n + 1, "{damage}");
+            s.lock();
+            assert_eq!(names_in(&paths.snapshots()), [copy_name], "{damage}");
+            assert!(list(&paths.snapshots()).unwrap().is_empty());
+            let copy = paths.snapshots().join(copy_name);
+            assert_private(&copy);
+            // Every file of the vault as it was before the upgrade, but its lock file.
+            let relative = |files: BTreeMap<PathBuf, Vec<u8>>, base: &Path| {
+                files
+                    .into_iter()
+                    .map(|(path, bytes)| (path.strip_prefix(base).unwrap().to_path_buf(), bytes))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let mut expected = relative(before, paths.root());
+            assert!(expected.remove(Path::new("vault.lock")).is_some());
+            assert_eq!(relative(contents_under(&copy), &copy), expected, "{damage}");
+            let old = unlock_at(&VaultPaths::new(&copy), &Passphrase::new(P1), t0()).unwrap();
+            assert_eq!(user_version(old.conn()), n);
+            assert!(!table_exists(old.conn(), "test_upgrade"));
+        }
+
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.documents().put(ONE, t0()).unwrap();
+        s.lock();
+        std::fs::remove_file(
+            paths
+                .documents()
+                .join(names_in(&paths.documents()).remove(0)),
+        )
+        .unwrap();
+        std::fs::create_dir_all(paths.snapshots().join(copy_name)).unwrap();
+        assert!(matches!(
+            unlock_with(&paths, &Passphrase::new(P1), t0(), &more),
+            Err(Error::UpgradeNeedsBackup)
+        ));
+        assert!(names_in(&paths.snapshots().join(copy_name)).is_empty());
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(user_version(s.conn()), n);
+        s.lock();
+        let s = unlock_with(
+            &paths,
+            &Passphrase::new(P1),
+            t0() + SignedDuration::seconds(1),
+            &more,
+        )
+        .unwrap();
+        assert_eq!(user_version(s.conn()), n + 1);
+        assert_eq!(
+            names_in(&paths.snapshots()),
+            [copy_name, "Croesus-copy-20261201T000001Z"]
+        );
     }
 }
