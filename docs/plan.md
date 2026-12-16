@@ -183,7 +183,7 @@ Nothing in this table has been run on a Mac yet.
 | Node / pnpm | 22 / 10.28.0 | | Ran here |
 | `just` | 1.21 or newer | | Ran here (1.21.0 from Ubuntu). Use only features that exist in 1.21. |
 | `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. Locked 2026-12-16 (note 0005); the whole lock passed the 14-day rule only from 2026-12-16T16:29:14Z, because of `pin-project-lite`. Needs `icons/icon.png` (RGBA) or the build fails. |
-| `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Locked and ran 2026-12-16 (task 1.5a, note 0011): reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` (OpenSSL 3.0.13) on Linux. Brings `sqlcipher-src` 420.0.0, which needs a licence exception (note 0011); `hashlink` moved back to 0.12.2 for the 14-day rule. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
+| `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Locked and ran 2026-12-16 (task 1.5a, note 0011): reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` (OpenSSL 3.0.13) on Linux. Brings `sqlcipher-src` 420.0.0, which needs a licence exception (note 0011); `hashlink` moved back to 0.12.2 for the 14-day rule. Do not take 0.44.0 (2026-12-10) before 2026-12-24. Since task 1.11b the versions and the provider are pinned by `crates/core/tests/vault_versions.rs`, and `just db-source-check` found the bundled source identical to upstream v4.20.0 on 2026-12-16 (note 0011). |
 | `argon2` | =0.6.0, feature `zeroize` | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). Feature `zeroize` since the review of tasks 1.1a to 1.4 (note 0010). |
 | `blake2` | =0.11.0, no default features, feature `zeroize` | 2026-08-26 | Under `argon2`; a direct line since the review of tasks 1.1a to 1.4 only to turn on `zeroize`, which `argon2`'s own feature does not (notes 0010, 0011) |
 | `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
@@ -197,7 +197,7 @@ Nothing in this table has been run on a Mac yet.
 | `unicode-normalization` | =0.1.26 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
 | `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | =1.0.228 (feature `derive`) / =2.0.21 / =4.6.10 (feature `derive`) / =7.5.5 / =3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); `serde` and `tempfile` (tests only) locked and ran 2026-12-16 (task 1.3b, note 0011); `clap` and `rpassword` locked and ran 2026-12-16 (task 1.10, note 0011): `croesus vault …`, with the error texts the stage 1 plan quotes; `rpassword` reads the hidden passphrase from `/dev/tty` on Unix and has no wiping feature (note 0010). `clap` brings `anstream`, `colorchoice` and the four `anstyle` packages, published 2026-12-02 from 19:20:24Z to 19:20:32Z: past 14 days only from 2026-12-16T19:20:32Z. |
 | `serde_json` | =1.0.157 | 2026-12-07 | Locked and ran 2026-12-16 (task 1.3b, note 0011): `vault.json`. Younger than 14 days: a security fix (RUSTSEC-2026-0649, -0650, -0659), excepted since note 0005; 1.0.154, the newest older version, is refused by `just audit` |
-| `time` | =0.3.55, features `formatting`, `parsing` | 2026-08-01 | Locked and ran 2026-12-16 (task 1.3b, note 0011): RFC 3339 times in the header |
+| `time` | =0.3.55, features `formatting`, `parsing` | 2026-08-01 | Locked and ran 2026-12-16 (task 1.3b, note 0011): RFC 3339 times in the header; also `croesus-fixturegen` since task 1.11b, with `croesus-core` and (tests only) `tempfile` |
 | `csv` / `encoding_rs` / `quick-xml` / `toml` / `tar` | 1.4.0 / 0.8.44 / 0.42.0 / 0.9.8 / 0.4.46 | all before 2026-11-01 | Looked up only |
 | `cargo-deny` / `cargo-audit` | 0.22.0 / 0.23.0 | 2026-11-19 / 2026-11-10 | Prebuilt Linux binaries downloaded from each project's GitHub releases; the advisory database is reachable |
 | `react`, `react-dom` | 19.3.1 | 2026-10-14 | Ran here |
@@ -246,7 +246,7 @@ It may not change one without a decision note and a matching edit here.
 |---|---|---|
 | `croesus-core` | library | No Tauri, no window code. Everything else depends on it. |
 | `croesus-cli` | binary `croesus` | Rules in design 9.7 |
-| `croesus-fixturegen` | binary | Deterministic; no clock, no system randomness |
+| `croesus-fixturegen` | binary | Deterministic; no clock, no system randomness. The one exception is `vault-fixture`, which made the committed vault `fixtures/vault-v1/` once with the operating system's randomness (note 0012) |
 | `croesus-app` | binary | Bundle identifier `local.croesus.desktop`, product name `Croesus` |
 | `croesus-testserver` | binary | Feature `test-server` only; refuses to build in release |
 
@@ -262,6 +262,7 @@ It may not change one without a decision note and a matching edit here.
 | `just audit` | `cargo deny check`, `cargo audit` |
 | `just lock-report` | Every locked package with the time it was published, for decision notes |
 | `just fixtures` / `just fixtures-check` | Regenerates `fixtures/`; regenerates into a temporary folder and compares |
+| `just db-source-check` | Rebuilds the bundled database source from its upstream tag and compares it with the locked crate's copy (needs the network; not part of `just ci`) |
 | `just build` | Builds the interface bundle and the command-line tool |
 | `just build-app` | Builds the window app for the current machine |
 | `just smoke-app` | Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux) |
@@ -362,6 +363,8 @@ identifier from a built-in table.
 
 - `croesus-fixturegen` writes every file under `fixtures/` from a fixed seed
   using its own small generator, so output never changes with a library version.
+  The exception is the invented vault `fixtures/vault-v1/` and its recovery key,
+  made once and kept, listed in the manifest by the hash of their bytes (note 0012).
 - People, banks and merchants come from invented name tables. Account numbers
   are harmless: IBANs start `FR00`, check digits no real IBAN can have; the
   US routing number is always `000000000`; card endings run from `0000` to

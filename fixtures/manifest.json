@@ -1,7 +1,12 @@
 {
   "version": 1,
   "files": [
-    {"path": "README.md", "sha256": "c39d0ab9d3399023a45bef4f78f03cfeb67cbc8814a39bfcdcccee7601e90957", "source": "generator"},
-    {"path": "names/sample.txt", "sha256": "e56309f618f7a18216f2ddc7d7d6da3410b49eedc279a19f8e2c9fa0f05e36d7", "source": "generator"}
+    {"path": "README.md", "sha256": "f09f6049bd4731d5187ab2c1cd04c3577706fbfd909c767340b3e3d75c496a25", "source": "generator"},
+    {"path": "names/sample.txt", "sha256": "e56309f618f7a18216f2ddc7d7d6da3410b49eedc279a19f8e2c9fa0f05e36d7", "source": "generator"},
+    {"path": "vault-v1.recovery-key.txt", "sha256": "2fe49231d740b35cc7d2d93b82b7c4287eaf001e909873ac0149cce57268962a", "source": "vault-fixture"},
+    {"path": "vault-v1/croesus.db", "sha256": "2aa6cefee8007a930ca3149805d74811a9b95321b863d49c5bb0cd0fad682836", "source": "vault-fixture"},
+    {"path": "vault-v1/vault.json", "sha256": "69b153efb695b8c00c71f5ee43d84819de336366b58c8e5ac6f77459f6343354", "source": "vault-fixture"},
+    {"path": "vault-v1/vault/7853d23814563849572aa39a83f6f215.age", "sha256": "fb855e63d4be59af74c903da665de220acdd6106aaab1a9782efb629d53d05d3", "source": "vault-fixture"},
+    {"path": "vault-v1/vault/ba94d9af638786b7826b7a1116491ed4.age", "sha256": "c64ca09a67ee3e672fa21db525226959c0a300b532633f35693048c9f653202c", "source": "vault-fixture"}
   ]
 }

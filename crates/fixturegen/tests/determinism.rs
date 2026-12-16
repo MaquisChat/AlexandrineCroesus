@@ -55,7 +55,10 @@ fn argument_that_is_not_text_exits_2_without_echoing_it() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"usage: croesus-fixturegen --out <folder>\n");
+    assert_eq!(
+        out.stderr,
+        b"usage: croesus-fixturegen [vault-fixture] --out <folder>\n"
+    );
 }
 
 #[test]
@@ -69,6 +72,9 @@ fn empty_out_folder_exits_2_and_writes_nothing() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"usage: croesus-fixturegen --out <folder>\n");
+    assert_eq!(
+        out.stderr,
+        b"usage: croesus-fixturegen [vault-fixture] --out <folder>\n"
+    );
     assert_eq!(fs::read_dir(&here).unwrap().count(), 0);
 }

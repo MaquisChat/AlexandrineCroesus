@@ -35,6 +35,9 @@
   14 days. Documents stay X25519 files: `Identity::generate` is marked
   deprecated in favour of `age::pq`, and the one call carries
   `#[allow(deprecated)]`.
+- **2026-12-16, task 1.11b. `just db-source-check`** compares the bundled
+  database source with the upstream tag `v4.20.0` (commit
+  `355d4db92d3404e71faa8088d071a71d767807f4`); result on the day it is run.
 
 ## Crates
 
@@ -65,6 +68,11 @@ Publication times as the crates.io index gave them on the day of the task
 
 `croesus-cli` also takes `zeroize`, `time` and (tests only) `tempfile` from
 the table above since task 1.10; their versions are unchanged.
+
+`croesus-fixturegen` takes `croesus-core` (the workspace's own crate, by
+path), `time` and (tests only) `tempfile` from the table above since task
+1.11b, for its `vault-fixture` subcommand (note 0012); their versions are
+unchanged.
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
 `croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
@@ -398,6 +406,49 @@ Windows only). `anstyle-wincon` and `once_cell_polyfill` are in the lock but
 in neither the Linux nor the Mac (`aarch64-apple-darwin`) tree of
 `croesus-cli`.
 
+## Task 1.11b: what the lock gained
+
+`Cargo.lock` stayed at 540 packages: no package came in, left or moved.
+`cargo fetch` only added `croesus-core`, `tempfile` and `time` to the
+dependency list of `croesus-fixturegen`. `just guards` printed no `try:`
+line. `just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed the same two warnings as in
+task 1.6b (`basic-toml` 0.1.10, RUSTSEC-2026-0374; `chrono` 0.4.45,
+RUSTSEC-2026-0543; both unmaintained), not silenced. No licence was added to
+`deny.toml`.
+
+## Task 1.11b: the bundled database source (design 9.8)
+
+The source is the crate `sqlcipher-src`, locked as
+`420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2` with the
+checksum line
+`fd6b5280ed2593d07b2816ec531821c15c306903bcca224716f1fbcc2bbfedfe` in
+`Cargo.lock` (`libsqlite3-sys` 0.40.0 asks for exactly `=420.0.0`). How its
+authors make `sqlcipher.c` was read, not run, in `upgrade.sh` and
+`tools/releases.sh` of `https://github.com/LucaCappelletti94/sqlcipher-src`
+at commit `617c0cc9673cadddd1beefda6db47aa732d5a7ab` (2026-10-30, "Ship
+SQLCipher 4.20.0 on SQLite 3.54.1 as released"): fetch the signed tag
+`v4.20.0`, require that it points at commit
+`355d4db92d3404e71faa8088d071a71d767807f4`, `./configure` and
+`make sqlite3.c`, then copy `sqlite3.c` to `sqlcipher.c` with `sqlite3.h`
+and `sqlite3ext.h`. `just db-source-check` repeats those steps from
+github.com (it does not check the tag's signature) and compares the three
+files.
+
+Result, run on 2026-12-16 on the cloud machine, in 12 seconds: **identical**.
+The crate's own list (`SHA256SUMS`, 430 files) matched every file, and the
+target printed
+`db-source-check: identical to upstream v4.20.0; sqlcipher.c sha256 8cd2347d18886fee4651153fabeeeffb7cec008700987dab1c00261febc4220f`.
+`configure` printed two lines about Tcl (`No installed jimsh or tclsh,
+building local bootstrap jimsh0` and a warning that it cannot determine
+`TCLLIBDIR`), which do not change `sqlite3.c`.
+
+The crypto provider, as `vault_versions.rs` prints it
+(`cargo test -p croesus-core --test vault_versions -- --nocapture`): on
+Linux `openssl`, `cipher_provider_version` `OpenSSL 3.0.13 30 Jan 2024`. On
+the Mac: not yet run; the builder records it here from the Mac workflow's
+`Test` step after the push (note 0012).
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -457,6 +508,14 @@ never hold a secret, and the colour settings of the environment (such as
 None opens a connection, and `just guards` passes (`check-net-boundary.sh`
 looks at `croesus-cli`'s whole graph).
 
+Task 1.11b: `croesus-fixturegen` now depends on `croesus-core`, so it
+contains the vault code and makes vaults (invented only, with a published
+passphrase) through the core's public interface; it changes no crate's
+version. `just guards` passes (`check-net-boundary.sh` looks at the whole
+graph of every workspace crate, the generator's included). Nothing opens a
+connection; `just db-source-check` reaches github.com through `git`, run by
+hand, and is not part of `just ci`.
+
 Review of tasks 1.1a to 1.4: `blake2` was already vault code under `argon2`;
 the direct line changes no code path. Removing `hkdf` removes one crate from
 the vault code. None of the changes opens a connection.
@@ -485,7 +544,8 @@ the vault code. None of the changes opens a connection.
 
 The root `Cargo.toml` (`[workspace.dependencies]` lines and the two
 `[profile.dev.package.*]` tables), `crates/core/Cargo.toml`,
-`crates/cli/Cargo.toml` (task 1.10), `Cargo.lock`,
+`crates/cli/Cargo.toml` (task 1.10), `crates/fixturegen/Cargo.toml` (task
+1.11b), `Cargo.lock`,
 `deny.toml` (the exception for `sqlcipher-src`, task 1.5a),
 `docs/decisions/young-versions.txt` (the line for `p521`, task 1.6b), the
 rows of `docs/plan.md` section 4, and `data/wordlists/README.md` (the word

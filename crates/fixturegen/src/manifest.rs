@@ -6,20 +6,45 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-pub fn render(files: &[GeneratedFile]) -> String {
-    let mut sorted: Vec<&GeneratedFile> = files.iter().collect();
-    sorted.sort_by_key(|f| f.path);
+/// One line of `manifest.json`: a file's path below the folder (with "/"), its SHA-256 in hex,
+/// and where it came from: `"generator"` for a file `generate` writes, `"vault-fixture"` for a
+/// file of the committed vault, which is never regenerated (note 0012).
+pub struct Entry {
+    pub path: String,
+    pub sha256: String,
+    pub source: &'static str,
+}
+/// The manifest, one line per entry, sorted by the bytes of `path`.
+pub fn render_entries(entries: &[Entry]) -> String {
+    let mut sorted: Vec<&Entry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     let mut out = String::from("{\n  \"version\": 1,\n  \"files\": [\n");
-    for (i, f) in sorted.iter().enumerate() {
+    for (i, e) in sorted.iter().enumerate() {
         let comma = if i + 1 < sorted.len() { "," } else { "" };
         out.push_str(&format!(
-            "    {{\"path\": \"{}\", \"sha256\": \"{}\", \"source\": \"generator\"}}{comma}\n",
-            f.path,
-            sha256_hex(&f.bytes)
+            "    {{\"path\": \"{}\", \"sha256\": \"{}\", \"source\": \"{}\"}}{comma}\n",
+            e.path, e.sha256, e.source
         ));
     }
     out.push_str("  ]\n}\n");
     out
+}
+/// The manifest of the generated files alone. Since task 1.11b `write_tree` also lists the kept
+/// vault (`tree::kept_entries`), so only the tests use this.
+#[cfg(test)]
+pub fn render(files: &[GeneratedFile]) -> String {
+    render_entries(&generator_entries(files))
+}
+/// The generated files as manifest entries, with source `"generator"`.
+pub fn generator_entries(files: &[GeneratedFile]) -> Vec<Entry> {
+    files
+        .iter()
+        .map(|f| Entry {
+            path: f.path.to_string(),
+            sha256: sha256_hex(&f.bytes),
+            source: "generator",
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {

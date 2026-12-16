@@ -1262,3 +1262,45 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   Not checked, as the plan says: an interrupted `backup::create` leaves its
   `*.partial` folder in the destination, outside the root, which the next
   backup there deletes (task 1.8a, `interrupted_backup_leaves_no_final_folder`).
+- 2026-12-16, task 1.11b, corrections to the plan's text. (1) Stage 0's tests
+  `argument_that_is_not_text_exits_2_without_echoing_it` and
+  `empty_out_folder_exits_2_and_writes_nothing` (`crates/fixturegen/tests/determinism.rs`)
+  and `readme_ends_with_exactly_one_line_feed` (`tree.rs`) were left out of
+  the task: they pinned the old usage line and the README's old last point.
+  They now expect `usage: croesus-fixturegen [vault-fixture] --out <folder>`
+  and the README's new last point; the Files block names `determinism.rs` and
+  `readme.md`, and Step 3 item 1 says so. (2) Step 2: `cargo test -p
+  croesus-fixturegen` stops once the unit tests fail and never runs
+  `tests/vault_fixture.rs`; the plan now says `--no-fail-fast`, as task 1.10
+  found for `croesus-cli`. (3) `copy_of` in `crates/core/tests/vault_fixture.rs`
+  returns the temporary folder with the path, so the folder lives until the
+  test ends and is then deleted (a bare path would outlive its folder or
+  leave it behind); the plan's Step 1 code now shows it. (4) The Linux job
+  of the Mac workflow installs the Rust toolchain first, as `ci.yml` does
+  (note 0012). (5) Step 4 is split: the runs on this machine, and the two
+  workflow jobs, which the builder starts after the push.
+- 2026-12-16, task 1.11b, choices the plan left open. `make`'s error line for
+  a core error is its `Display` (the code and its field names, decision 3),
+  and for its own file operations the same form (`io.failed op=remove_lock
+  kind=…`); `main` prints either after `croesus-fixturegen: `. `make` takes
+  the root as `VaultPaths` keeps it (no trailing separator), so
+  `<out>.swap.lock` and `<out>.recovery-key.txt` are the names the core
+  uses; it writes the key file with `create_new`. `vault-fixture --out ""`
+  is refused with the usage line, like `--out ""`. `kept_entries` refuses a
+  link, any other kind of file and a name the manifest cannot hold as it is
+  (`"`, `\`, a control character, or not UTF-8), rather than leaving it out.
+  `manifest::render` is compiled for tests only, because `write_tree` now
+  renders the generated and the kept entries together.
+- 2026-12-16, task 1.11b, checks added beyond the plan's list, each
+  stricter: the generator test also requires the second run's standard
+  error to be exactly `croesus-fixturegen: <out> already exists`, and `vault-fixture
+  --out ""` to exit 2 with the usage line; `kept_vault_files_are_listed_and_left_alone`
+  also checks that no generated path is at or under a `KEPT` path and that
+  `x.age` and the key file are left as they were. `just fixtures-check`
+  was seen to fail once on a vault file with one byte added and once on a
+  stray `fixtures/vault-v1.swap.lock`; the fixture was then put back from a
+  copy and compared equal to it, byte for byte. It was made once and not
+  made again.
+- 2026-12-16, task 1.11b: no vault code changed. The fixture was made with
+  the core's public interface; its tests (`vault_fixture.rs`, 3 tests;
+  `vault_versions.rs`, 2 tests) passed on their first run once it existed.

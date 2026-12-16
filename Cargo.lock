@@ -759,7 +759,10 @@ dependencies = [
 name = "croesus-fixturegen"
 version = "0.0.0"
 dependencies = [
+ "croesus-core",
  "sha2",
+ "tempfile",
+ "time",
 ]
 
 [[package]]

@@ -92,14 +92,37 @@ audit:
 fixtures:
     cargo run --locked --quiet --package croesus-fixturegen -- --out fixtures
 
+# The committed vault cannot be regenerated (note 0012): it is copied in first, so a changed, added
+# or removed vault file shows as a difference in manifest.json.
 # Regenerate into a temporary folder and compare with fixtures/.
 fixtures-check:
     #!/usr/bin/env bash
     set -euo pipefail
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
+    if [ -e fixtures/vault-v1 ]; then cp -R fixtures/vault-v1 fixtures/vault-v1.recovery-key.txt "$tmp"/; fi
     cargo run --locked --quiet --package croesus-fixturegen -- --out "$tmp"
     diff -r "$tmp" fixtures
+
+# Rebuild the bundled database source from the upstream tag and compare it with the locked crate's copy. Needs the network; not part of `just ci`.
+db-source-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    want=355d4db92d3404e71faa8088d071a71d767807f4
+    crate="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/sqlcipher-src-420.0.0+* | head -n 1)"
+    (cd "$crate/sqlcipher" && sha256sum -c --quiet SHA256SUMS)
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    git -C "$tmp" init -q
+    git -C "$tmp" fetch -q --depth 1 https://github.com/sqlcipher/sqlcipher.git refs/tags/v4.20.0:refs/tags/v4.20.0
+    test "$(git -C "$tmp" rev-parse 'v4.20.0^{commit}')" = "$want"
+    mkdir "$tmp/src"
+    git -C "$tmp" archive "$want" | tar -x -C "$tmp/src"
+    (cd "$tmp/src" && ./configure > configure.log && make sqlite3.c > make.log)
+    cmp "$tmp/src/sqlite3.c" "$crate/sqlcipher/sqlcipher.c"
+    cmp "$tmp/src/sqlite3.h" "$crate/sqlcipher/sqlite3.h"
+    cmp "$tmp/src/sqlite3ext.h" "$crate/sqlcipher/sqlite3ext.h"
+    echo "db-source-check: identical to upstream v4.20.0; sqlcipher.c sha256 $(sha256sum "$crate/sqlcipher/sqlcipher.c" | cut -d' ' -f1)"
 
 # What runs on every push.
 ci: lint test guards audit fixtures-check

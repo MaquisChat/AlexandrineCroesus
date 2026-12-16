@@ -1,6 +1,9 @@
 use crate::accounts::{US_ROUTING_NUMBER, card_ending, fr_iban, us_account_number};
+use crate::manifest::{Entry, generator_entries, render_entries, sha256_hex};
 use crate::names::{Country, banks, merchants, people};
 use crate::rng::{canary, stream};
+use crate::vault_fixture::PASSPHRASE;
+use std::io;
 use std::path::Path;
 
 pub struct GeneratedFile {
@@ -8,6 +11,18 @@ pub struct GeneratedFile {
     pub bytes: Vec<u8>,
 }
 const README: &str = include_str!("readme.md");
+/// The committed invented vault and its recovery key (`croesus-fixturegen vault-fixture`, note
+/// 0012). It cannot be made again with the same bytes, so `write_tree` never writes, changes or
+/// deletes anything at these paths: it lists their files in `manifest.json` as they are on disk.
+pub const KEPT: [&str; 2] = ["vault-v1", "vault-v1.recovery-key.txt"];
+/// The day the committed vault was made, as the generated README states it.
+pub const VAULT_FIXTURE_MADE_ON: &str = "2026-12-16";
+/// `readme.md`, then the point about the committed vault.
+fn readme() -> String {
+    format!(
+        "{README}- `vault-v1/` and `vault-v1.recovery-key.txt` are an invented vault in format 1, made once on Linux on {VAULT_FIXTURE_MADE_ON} with `croesus-fixturegen vault-fixture`. Its passphrase is `{PASSPHRASE}`. A vault cannot be made twice with the same bytes, so it is never regenerated: `manifest.json` lists its files by the hash of the bytes on disk, and `crates/core/tests/vault_fixture.rs` proves that it opens.\n"
+    )
+}
 fn sample_text() -> String {
     let label = "names/sample.txt";
     let mut rng = stream(label);
@@ -37,7 +52,7 @@ pub fn generate() -> Vec<GeneratedFile> {
     let mut files = vec![
         GeneratedFile {
             path: "README.md",
-            bytes: README.as_bytes().to_vec(),
+            bytes: readme().into_bytes(),
         },
         GeneratedFile {
             path: "names/sample.txt",
@@ -47,10 +62,59 @@ pub fn generate() -> Vec<GeneratedFile> {
     files.sort_by_key(|f| f.path);
     files
 }
-/// Writes every generated file under `out`, then `manifest.json`.
+/// Every regular file at or under a `KEPT` path in `out`: its path below `out` with "/", the
+/// SHA-256 of its bytes on disk, and source `"vault-fixture"`. A `KEPT` path that is absent
+/// gives nothing. A link or any other kind of file there, or a name the manifest cannot hold
+/// as it is, is an error.
+pub fn kept_entries(out: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for kept in KEPT {
+        match std::fs::symlink_metadata(out.join(kept)) {
+            Ok(_) => collect_kept(out, kept.to_string(), &mut entries)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(entries)
+}
+/// Adds the file at `below` (a path below `out` with "/"), or every file under that folder.
+fn collect_kept(out: &Path, below: String, entries: &mut Vec<Entry>) -> io::Result<()> {
+    let full = out.join(&below);
+    let kind = std::fs::symlink_metadata(&full)?.file_type();
+    if kind.is_dir() {
+        for entry in std::fs::read_dir(&full)? {
+            let name = entry?.file_name();
+            let name = name
+                .to_str()
+                .filter(|n| !n.chars().any(|c| c == '"' || c == '\\' || c.is_control()))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "a kept file name cannot be written in manifest.json",
+                    )
+                })?;
+            collect_kept(out, format!("{below}/{name}"), entries)?;
+        }
+        Ok(())
+    } else if kind.is_file() {
+        entries.push(Entry {
+            sha256: sha256_hex(&std::fs::read(&full)?),
+            path: below,
+            source: "vault-fixture",
+        });
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a kept path holds something other than files and folders",
+        ))
+    }
+}
+/// Writes every generated file under `out`, then `manifest.json`, which lists the generated
+/// files and `kept_entries(out)`.
 /// Existing files are overwritten; nothing is ever deleted, so a stale file left
 /// in `fixtures/` shows up as a difference in `just fixtures-check`.
-pub fn write_tree(out: &Path) -> std::io::Result<()> {
+pub fn write_tree(out: &Path) -> io::Result<()> {
     let files = generate();
     for f in &files {
         let full = out.join(f.path);
@@ -59,7 +123,9 @@ pub fn write_tree(out: &Path) -> std::io::Result<()> {
         }
         std::fs::write(full, &f.bytes)?;
     }
-    std::fs::write(out.join("manifest.json"), crate::manifest::render(&files))
+    let mut entries = generator_entries(&files);
+    entries.extend(kept_entries(out)?);
+    std::fs::write(out.join("manifest.json"), render_entries(&entries))
 }
 #[cfg(test)]
 mod tests {
@@ -111,9 +177,69 @@ mod tests {
             ["README.md", "names/sample.txt"]
         );
     }
+    /// The paths `manifest.json` lists, in its order.
+    fn listed_paths(manifest: &str) -> Vec<&str> {
+        manifest
+            .lines()
+            .filter_map(|l| l.strip_prefix("    {\"path\": \""))
+            .map(|l| l.split('"').next().unwrap())
+            .collect()
+    }
+    #[test]
+    fn kept_vault_files_are_listed_and_left_alone() {
+        assert!(generate().iter().all(|f| {
+            KEPT.iter()
+                .all(|k| f.path != *k && !f.path.starts_with(&format!("{k}/")))
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        std::fs::create_dir_all(out.join("vault-v1/vault")).unwrap();
+        std::fs::write(out.join("vault-v1/vault.json"), "abc").unwrap();
+        std::fs::write(out.join("vault-v1/vault/x.age"), "").unwrap();
+        std::fs::write(out.join("vault-v1.recovery-key.txt"), "abc").unwrap();
+        write_tree(out).unwrap();
+        let manifest = std::fs::read_to_string(out.join("manifest.json")).unwrap();
+        let paths = listed_paths(&manifest);
+        assert_eq!(
+            paths,
+            [
+                "README.md",
+                "names/sample.txt",
+                "vault-v1.recovery-key.txt",
+                "vault-v1/vault.json",
+                "vault-v1/vault/x.age"
+            ]
+        );
+        assert!(manifest.contains("    {\"path\": \"vault-v1/vault.json\", \"sha256\": \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", \"source\": \"vault-fixture\"},\n"));
+        assert!(manifest.contains("    {\"path\": \"vault-v1/vault/x.age\", \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"source\": \"vault-fixture\"}\n"));
+        assert_eq!(
+            std::fs::read(out.join("vault-v1/vault.json")).unwrap(),
+            b"abc"
+        );
+        assert_eq!(
+            std::fs::read(out.join("vault-v1/vault/x.age")).unwrap(),
+            b""
+        );
+        assert_eq!(
+            std::fs::read(out.join("vault-v1.recovery-key.txt")).unwrap(),
+            b"abc"
+        );
+        write_tree(out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("manifest.json")).unwrap(),
+            manifest
+        );
+        let bare = tempfile::tempdir().unwrap();
+        write_tree(bare.path()).unwrap();
+        let bare_manifest = std::fs::read_to_string(bare.path().join("manifest.json")).unwrap();
+        assert_eq!(
+            listed_paths(&bare_manifest),
+            ["README.md", "names/sample.txt"]
+        );
+    }
     #[test]
     fn readme_ends_with_exactly_one_line_feed() {
         let readme = &generate()[0].bytes;
-        assert!(readme.ends_with(b"plain form.\n") && !readme.ends_with(b"\n\n"));
+        assert!(readme.ends_with(b"proves that it opens.\n") && !readme.ends_with(b"\n\n"));
     }
 }

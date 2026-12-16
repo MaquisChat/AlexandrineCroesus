@@ -1672,7 +1672,7 @@ fn hits(root: &Path) -> Vec<PathBuf> { /* every regular file under root, read wh
 ### Task 1.11b: Cross-machine fixture, pinned versions, source check, Mac workflow
 **Files:**
 - Create: `crates/fixturegen/src/vault_fixture.rs`, `crates/fixturegen/tests/vault_fixture.rs`, `crates/core/tests/vault_fixture.rs`, `crates/core/tests/vault_versions.rs`, `fixtures/vault-v1/` (`vault.json`, `croesus.db`, `vault/*.age`), `fixtures/vault-v1.recovery-key.txt`, `docs/decisions/0012-vault-fixture.md`
-- Modify: `main.rs`, `manifest.rs` and `tree.rs` under `crates/fixturegen/src/`, `crates/fixturegen/Cargo.toml` (`croesus-core`, `time`; `tempfile` as a dev-dependency), `Cargo.lock`, `justfile`, `fixtures/manifest.json` and `fixtures/README.md` (regenerated), `.github/workflows/mac-build.yml`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/progress.md`, `docs/plan.md` (tick 1.11; section 5.2 gains `just db-source-check`)
+- Modify: `main.rs`, `manifest.rs`, `tree.rs` and `readme.md` under `crates/fixturegen/src/`, `crates/fixturegen/tests/determinism.rs` (the usage line), `crates/fixturegen/Cargo.toml` (`croesus-core`, `time`; `tempfile` as a dev-dependency), `Cargo.lock`, `justfile`, `fixtures/manifest.json` and `fixtures/README.md` (regenerated), `.github/workflows/mac-build.yml`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/progress.md`, `docs/plan.md` (tick 1.11; section 5.2 gains `just db-source-check`)
 - Test: the three new test files; a unit test in `tree.rs`; `just fixtures-check`; `just db-source-check`
 
 **Interfaces:**
@@ -1728,18 +1728,19 @@ db-source-check:
     cmp "$tmp/src/sqlite3ext.h" "$crate/sqlcipher/sqlite3ext.h"
     echo "db-source-check: identical to upstream v4.20.0; sqlcipher.c sha256 $(sha256sum "$crate/sqlcipher/sqlcipher.c" | cut -d' ' -f1)"
 ```
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
-// crates/core/tests/vault_fixture.rs — the committed folder is never opened in place: copy_of(dir) copies it to <a new temporary folder>/vault-v1 and returns that path
-// (unlocking writes a lock file inside the folder and one beside it); t0() is 2026-12-01T00:00:00Z
+// crates/core/tests/vault_fixture.rs — the committed folder is never opened in place: copy_of(dir) copies it to <a new temporary folder>/vault-v1 and returns
+// the temporary folder (deleted when dropped) and that path (unlocking writes a lock file inside the folder and one beside it); t0() is 2026-12-01T00:00:00Z
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault-v1");
-#[test] fn linux_made_vault_v1_opens_here() { let s = unlock_at(&VaultPaths::new(copy_of(FIXTURE)), &Passphrase::new("invented fixture passphrase only"), t0()).unwrap();
+#[test] fn linux_made_vault_v1_opens_here() { let (_tmp, root) = copy_of(FIXTURE);
+    let s = unlock_at(&VaultPaths::new(&root), &Passphrase::new("invented fixture passphrase only"), t0()).unwrap();
     assert_eq!((s.kind(), s.key_generation()), (VaultKind::Invented, 1));
     assert_eq!(s.conn().query_row("SELECT value FROM settings WHERE key = 'fixture_note'", [], |r| r.get::<_, String>(0)).unwrap(), "CANARY-V1FXT001");
     assert_eq!(s.documents().get(DocumentId(1)).unwrap().as_slice(), b"CANARY-V1DOC001 invented receipt one");
     assert_eq!(s.documents().get(DocumentId(2)).unwrap().as_slice(), b"CANARY-V1DOC002 invented receipt two"); assert_eq!(s.verify().unwrap().documents, 2); }
 #[test] fn fixture_recovery_key_is_accepted() { let key = RecoveryKey::parse(include_str!("../../../fixtures/vault-v1.recovery-key.txt")).unwrap();
-    test_recovery_key(&VaultPaths::new(copy_of(FIXTURE)), &key).unwrap(); }
+    let (_tmp, root) = copy_of(FIXTURE); test_recovery_key(&VaultPaths::new(&root), &key).unwrap(); }
 #[test] fn fixture_header_is_format_1_at_the_floor() { /* vault.json parsed as JSON: format 1, kind "invented", kdf memory_kib 65536, passes 3, lanes 4,
        created_at "2026-12-01T00:00:00Z" */ }
 // crates/core/tests/vault_versions.rs
@@ -1766,9 +1767,9 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
        2 documents; peek gives kind Invented and created_at T0. A second run on the same folder exits 1 and changes no file */ }
 #[test] fn usage_names_the_subcommand() { /* ["vault-fixture"] alone: exit status 2 and standard error "usage: croesus-fixturegen [vault-fixture] --out <folder>\n" */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core --test vault_fixture` does not compile: `couldn't read …/fixtures/vault-v1.recovery-key.txt` (from `include_str!`). `cargo test -p croesus-fixturegen` (with the three dependencies added to its manifest) fails: `kept_vault_files_are_listed_and_left_alone` at its first assertion, because the manifest lists two paths, and both tests of `tests/vault_fixture.rs`, because the stage 0 binary prints its old usage line and exits with status 2. `just db-source-check` prints `error: Justfile does not contain recipe `db-source-check``.
-- [ ] **Step 3: Implement, in this order**
-  1. The Produces list, mechanism points 1 to 4 and both recipes. This task adds the target `db-source-check`: add the row "`just db-source-check` | Rebuilds the bundled database source from its upstream tag and compares it with the locked crate's copy (needs the network; not part of `just ci`)" to `docs/plan.md` section 5.2.
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core --test vault_fixture` does not compile: `couldn't read …/fixtures/vault-v1.recovery-key.txt` (from `include_str!`). `cargo test -p croesus-fixturegen --no-fail-fast` (with the three dependencies added to its manifest; without the flag Cargo stops after the unit tests fail) fails: `kept_vault_files_are_listed_and_left_alone` at its first assertion, because the manifest lists two paths, and both tests of `tests/vault_fixture.rs`, because the stage 0 binary prints its old usage line and exits with status 2. `just db-source-check` prints `error: Justfile does not contain recipe `db-source-check``.
+- [x] **Step 3: Implement, in this order**
+  1. The Produces list, mechanism points 1 to 4 and both recipes. This task adds the target `db-source-check`: add the row "`just db-source-check` | Rebuilds the bundled database source from its upstream tag and compares it with the locked crate's copy (needs the network; not part of `just ci`)" to `docs/plan.md` section 5.2. Three stage 0 tests pin what this changes: `argument_that_is_not_text_exits_2_without_echoing_it` and `empty_out_folder_exits_2_and_writes_nothing` in `crates/fixturegen/tests/determinism.rs` now expect the new usage line, and `readme_ends_with_exactly_one_line_feed` in `tree.rs` the README's new last point (it ends `proves that it opens.`).
   2. Make the fixture once, on Linux: `cargo run --locked --quiet --package croesus-fixturegen -- vault-fixture --out fixtures/vault-v1`; set `VAULT_FIXTURE_MADE_ON`; then `just fixtures`. Git does not keep the files' private modes; unlocking does not depend on them.
   3. Write `docs/decisions/0012-vault-fixture.md` from the decisions tagged `[0012, 1.11b]`.
   4. The database source (design 9.8). The source is the crate `sqlcipher-src` (`libsqlite3-sys` 0.40.0 requires exactly `=420.0.0`), not a folder inside `libsqlite3-sys`. Read `upgrade.sh` in the crate's own repository, `https://github.com/LucaCappelletti94/sqlcipher-src` at commit `617c0cc9673cadddd1beefda6db47aa732d5a7ab`, to see how its authors make `sqlcipher.c`; do not run it.
@@ -1792,6 +1793,10 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          rustup toolchain install \
+            || rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt,clippy
       - name: Install pnpm
         run: npm install --global pnpm@10.28.0
       - name: Prepare the machine
@@ -1803,9 +1808,10 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
       - name: Open the Mac-made vault on Linux
         run: printf '%s\n' 'invented fixture passphrase only' | cargo run --locked --quiet --package croesus-cli -- vault verify --dir mac-vault --passphrase-stdin
 ```
-     The workflow file already limits permissions to `contents: read`. An artifact does not keep file modes; `verify` does not need them. Start the workflow the way task 0.8 did (`docs/progress.md` records how). If that needs the owner, ask once: "On github.com open this repository, choose Actions, then the Mac build, then Run workflow. Tell me when both jobs show a green tick, or the name of the step with a red cross."
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core --test vault_fixture && cargo test -p croesus-core --test vault_versions -- --nocapture && cargo test -p croesus-fixturegen`, then `just fixtures-check`, `just db-source-check` and `just ci`. Both workflow jobs pass; record the run in `docs/progress.md`, and in note `0011` the provider name and version printed on Linux and on the Mac. If the Mac reports another provider name than `commoncrypto` (taken from the source, not yet run), correct the test and say so in note `0012`.
-- [ ] **Step 5: Commit** — `git add Cargo.lock justfile crates/fixturegen crates/core/tests fixtures .github/workflows docs/decisions docs/progress.md docs/plan.md docs/plans` then `git commit -m "Add Linux-made vault fixture, pinned database versions and cross-machine checks"`
+     The toolchain step is the one in `ci.yml`: `scripts/setup-linux.sh` does not install Rust (note 0012). The workflow file already limits permissions to `contents: read`. An artifact does not keep file modes; `verify` does not need them. Start the workflow the way task 0.8 did (`docs/progress.md` records how). If that needs the owner, ask once: "On github.com open this repository, choose Actions, then the Mac build, then Run workflow. Tell me when both jobs show a green tick, or the name of the step with a red cross."
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core --test vault_fixture && cargo test -p croesus-core --test vault_versions -- --nocapture && cargo test -p croesus-fixturegen`, then `just fixtures-check`, `just db-source-check` and `just ci`. Record in note `0011` the provider name and version printed on Linux.
+- [ ] **Step 4, on the Mac** (after the push; split from Step 4 on 2026-12-16, note 0010): both workflow jobs pass; record the run in `docs/progress.md`, and in note `0011` the provider name and version printed on the Mac. If the Mac reports another provider name than `commoncrypto` (taken from the source, not yet run), correct the test and say so in note `0012`. Then tick 1.11 in `docs/plan.md`.
+- [x] **Step 5: Commit** — `git add Cargo.lock justfile crates/fixturegen crates/core/tests fixtures .github/workflows docs/decisions docs/progress.md docs/plan.md docs/plans` then `git commit -m "Add Linux-made vault fixture, pinned database versions and cross-machine checks"`
 
 ### Task 1.12: Security review and close
 **Files:**
