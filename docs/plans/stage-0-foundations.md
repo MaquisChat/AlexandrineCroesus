@@ -540,7 +540,7 @@ fresh_repo; rm -rf "$repo/.git"; git -C "$repo" init -q; git_q add -A; git_q com
   - `names.rs`: `pub enum Country { Us, Fr }`; `pub fn people(c: Country) -> &'static [&'static str]`; `pub fn banks(c: Country) -> &'static [&'static str]`; `pub fn merchants(c: Country) -> &'static [&'static str]`. `accounts.rs`: `pub const US_ROUTING_NUMBER: &str = "000000000";` `pub fn us_account_number(rng: &mut SplitMix64) -> String`; `pub fn fr_iban(rng: &mut SplitMix64) -> String`; `pub fn card_ending(rng: &mut SplitMix64) -> String`.
   - `manifest.rs`: `pub fn sha256_hex(bytes: &[u8]) -> String`; `pub fn render(files: &[GeneratedFile]) -> String`. `tree.rs`: `pub struct GeneratedFile { pub path: &'static str, pub bytes: Vec<u8> }`; `pub fn generate() -> Vec<GeneratedFile>` (in path order, without the manifest); `pub fn write_tree(out: &std::path::Path) -> std::io::Result<()>` (writes every file, then `manifest.json`).
 
-- [ ] **Step 1: Write the failing test.** `crates/fixturegen/Cargo.toml` has the shared `[package]` lines with `name = "croesus-fixturegen"`, `[dependencies] sha2 = { workspace = true }` and the `[lints]` table. `main.rs` declares the five modules and has an empty `main`. Each group below goes in the named file inside `#[cfg(test)] mod tests { use super::*; … }`. (Ran on 2026-12-11: these tests, exactly as written, pass against a throwaway implementation, and clippy with warnings as errors is clean.)
+- [x] **Step 1: Write the failing test.** `crates/fixturegen/Cargo.toml` has the shared `[package]` lines with `name = "croesus-fixturegen"`, `[dependencies] sha2 = { workspace = true }` and the `[lints]` table. `main.rs` declares the five modules and has an empty `main`. Each group below goes in the named file inside `#[cfg(test)] mod tests { use super::*; … }`. (Ran on 2026-12-11: these tests, exactly as written, pass against a throwaway implementation, and clippy with warnings as errors is clean.)
 ```rust
 // rng.rs
 #[test] fn splitmix64_matches_the_published_vectors() {
@@ -646,8 +646,8 @@ fixtures-check:
     diff -r "$tmp" fixtures
 ```
 Run `cargo fetch` once without `--locked` so `sha2` and what it needs enter `Cargo.lock`, then `just guards` and pin back anything it names, as in 0.4 step 4.
-- [ ] **Step 2: Run it and see it fail** — `just test`. Expected: it does not compile, because the tests name `SplitMix64`, `fnv1a64`, `generate` and the rest, which do not exist yet (errors E0425 and E0433).
-- [ ] **Step 3: Implement the modules listed under Interfaces.** The generator uses no clock, no system randomness and no library except `sha2`; the manifest is written as text, not through a JSON library. The algorithms, which the tests pin but do not explain:
+- [x] **Step 2: Run it and see it fail** — `just test`. Expected: it does not compile, because the tests name `SplitMix64`, `fnv1a64`, `generate` and the rest, which do not exist yet (errors E0425 and E0433).
+- [x] **Step 3: Implement the modules listed under Interfaces.** The generator uses no clock, no system randomness and no library except `sha2`; the manifest is written as text, not through a JSON library. The algorithms, which the tests pin but do not explain:
 ```rust
 // rng.rs — all arithmetic wraps
 // next_u64:  state += 0x9E3779B97F4A7C15; z = state;
@@ -680,9 +680,10 @@ Everything in this folder is invented. No file here came from a real bank, card 
 - Account numbers are impossible on purpose: US routing number `000000000`, IBANs starting `FR00`, card endings `0000` to `0009`.
 - Strings that start `CANARY-` are markers. Tests search disks, logs and error messages for them to prove that nothing leaks in plain form.
 ```
+One more test sits in `tree.rs`: `readme_ends_with_exactly_one_line_feed` (the README's bytes end with `plain form.` and a single line feed). `write_tree` overwrites and never deletes; a stale file in `fixtures/` is caught by `just fixtures-check` and by the manifest check.
 `SAMPLE_SHA256` is the value a throwaway run of these tables gave on 2026-12-11. If your first run gives another value while `sample_starts_with_the_recorded_rows` passes, a later table entry differs from this plan (look first at accented letters); find and fix it. Record a different value only if you can show the difference is in this plan's text, and say so in the note.
-- [ ] **Step 4: Run it and see it pass** — `just test`; `just fixtures` (writes the three files); `just fixtures-check` (no output, exit 0); `just guards` (`check-no-real-data.sh` now checks the real manifest). Then change one character in `fixtures/names/sample.txt`: `just fixtures-check` and `just guards` must both fail; `just fixtures` puts it right. `just ci` passes.
-- [ ] **Step 5: Commit.** Write `docs/decisions/0007-fixture-generator.md`: decision D16 and every package the lock gained, with version and publication date. Tick 0.6. Then `git add Cargo.toml Cargo.lock crates/fixturegen fixtures justfile docs/decisions/0007-fixture-generator.md docs/plan.md` and `git commit -m "Add the invented-data generator, its name tables, markers and manifest"`.
+- [x] **Step 4: Run it and see it pass** — `just test`; `just fixtures` (writes the three files); `just fixtures-check` (no output, exit 0); `just guards` (`check-no-real-data.sh` now checks the real manifest). Then change one character in `fixtures/names/sample.txt`: `just fixtures-check` and `just guards` must both fail; `just fixtures` puts it right. `just ci` passes.
+- [x] **Step 5: Commit.** Write `docs/decisions/0007-fixture-generator.md`: decision D16 and every package the lock gained, with version and publication date. Tick 0.6. Then `git add Cargo.toml Cargo.lock crates/fixturegen fixtures justfile docs/decisions/0007-fixture-generator.md docs/plan.md` and `git commit -m "Add the invented-data generator, its name tables, markers and manifest"`.
 
 ### Task 0.5d: Dependency audit
 **Files:**

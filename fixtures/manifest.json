@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "files": [
+    {"path": "README.md", "sha256": "37a5d9fddb295c8352368a8c0ae21cef2217fb1e707fc6e43a5036cca0c692a4", "source": "generator"},
+    {"path": "names/sample.txt", "sha256": "e56309f618f7a18216f2ddc7d7d6da3410b49eedc279a19f8e2c9fa0f05e36d7", "source": "generator"}
+  ]
+}
