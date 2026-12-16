@@ -352,7 +352,7 @@ pub(crate) fn wrap(key: &SecretBytes<32>, data_key: &SecretBytes<32>, aad: &[u8]
 pub(crate) fn wrap_with_nonce(key: &SecretBytes<32>, data_key: &SecretBytes<32>, aad: &[u8], nonce: [u8; 24]) -> Wrapped;
 pub(crate) fn unwrap(key: &SecretBytes<32>, wrapped: &Wrapped, aad: &[u8]) -> Option<SecretBytes<32>>;
 ```
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 fn id() -> VaultId { VaultId(seq(0x00)) }  fn dk() -> SecretBytes<32> { SecretBytes::from_array(seq(0x40)) }
 fn sha(b: &[u8]) -> String { to_hex(&<sha2::Sha256 as sha2::Digest>::digest(b)) }
@@ -378,16 +378,16 @@ fn sha(b: &[u8]) -> String { to_hex(&<sha2::Sha256 as sha2::Digest>::digest(b)) 
 }
 #[test] fn two_wraps_of_the_same_key_use_different_nonces() { /* wrap twice; nonces differ */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::wrap` does not compile: `cannot find function `aad_passphrase` in this scope` (E0425), and the same kind of error for `VaultId`, `subkey` and the other names.
-- [ ] **Step 3: Implement the Produces list in `wrap.rs` and `mod.rs`** with `chacha20poly1305::XChaCha20Poly1305` (`encrypt`/`decrypt` with `aead::Payload { msg, aad }`) and `hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), key).expand(info, &mut out)`. The associated data, exactly:
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::wrap` does not compile: `cannot find function `aad_passphrase` in this scope` (E0425), and the same kind of error for `VaultId`, `subkey` and the other names.
+- [x] **Step 3: Implement the Produces list in `wrap.rs` and `mod.rs`** with `chacha20poly1305::XChaCha20Poly1305` (`encrypt`/`decrypt` with `aead::Payload { msg, aad }`) and `hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), key).expand(info, &mut out)`. The associated data, exactly:
 ```text
 aad_passphrase = lp("croesus/v1/wrap") lp(format) lp(id, 16 bytes) lp(kind byte) lp(0x01)
                  lp("argon2id") lp(19) lp(memory_kib) lp(passes) lp(lanes) lp(salt, 16 bytes)          121 bytes
 aad_recovery   = lp("croesus/v1/wrap") lp(format) lp(id) lp(kind byte) lp(0x02)
                  lp("hkdf-sha256") lp("croesus/v1/recovery-wrap") lp(salt, 16 bytes)                    120 bytes
 ```
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::wrap`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions` then `git commit -m "Add sub-keys and wrapped data key with bound associated data"`
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::wrap`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions` then `git commit -m "Add sub-keys and wrapped data key with bound associated data"`
 
 ### Task 1.3b: The header file
 **Files:**

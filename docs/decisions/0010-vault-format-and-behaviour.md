@@ -34,6 +34,10 @@ commit carries it.
 - **2026-12-16, task 1.2. Unsafe code is allowed in exactly three functions**
   (`physical_memory_kib`, `harden_process`, `core_dump_limit`), each a single
   `libc` call with a `SAFETY` line; the workspace lint stays `deny`.
+- **2026-12-16, task 1.3a. Exact byte layouts** for the wrap associated
+  data, the header's canonical bytes and the manifest's canonical bytes are
+  the `lp` sequences in tasks 1.3a, 1.3b and 1.8a. Reason: no dependence on
+  JSON formatting.
 
 ## Why
 
@@ -51,7 +55,8 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 ## What changes because of it
 
 `crates/core/src/error.rs` and `crates/core/src/vault/` (`mod.rs`,
-`secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2); the two
+`secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2; `wrap.rs`
+and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`. The owner sees
 nothing yet.
 
@@ -84,3 +89,25 @@ nothing yet.
   locks the line `argon2 = "=0.6.0"`; the review decides between turning on
   `zeroize` and hashing into memory the core wipes
   (`hash_password_into_with_memory`).
+- 2026-12-16, task 1.3a: `wrap.rs` (whole module) carries `expect(dead_code)`
+  outside test builds, and `FORMAT` in `mod.rs` in every build, because the
+  header (1.3b) and the vault functions (1.6b) are their first users; remove
+  each attribute when clippy reports it unfulfilled. `VaultId`'s display now
+  uses `to_hex`; the one on `secret.rs` stays (`SecretBytes::random` and
+  `from_hex` are still used only by tests). All eight known answers of the
+  task (two associated-data hashes, three sub-keys, key B, two wraps)
+  matched on the first run.
+- 2026-12-16, task 1.3a, for the review (1.12 item 7): `chacha20poly1305`
+  0.11.0 and `hkdf` 0.13.0 as locked (default features, so `zeroize` is off
+  in `chacha20poly1305`, `chacha20` and `hmac`) do not wipe their own state.
+  Read in their source that day: the cipher copies the wrapping key (key A or
+  key B) into itself and drops it unwiped, and so do the ChaCha20 state and
+  the one-time Poly1305 key; `Hkdf::new` drops the pseudo-random key unwiped
+  and keeps an HMAC state keyed with it, also dropped unwiped (`hkdf` has no
+  `zeroize` feature, `hmac` has one). Any of these gives key A, key B or a
+  sub-key. Not changed here, because the plan locks the lines
+  `chacha20poly1305 = "=0.11.0"` and `hkdf = "=0.13.0"`; the review decides
+  together with the `argon2` finding above. What the core itself holds is
+  wiped: the opened data key goes from the library's buffer straight into
+  `Zeroizing` (which wipes the whole allocation), and the cipher checks the
+  tag before it decrypts, so a failed unwrap leaves no plain key behind.

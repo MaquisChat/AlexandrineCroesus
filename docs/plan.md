@@ -186,8 +186,8 @@ Nothing in this table has been run on a Mac yet.
 | `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Ran here. Reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` on Linux. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
 | `argon2` | =0.6.0 | 2026-08-27 | Locked and ran 2026-12-16 (task 1.2, note 0011): 64 MiB, 3 passes, 4 lanes took 0.135 s with `argon2` and `blake2` optimised in test builds (note 0010); unoptimised about 1.8 s (stage 1 plan, problem 2). |
 | `libc` | =0.2.191 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.2, note 0011): `sysconf` for the physical memory size; the core-file limit in task 1.10. |
-| `chacha20poly1305` | =0.11.0 | 2026-06-28 | Ran here: XChaCha20-Poly1305 with associated data |
-| `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | Ran here |
+| `chacha20poly1305` | =0.11.0 | 2026-06-28 | Locked and ran 2026-12-16 (task 1.3a, note 0011): XChaCha20-Poly1305 with associated data |
+| `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | `hkdf` locked and ran 2026-12-16 (task 1.3a, note 0011); `sha2` locked in stage 0 (note 0007) |
 | `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
 | `age` | =0.12.1 | 2026-07-14 | Ran here: encrypt to an X25519 recipient and decrypt |
 | `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |

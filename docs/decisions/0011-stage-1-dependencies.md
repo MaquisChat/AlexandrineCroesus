@@ -25,9 +25,12 @@ Publication times as the crates.io index gave them on the day of the task
 | `zxcvbn` | 3.1.1 | 2026-04-24T16:38:30Z | Strength floor for typed passphrases | 1.1a |
 | `argon2` | 0.6.0 | 2026-08-27T16:54:18Z | Key A (Argon2id) | 1.2 |
 | `libc` | 0.2.191 | 2026-10-16T22:56:46Z | Not in plan section 4 until this task. Physical memory size (`sysconf`); the core-file limit (task 1.10) | 1.2 |
+| `chacha20poly1305` | 0.11.0 | 2026-06-28T17:41:38Z | Wrapping the data key (XChaCha20-Poly1305 with associated data) | 1.3a |
+| `hkdf` | 0.13.0 | 2026-03-30T14:36:50Z | Sub-keys of the data key; key B from the recovery key (HKDF-SHA256) | 1.3a |
 
 `sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
-`croesus-core`, for the word-list check of task 1.1b.
+`croesus-core`, for the word-list check of task 1.1b. Task 1.3a uses it as the
+hash under HKDF.
 
 ## Why
 
@@ -39,6 +42,10 @@ plan section 4 says to take the newest version old enough: the stage plan
 pins 3.1.1 and its test scores were measured with it, and 3.1.2 asks for
 newer `fancy-regex` and `itertools` series. Moving to 3.1.2 is a separate
 change with its own note.
+
+Task 1.3a, read in the crates.io index on 2026-12-16: `chacha20poly1305`
+0.11.0 and `hkdf` 0.13.0 are the newest versions of each (only release
+candidates came before them), so section 4's rule and the stage plan agree.
 
 ## Task 1.1a: what the lock gained
 
@@ -99,6 +106,31 @@ printed the same single warning as in task 1.1a (`chrono` 0.4.45,
 RUSTSEC-2026-0543, unmaintained), not silenced. No licence was added to
 `deny.toml`.
 
+## Task 1.3a: what the lock gained
+
+`Cargo.lock` went from 435 packages to 443 (8 new). `cargo fetch` chose
+nothing younger than 14 days: `just guards` printed no `try:` line and no
+version was moved back.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| aead | 0.6.1 | 2026-06-17 | MIT OR Apache-2.0 |
+| chacha20poly1305 | 0.11.0 | 2026-06-28 | Apache-2.0 OR MIT |
+| cipher | 0.5.2 | 2026-05-19 | MIT OR Apache-2.0 |
+| hkdf | 0.13.0 | 2026-03-30 | MIT OR Apache-2.0 |
+| hmac | 0.13.0 | 2026-03-29 | MIT OR Apache-2.0 |
+| inout | 0.2.6 | 2026-11-07 | MIT OR Apache-2.0 |
+| poly1305 | 0.9.1 | 2026-07-08 | Apache-2.0 OR MIT |
+| universal-hash | 0.6.1 | 2026-02-27 | MIT OR Apache-2.0 |
+
+Already in the lock and now also used for wrapping: `chacha20` 0.10.2 (with
+its `xchacha` feature; it came with `rand`). `hmac` 0.13.0 is the version the
+stage plan names for task 1.3b, which will only add its line.
+`just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed the same single warning as in
+task 1.1a (`chrono` 0.4.45, RUSTSEC-2026-0543, unmaintained), not silenced.
+No licence was added to `deny.toml`.
+
 ## Keys and network
 
 All five crates are used by the vault code: `rand` reaches the operating
@@ -110,3 +142,9 @@ Task 1.2: `argon2` (with `blake2`, `password-hash`, `phc`, `base64ct`,
 `ctutils`, `cmov`) turns the passphrase into key A, so it is vault code; note
 0010 says which of its state it leaves unwiped. `libc` is called once, for
 `sysconf`. None opens a connection.
+
+Task 1.3a: `chacha20poly1305` (with `aead`, `cipher`, `inout`, `poly1305`,
+`universal-hash`, `chacha20`) wraps and unwraps the data key, and `hkdf`
+(with `hmac`) turns the data key into sub-keys and the recovery key into key
+B, so both are vault code; note 0010 says which of their state they leave
+unwiped. None opens a connection.
