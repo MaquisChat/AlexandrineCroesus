@@ -757,9 +757,9 @@ The licence list must be what your lock needs and nothing more. Run `cargo deny 
 - Consumes: `scripts/setup-linux.sh`, `just setup`, `just ci`; `CROESUS_BASE` (0.5b).
 - Produces: workflow `ci`, run on every push.
 
-- [ ] **Step 1: Write the check.** The check is the result of the run on GitHub, read with `gh api "repos/MaquisChat/AlexandrineCroesus/actions/runs?branch=<branch>&per_page=1" --jq '.workflow_runs[0] | {name, head_sha, status, conclusion, html_url}'`.
-- [ ] **Step 2: Run it and see it fail** — run that command now. Expected: `workflow_runs` is empty, so every field is `null`.
-- [ ] **Step 3: Write `.github/workflows/ci.yml`.** First confirm the revision: `git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1` must print `3d3c42e5aac5ba805825da76410c181273ba90b1` (read on 2026-12-11; the tagged commit is dated 2026-07-17). If it prints anything else, the tag has moved: stop, record it, and ask the owner before using either value. This text has not run on GitHub yet. GitHub's `ubuntu-24.04` machine (its published list, read 2026-12-10) has Node 22, npm and rustup but neither pnpm nor `just`; the script installs `just`. `fetch-depth: 0` gives the decision-note guard the whole history.
+- [x] **Step 1: Write the check.** The check is the result of the run on GitHub, read with `gh api "repos/MaquisChat/AlexandrineCroesus/actions/runs?branch=<branch>&per_page=1" --jq '.workflow_runs[0] | {name, head_sha, status, conclusion, html_url}'`.
+- [x] **Step 2: Run it and see it fail** — run that command now. Expected: `workflow_runs` is empty, so every field is `null`.
+- [x] **Step 3: Write `.github/workflows/ci.yml`.** First confirm the revision: `git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1` must print `3d3c42e5aac5ba805825da76410c181273ba90b1` (read on 2026-12-11; the tagged commit is dated 2026-07-17). If it prints anything else, the tag has moved: stop, record it, and ask the owner before using either value. This text has not run on GitHub yet. GitHub's `ubuntu-24.04` machine (its published list, read 2026-12-10) has Node 22, npm and rustup but neither pnpm nor `just`; the script installs `just`. `fetch-depth: 0` gives the decision-note guard the whole history.
 ```yaml
 name: ci
 on: push
@@ -783,8 +783,9 @@ jobs:
       - name: Run the checks
         run: just ci
 ```
-- [ ] **Step 4: Run it and see it pass locally** — `just ci`.
-- [ ] **Step 5: Commit and push.** Write `docs/decisions/0008-ci-workflow.md`: decision D17, the action, its tag, revision and date, and what on the machine the workflow relies on. Tick 0.7. Then `git add .github/workflows/ci.yml docs/decisions/0008-ci-workflow.md docs/plan.md` and `git commit -m "Run the checks on every push"`, then `git push`.
+As built (note 0008), the workflow also sets `CROESUS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}` so the first push of a new branch has a base, and runs `rustup toolchain install` (falling back to the channel named in `rust-toolchain.toml`) before pnpm. A second, hand-started workflow, `.github/workflows/devcontainer.yml`, builds `.devcontainer/` with `@devcontainers/cli` 0.91.0 and runs `just ci` inside it.
+- [x] **Step 4: Run it and see it pass locally** — `just ci`.
+- [x] **Step 5: Commit and push.** Write `docs/decisions/0008-ci-workflow.md`: decision D17, the action, its tag, revision and date, and what on the machine the workflow relies on. Tick 0.7. Then `git add .github/workflows/ci.yml docs/decisions/0008-ci-workflow.md docs/plan.md` and `git commit -m "Run the checks on every push"`, then `git push`.
 - [ ] **Step 6: Read the result.** Repeat the command from step 1 until `status` is `completed`; `conclusion` must be `success` and `head_sha` your commit. If it failed, `gh api repos/MaquisChat/AlexandrineCroesus/actions/runs/<id>/jobs --jq '.jobs[].steps[] | select(.conclusion == "failure") | .name'` names the step. If the log cannot be read from your machine, ask the owner to open `html_url` and copy the failing step's last lines; they hold no private data. Fix, add a dated line to note 0008 saying what the first run showed, push, and read again. If `npm install --global` is refused for lack of rights, put `sudo` before it.
 
 ### Task 0.4: Bare app shell

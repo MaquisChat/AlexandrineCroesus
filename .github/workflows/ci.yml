@@ -1,0 +1,27 @@
+# Runs every check on every push. Changing this file needs a note in docs/decisions/.
+name: ci
+on: push
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CROESUS_BASE: ${{ github.event.before }}
+      CROESUS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          rustup toolchain install \
+            || rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt,clippy
+      - name: Install pnpm
+        run: npm install --global pnpm@10.28.0
+      - name: Prepare the machine
+        run: bash scripts/setup-linux.sh
+      - name: Install locked dependencies
+        run: just setup
+      - name: Run the checks
+        run: just ci

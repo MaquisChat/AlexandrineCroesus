@@ -1,0 +1,24 @@
+# Started by hand: builds .devcontainer/ on a fresh machine and runs every check inside it.
+# Changing this file needs a note in docs/decisions/.
+name: devcontainer
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  devcontainer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Install the container tool
+        run: npm install --global --ignore-scripts @devcontainers/cli@0.91.0
+      - name: Build and start the container (it runs setup-linux.sh and just setup)
+        run: devcontainer up --workspace-folder .
+      - name: Run the checks inside the container
+        run: devcontainer exec --workspace-folder . just ci
+      - name: Record the image and the tools the container was built from
+        if: always()
+        run: |
+          docker image ls --digests
+          devcontainer exec --workspace-folder . bash -c 'rustc --version; node --version; pnpm --version; just --version; cargo deny --version; cargo audit --version'
