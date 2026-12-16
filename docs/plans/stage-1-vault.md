@@ -1629,7 +1629,7 @@ mod common; use common::{run, run_with, P1, P2};
 **Interfaces:**
 - Consumes: the `croesus` binary and `common::{run_with, P1}` (1.10); the public vault interface; `croesus_core::vault::fault::{arm, ALL_POINTS}`.
 - Produces: nothing for later code. The leak test lives beside the command-line tool because Cargo gives the path of a binary (`CARGO_BIN_EXE_croesus`) only to tests of the package that builds it.
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 // crates/cli/tests/vault_leak.rs
 mod common; use common::{run_with, P1};
@@ -1648,11 +1648,12 @@ fn hits(root: &Path) -> Vec<PathBuf> { /* every regular file under root, read wh
        3 croesus vault backup --dir work/v --to work/b                4 croesus vault rotate --dir work/v
        5 croesus vault restore --dir work/v --from work/b/<the folder from 3>      6 croesus vault verify --dir work/v   (prints "documents: 2") */
     assert!(every_child_succeeded); for root in [&work, &tmp, &home] { assert_eq!(hits(root), Vec::<PathBuf>::new()); }
-    /* and the data is really there: unlock work/v in this process: settings 'note' == MARKERS[0], both documents read back */ }
+    /* and the data is really there: unlock work/v in this process: settings 'note' == MARKERS[0], one log row with code MARKERS[1], both documents read back */ }
 // crates/core/tests/vault_interruption.rs
 #![cfg(debug_assertions)]
 #[test] fn every_fault_point_leaves_a_vault_that_opens() { for point in fault::ALL_POINTS {
-        /* fresh invented vault with one settings row and two documents, and one backup of it. Run the operation that owns the point:
+        /* fresh invented vault with one settings row and two documents, and one backup of it, all at T0. Run the operation that owns the point
+           at T0 + 1 minute (at T0 backup::create would meet the set-up's backup folder and stop at backup.already_exists before any backup.* point):
            header.* -> change_passphrase(P2); create.* -> create_at on a second root; document.* -> put; backup.* -> backup::create; restore.* -> backup::restore;
            rotate.* -> rotate::rotate (its error is RotateFailed.error); swap.* -> once under each of create_at, backup::restore and rotate::rotate;
            migrate.* -> `continue`: an upgrade needs a longer list of files than this test can pass (unlock_with is private to the crate), so its vault-level
@@ -1663,10 +1664,10 @@ fn hits(root: &Path) -> Vec<PathBuf> { /* every regular file under root, read wh
            is left beside or inside the root */ }
     assert_eq!(fault::ALL_POINTS.len(), 17); }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`: before the files exist Cargo reports `no test target named`; once written, they must pass without changes to the vault code. If one fails, the vault code is wrong: fix it in the task that owns it, with a dated line in note `0010`.
-- [ ] **Step 3: Implement the helpers** (`needles`, `hits`, the scenario table). No new vault code.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`, then plant a failure once to prove the leak test bites: make step 2 of the test also write `MARKERS[0]` to `tmp/note.txt`, see `no_marker_reaches_disk_in_plain_form` fail naming that file, and remove the line.
-- [ ] **Step 5: Commit** — `git add crates/cli/tests crates/core/tests docs/decisions docs/plans` then `git commit -m "Add marker search over a full vault cycle and the fault matrix"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`: before the files exist Cargo reports `no test target named`; once written, they must pass without changes to the vault code. If one fails, the vault code is wrong: fix it in the task that owns it, with a dated line in note `0010`.
+- [x] **Step 3: Implement the helpers** (`needles`, `hits`, the scenario table). No new vault code.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli --test vault_leak && cargo test -p croesus-core --test vault_interruption`, then plant a failure once to prove the leak test bites: make step 2 of the test also write `MARKERS[0]` to `tmp/note.txt`, see `no_marker_reaches_disk_in_plain_form` fail naming that file, and remove the line.
+- [x] **Step 5: Commit** — `git add crates/cli/tests crates/core/tests docs/decisions docs/plans` then `git commit -m "Add marker search over a full vault cycle and the fault matrix"`
 
 ### Task 1.11b: Cross-machine fixture, pinned versions, source check, Mac workflow
 **Files:**

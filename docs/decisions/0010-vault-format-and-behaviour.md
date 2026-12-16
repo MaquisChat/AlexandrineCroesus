@@ -132,6 +132,10 @@ commit carries it.
   key goes on to `recover` in the same run, so the key typed opens nothing
   afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem
   19).
+- **2026-12-16, task 1.11a. The leak test lives in `crates/cli/tests/`** and
+  seeds its markers by re-running its own test executable as a child. Reason:
+  Cargo exposes the binary's path only there; the seeding must happen in a
+  process whose temporary and home folders are searched.
 
 ## Why
 
@@ -1236,3 +1240,25 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   and `version` (4) pass in debug, 16 and 4 in release. Not run on a Mac:
   the prompt on `/dev/tty` and `setrlimit` there; the Mac workflow's
   `just test` runs `vault_cli` at its next run.
+- 2026-12-16, task 1.11a: `crates/cli/tests/vault_leak.rs` and
+  `crates/core/tests/vault_interruption.rs` passed on their first run, with
+  no change to the vault code. The fault matrix arms 16 points under 24
+  operations (each `swap.*` point under `create_at`, `restore` and `rotate`)
+  in about 12 seconds; the marker search runs the whole cycle in about 7
+  seconds. Planting `MARKERS[0]` in `tmp/note.txt` from the seeding child
+  made `no_marker_reaches_disk_in_plain_form` fail naming that file, as
+  Step 4 asks; the line was removed. After the cycle the temporary and home
+  folders were empty, and the work folder held the vault, the backup and the
+  backup that restore kept in `<root>.snapshots/`, none with a needle.
+- 2026-12-16, task 1.11a, corrections to the plan's text. The operation under
+  test runs at T0 + 1 minute: the set-up's backup is made at T0, and
+  `backup::create` at T0 would stop at `backup.already_exists` (the folder
+  name is the second) before any `backup.*` point. Checks added to the plan's list, each
+  stricter than the text: the marker search also finds the log row with
+  `MARKERS[1]`, and the seeding child must report one passed test; the fault
+  matrix accepts `P2` only after an interrupted passphrase change, requires
+  the injected error to name the armed point, and requires `vault/` to hold
+  exactly the two documents (the file an interrupted `put` wrote is swept).
+  Not checked, as the plan says: an interrupted `backup::create` leaves its
+  `*.partial` folder in the destination, outside the root, which the next
+  backup there deletes (task 1.8a, `interrupted_backup_leaves_no_final_folder`).
