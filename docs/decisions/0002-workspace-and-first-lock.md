@@ -37,3 +37,16 @@ dumps) and `forbid` cannot be overridden locally.
 
 The first `Cargo.lock` holds only the two workspace crates and no package from
 crates.io.
+
+## 2026-12-16, task 0.2: build-machine scripts
+
+- `scripts/setup-linux.sh` installs the Ubuntu packages and the two audit
+  tools (prebuilt, checked against their SHA-256 before use). It was run twice
+  on Ubuntu 24.04, and once more with the audit tools removed so the download
+  path ran; all three runs succeeded.
+- `scripts/setup-mac.sh` has not been run on a Mac. Task 0.8 runs it on
+  GitHub's Mac machine for the first time.
+- The container (`.devcontainer/`) uses Microsoft's stock Ubuntu 24.04 image
+  and two stock features, then runs `scripts/setup-linux.sh`. It is named by
+  tag for now; task 0.7 brings it up on GitHub's Linux machine, runs `just ci`
+  inside it, and replaces each tag with the digest it used.

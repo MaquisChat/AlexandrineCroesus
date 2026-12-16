@@ -1,0 +1,9 @@
+{
+  "name": "Croesus build machine (Ubuntu 24.04)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": { "version": "1.97.0", "profile": "minimal", "components": "rustfmt,clippy" },
+    "ghcr.io/devcontainers/features/node:2": { "version": "22", "pnpmVersion": "10.28.0" }
+  },
+  "postCreateCommand": "bash scripts/setup-linux.sh && just setup"
+}

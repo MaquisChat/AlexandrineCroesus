@@ -412,7 +412,7 @@ an empty app opens on the owner's Mac.
   Files: `Cargo.toml`, `rust-toolchain.toml`, `justfile`, `.gitignore`, `crates/core/`, `crates/cli/`.
   Proves it: `just test` (the command-line tool reports its version and the commit it was built from).
   Done when: `just setup`, `just test` and `just lint` pass on a fresh Linux machine.
-- [ ] **0.2 Build-machine scripts.**
+- [x] **0.2 Build-machine scripts.**
   Files: `scripts/setup-linux.sh`, `scripts/setup-mac.sh`, `.devcontainer/`.
   Proves it: running `scripts/setup-linux.sh` twice in a row succeeds on Ubuntu 24.04.
   Done when: the Linux script holds only commands that were run and seen to work; the Mac script is marked "not yet run on a Mac" until task 0.8 runs it.
