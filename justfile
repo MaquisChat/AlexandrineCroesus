@@ -14,10 +14,11 @@ setup:
     if git rev-parse --git-dir > /dev/null 2>&1; then git config core.hooksPath scripts/hooks; fi
 
 # Rust tests for core, cli and fixturegen; interface unit tests.
-# The ignored test changes SQLCipher's process-wide log settings, so it runs alone (note 0010).
+# The ignored test changes SQLCipher's process-wide log settings, so it runs alone (note 0010);
+# the target fails unless it ran and passed, so a renamed or moved test cannot drop out silently.
 test:
     cargo test --locked
-    cargo test --locked --package croesus-core --lib -- --ignored --exact vault::db::tests::wrong_key_prints_nothing_to_standard_error
+    cargo test --locked --package croesus-core --lib -- --ignored --exact vault::db::tests::wrong_key_prints_nothing_to_standard_error | awk '{ print } /^test result: ok\. 1 passed;/ { ran = 1 } END { if (!ran) { print "test: the ignored test did not run" > "/dev/stderr"; exit 1 } }'
     pnpm --dir ui run test
 
 # Format check, clippy with warnings as errors, TypeScript type check.

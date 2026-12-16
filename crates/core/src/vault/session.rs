@@ -6,9 +6,10 @@
 //! wiped, and the lock file is freed last, so another holder can open the vault at once.
 //!
 //! Changing the passphrase, replacing the recovery key and recovery (`super::recover_at`)
-//! replace the header in one pattern (`replace_header`): the new header is written atomically,
-//! read back and opened with the new secret before the previous copy, which still holds the
-//! old wraps, is overwritten.
+//! replace the header in one pattern (`replace_header`): the log row is written first, then the
+//! new header atomically; it is read back and opened with the new secret before the previous
+//! copy, which still holds the old wraps, is overwritten. Such a change reports an error only
+//! while the old secrets still open the vault.
 
 use std::fmt;
 use std::fs;
@@ -49,13 +50,24 @@ pub(super) struct NewKeys<'a> {
     pub recovery: Option<&'a SecretBytes<32>>,
 }
 
-/// Steps 2 to 4 of the pattern shared by `change_passphrase`, `replace_recovery_key` and
+/// Steps 2 to 5 of the pattern shared by `change_passphrase`, `replace_recovery_key` and
 /// `recover_at` (step 1, the sealed header `next`, is the caller's):
-/// 2. `header::write_atomic`;
-/// 3. `vault.json` is read again (the file itself, not `header::load`'s fallback) and must open
+/// 2. the log row `code`, before any file changes, so that a database that cannot be written
+///    (a full disk) stops the change with the old header in place. A change that then fails
+///    leaves a row for an attempt, which is harmless;
+/// 3. `header::write_atomic`, whose rename is the commit;
+/// 4. `vault.json` is read again (the file itself, not `header::load`'s fallback) and must open
 ///    with every key in `keys`, as an unlock would: the wrap opens and the header check fits
 ///    (`HeaderTampered` if not). This proves the new header before the old one is given up;
-/// 4. `header::retire_previous`; the log row `code`.
+/// 5. `header::retire_previous`.
+///
+/// An error is returned only while `vault.json` holds no header that opens with the new
+/// secrets, so that the old ones still open the vault: once the rename has happened, the change
+/// is done and its new secret must reach the caller. When `write_atomic` fails, step 4 decides:
+/// if the new header opens, only the folder flush after the rename failed and the change goes
+/// on; otherwise `write_atomic`'s error is returned. A failure in step 5 is not returned: the
+/// next unlock retires the kept copy (`super::header_upkeep`), as after an interruption there.
+/// An injected fault stands for the program stopping at its point and is returned as it is.
 ///
 /// Returns the header as the file holds it (times to the whole second).
 pub(super) fn replace_header(
@@ -66,8 +78,20 @@ pub(super) fn replace_header(
     code: LogCode,
     now: OffsetDateTime,
 ) -> Result<Header> {
-    header::write_atomic(paths, next)?;
+    record_at(conn, code, &[], now)?;
+    let written = match header::write_atomic(paths, next) {
+        Ok(()) => prove(paths, &keys)?,
+        Err(e @ Error::InjectedFault { .. }) => return Err(e),
+        Err(e) => prove(paths, &keys).map_err(|_| e)?,
+    };
+    // Not returned (see above): the change has happened and been proven.
+    let _ = header::retire_previous(paths);
+    Ok(written)
+}
 
+/// Step 4 of `replace_header`: `vault.json` as the file holds it, provided it opens with every
+/// key in `keys` and its header check fits.
+fn prove(paths: &VaultPaths, keys: &NewKeys<'_>) -> Result<Header> {
     let bytes = fs::read(paths.header()).map_err(|e| Error::Io {
         op: "read_header",
         kind: e.kind(),
@@ -95,9 +119,6 @@ pub(super) fn replace_header(
         let data_key = unwrap(key_b, &written.wrap_recovery, &aad).ok_or(Error::HeaderTampered)?;
         written.verify_check(&data_key)?;
     }
-
-    header::retire_previous(paths)?;
-    record_at(conn, code, &[], now)?;
     Ok(written)
 }
 
@@ -309,9 +330,10 @@ impl VaultSession {
     }
 
     /// `replace_header` for this session. On success the session holds the new header. On
-    /// failure the file may hold the old header or the new one, so the session takes the
-    /// header the next unlock would load, provided it fits this session's data key; `reauth`
-    /// then asks for the passphrase the file holds.
+    /// failure the file holds the old header, unless the new one failed its proof or an
+    /// injected fault stood for an interruption after the rename; so the session takes the
+    /// header the next unlock would load, provided it fits this session's data key, and
+    /// `reauth` then asks for the passphrase the file holds.
     fn replace_header(
         &mut self,
         next: &Header,
@@ -548,6 +570,8 @@ mod tests {
             Err(Error::NotFound)
         ));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        // Added by the review of tasks 1.5a to 1.6c: nothing beside an empty folder either.
+        assert!(!paths.sibling(".swap.lock").exists());
     }
 
     #[test]
@@ -591,6 +615,39 @@ mod tests {
             Err(Error::RealVaultInDevBuild)
         ));
         assert!(staged.join("g").exists());
+
+        // Added by the review of tasks 1.5a to 1.6c: create reads the kind before its repair
+        // too. A real vault in <root>.old beside an absent root, then beside an invented vault
+        // staged in its place and not committed: nothing is moved and no swap lock is made.
+        let real = Header {
+            kind: VaultKind::Real,
+            ..k_header()
+        }
+        .to_json();
+        for staged_in_place in [false, true] {
+            let (_tmp, root, paths) = fresh();
+            let old = paths.sibling(".old");
+            std::fs::create_dir(&old).unwrap();
+            std::fs::write(old.join("vault.json"), &real).unwrap();
+            if staged_in_place {
+                std::fs::create_dir(&root).unwrap();
+                std::fs::write(paths.header(), k_header().to_json()).unwrap();
+                std::fs::write(root.join("COMPLETE"), b"").unwrap();
+            }
+            assert!(
+                matches!(create_with(&paths, P1), Err(Error::RealVaultInDevBuild)),
+                "{staged_in_place}"
+            );
+            assert_eq!(std::fs::read(old.join("vault.json")).unwrap(), real);
+            assert_eq!(std::fs::read_dir(&old).unwrap().count(), 1);
+            if staged_in_place {
+                assert_eq!(std::fs::read(paths.header()).unwrap(), k_header().to_json());
+                assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+            } else {
+                assert!(!root.exists());
+            }
+            assert!(!paths.sibling(".swap.lock").exists(), "{staged_in_place}");
+        }
     }
 
     #[test]
@@ -1154,5 +1211,48 @@ mod tests {
         assert_eq!(std::fs::read(paths.header()).unwrap(), before);
         assert!(!paths.header_prev().exists());
         unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+    }
+
+    // Added by the review of tasks 1.5a to 1.6c. A change reports an error only while the old
+    // secrets still open the vault. A log row that cannot be written (a full disk, here a
+    // read-only connection) stops the change before any file changes.
+    #[test]
+    fn a_log_row_that_cannot_be_written_stops_the_change_before_the_header() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let before = std::fs::read(paths.header()).unwrap();
+        s.conn().execute_batch("PRAGMA query_only = ON").unwrap();
+        assert!(matches!(
+            s.replace_recovery_key(&r, t0()),
+            Err(Error::Database { .. })
+        ));
+        assert!(matches!(
+            s.change_passphrase(&r, &Passphrase::new(P2), t0()),
+            Err(Error::Database { .. })
+        ));
+        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+        assert!(!paths.header_prev().exists());
+        test_recovery_key(&paths, &rk).unwrap();
+        s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        s.lock();
+        unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+    }
+
+    // Added by the review of tasks 1.5a to 1.6c. A header write that fails before its rename
+    // is returned as its own error, not taken for a change that happened.
+    #[test]
+    fn a_header_write_that_fails_before_its_rename_keeps_the_old_secrets() {
+        let (_tmp, root, paths) = fresh();
+        let (mut s, rk) = new_vault(&root);
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        // A folder where `vault.json.new` would be written: the write cannot open it.
+        std::fs::create_dir(paths.header_new()).unwrap();
+        assert!(matches!(
+            s.replace_recovery_key(&r, t0()),
+            Err(Error::Io { op: "open", .. })
+        ));
+        test_recovery_key(&paths, &rk).unwrap();
+        s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
     }
 }

@@ -173,9 +173,10 @@ pub fn create(
 
 /// Makes a new vault at `paths` and opens it. The vault is built whole in `<root>.rotating`
 /// and swapped in (task 1.6a), so an interruption leaves no vault or a whole one. In order:
-/// 1. a `Real` vault in a debug build is `RealVaultInDevBuild`; `kdf` must lie between the
-///    floor and the ceiling, `passphrase` must reach the strength floor, and `now` must have an
-///    RFC 3339 form. Nothing has been touched yet;
+/// 1. a `Real` vault in a debug build is `RealVaultInDevBuild`, and so is a debug build beside
+///    a real vault (`swap::refuse_real_in_debug`, before the repair of step 2 could move it);
+///    `kdf` must lie between the floor and the ceiling, `passphrase` must reach the strength
+///    floor, and `now` must have an RFC 3339 form. Nothing has been touched yet;
 /// 2. the swap lock, and the repair of an earlier swap beside the root;
 /// 3. the root must be absent or empty (`AlreadyExists` when it holds a vault, otherwise
 ///    `FolderNotEmpty`);
@@ -201,6 +202,7 @@ pub fn create_at(
     if cfg!(debug_assertions) && kind == VaultKind::Real {
         return Err(Error::RealVaultInDevBuild);
     }
+    swap::refuse_real_in_debug(paths)?;
     kdf.check()?;
     passphrase.check_strength()?;
     time_text(now)?;
@@ -333,7 +335,9 @@ pub fn unlock_at(
 /// `unlock_at` with the migrations given. In order (R the root, O `<root>.old`, N
 /// `<root>.rotating`):
 /// 1. a debug build refuses a real vault (`swap::refuse_real_in_debug`);
-/// 2. none of R, O and N exists: `NotFound`, and no lock file is made beside it;
+/// 2. R holds no vault (`swap::holds_vault`) and neither O nor N exists: `NotFound`, and no
+///    lock file is made in or beside R. Where O or N shows an interrupted swap, step 3 repairs
+///    it first;
 /// 3. the swap lock (busy: `InUse`), and the repair beside the root;
 /// 4. R holds no vault: `NotFound`, and nothing has been created inside R;
 /// 5. the vault's own lock (busy: `InUse`), the repair inside the root, the swap lock freed;
@@ -384,15 +388,9 @@ pub(crate) fn unlock_with(
 fn open_folder(paths: &VaultPaths) -> Result<(VaultLock, Header, HeaderSource)> {
     swap::refuse_real_in_debug(paths)?;
 
-    let mut present = false;
-    for path in [
-        paths.root().to_path_buf(),
-        paths.sibling(swap::OLD),
-        paths.sibling(swap::NEW),
-    ] {
-        present |= swap::exists(&path)?;
-    }
-    if !present {
+    let interrupted =
+        swap::exists(&paths.sibling(swap::OLD))? || swap::exists(&paths.sibling(swap::NEW))?;
+    if !interrupted && !swap::holds_vault(paths.root()) {
         return Err(Error::NotFound);
     }
 
@@ -484,12 +482,15 @@ pub fn recover(
 /// 5. a new hashing salt, recovery salt and recovery key; both wraps made again with the same
 ///    data key and hashing settings; `passphrase_set_at = now`; sealed; then
 ///    `session::replace_header`, logged as `vault.recovery_used`;
-/// 6. steps 9 and 10 of `unlock_with`, for the header just written.
+/// 6. nothing that can fail: the change is done, and its new recovery key must reach the
+///    caller. Step 9 of `unlock_with` has nothing to do for the header just written (the
+///    pattern retired the kept copy, or left it to the next unlock), so it is not run.
 ///
 /// The key generation does not change. The session reports the file the header was first
-/// loaded from, as `unlock` does. A failure after the new header's rename leaves a vault that
-/// opens with the new passphrase, although its new recovery key never reached the caller
-/// (docs/plans/stage-1-vault.md, problem 16).
+/// loaded from, as `unlock` does. An error is returned only while the old header is still in
+/// place (`session::replace_header`); an interruption after the new header's rename leaves a
+/// vault that opens with the new passphrase, although its new recovery key never reached the
+/// caller (docs/plans/stage-1-vault.md, problem 16).
 pub fn recover_at(
     paths: &VaultPaths,
     key: &RecoveryKey,
@@ -550,7 +551,6 @@ pub fn recover_at(
         LogCode::RecoveryUsed,
         now,
     )?;
-    header_upkeep(paths, &written, HeaderSource::Current)?;
 
     let session = VaultSession::new(conn, data_key, written, source, paths.clone(), vault_lock);
     Ok((session, recovery_key))

@@ -287,10 +287,12 @@ mod tests {
     use std::path::Path;
 
     use crate::error::Error;
-    use crate::vault::header::Header;
+    use crate::vault::VaultPaths;
     use crate::vault::lockfile::{SwapLock, VaultLock};
-    use crate::vault::testkit::k_header;
-    use crate::vault::{VaultKind, VaultPaths};
+    // Used only by the tests that need a debug build (failure points, refusing a real vault),
+    // so that a release build of the tests has no unused item either.
+    #[cfg(debug_assertions)]
+    use crate::vault::{VaultKind, header::Header, testkit::k_header};
 
     /// `paths` of a root that does not exist yet, inside a new temporary folder.
     fn fresh() -> (tempfile::TempDir, VaultPaths) {
@@ -335,6 +337,7 @@ mod tests {
 
     /// `repair_siblings`, then `VaultLock::acquire` and `repair_in_root`; the first result that
     /// is not `Nothing`.
+    #[cfg(debug_assertions)]
     fn both(paths: &VaultPaths, lock: &SwapLock) -> Repair {
         let outside = repair_siblings(paths, lock).unwrap();
         let held = VaultLock::acquire(paths).unwrap();

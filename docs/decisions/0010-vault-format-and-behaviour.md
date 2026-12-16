@@ -535,13 +535,16 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `settings::time_text` before anything is written, as `create_at` does: the
   header's own time formatting panics on a time with no RFC 3339 form, and
   `replace_recovery_key` would otherwise write its header and only then fail
-  at the log row (`a_time_with_no_rfc_3339_form_changes_nothing`). Step 3
+  at the log row (`a_time_with_no_rfc_3339_form_changes_nothing`; since the
+  review of tasks 1.5a to 1.6c the log row comes first). Step 3
   of the pattern reads `vault.json` itself, not through `header::load`, whose
   fallback would read the old copy; it opens each changed wrap with the key A
   or key B made in step 1 (no second hash) and runs `verify_check`, as an
   unlock would; a wrap that does not open is `vault.header_tampered`. When a
   change fails, the file may hold the old header or the new one (after the
-  rename, a failed flush, read-back or retirement leaves the new one), so the
+  rename, a failed flush, read-back or retirement leaves the new one;
+  corrected by the review of tasks 1.5a to 1.6c: now only a failed read-back
+  or an injected fault does, see the last lines), so the
   session takes what `header::load` gives if it fits the session's data key:
   otherwise the session would still accept the old passphrase for `reauth`
   while the next unlock asks for the new one
@@ -552,7 +555,9 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   cannot be read is `io.failed op=read_header` and the unlock fails, where
   before this task an unreadable kept copy was never read (not a state this
   code makes). `unlock_with`'s steps are now the functions `open_folder`,
-  `open_database` and `header_upkeep`, which `recover_at` shares.
+  `open_database` and `header_upkeep`, which `recover_at` shares (since the
+  review of tasks 1.5a to 1.6c it no longer runs `header_upkeep`, see the
+  last lines).
 - 2026-12-16, task 1.6c: one more test, `a_damaged_header_does_not_bring_back_the_old_secrets`,
   pins decision 11 at the moment each change returns. The plan's tests
   compare `vault.json.prev` with `vault.json` only after a later unlock,
@@ -573,3 +578,63 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   record for `zxcvbn` (the new passphrase's strength check) and the stack
   copies inside `argon2`, `hmac` and `chacha20poly1305`. Not run on a Mac:
   nothing new beyond the header write and folder flush of task 1.3b.
+- 2026-12-16, review of tasks 1.5a to 1.6c, header changes (task 1.6c).
+  `replace_recovery_key` could return an error after its new header was in
+  place: the log row came after the rename, so a database that could not be
+  written (a full disk; in the test a read-only connection) left the old
+  recovery key refused and the new one dropped. `change_passphrase` and
+  `recover_at` had the same shape. `replace_header` now writes the log row
+  first, before any file changes, and returns an error only while
+  `vault.json` holds no header that opens with the new secrets. When
+  `write_atomic` fails, its proof decides: if the new header opens, only the
+  folder flush after the rename failed and the change goes on, otherwise the
+  write's own error is returned. A failure to retire the kept copy is not
+  returned; the next unlock retires it, as after an interruption there.
+  `recover_at` no longer runs step 9 of `unlock_with` after its change: the
+  pattern already retired the kept copy, and run there it would have
+  returned a failed retirement after the commit; the plan's task 1.7 now says
+  the same of step 10 in `recover_at`. An
+  injected fault is returned as it is, since it stands for the program
+  stopping at its point (and task 1.11a expects that error at every point).
+  A log row for a change that then fails records an attempt, which is
+  harmless. New tests: `a_log_row_that_cannot_be_written_stops_the_change_before_the_header`
+  (failed before the fix: the header had changed) and
+  `a_header_write_that_fails_before_its_rename_keeps_the_old_secrets` (pins
+  that an error before the rename is not taken for a done change). No test
+  makes the flush or the retirement fail without a new failure point. Problem
+  16 now names a recovery-key replacement too and says that only an
+  interruption reaches it for header changes; `create_at` still returns an
+  error when reopening the vault fails after its commit, as its step list
+  says, which is left for the review of task 1.12.
+- 2026-12-16, review of tasks 1.5a to 1.6c, `create_at` in a debug build
+  (task 1.6b). It took the swap lock and ran `swap::repair_siblings` without
+  `swap::refuse_real_in_debug`, against decision 17: with a real vault in
+  `<root>.old` (root absent, or holding an invented vault staged and not
+  committed), the repair renamed the real vault into place and create then
+  said `vault.already_exists`. Step 1 now calls `refuse_real_in_debug`. The
+  test `debug_build_refuses_real_vaults` gained both cases (nothing moved, no
+  `<root>.swap.lock`); both failed before the fix.
+- 2026-12-16, review of tasks 1.5a to 1.6c, unlocking a folder without a
+  vault (task 1.6b). An empty folder got `vault.not_found` but left
+  `<root>.swap.lock` beside it, against decision 18. Step 2 of `unlock_with`
+  is now "R holds no vault and neither O nor N exists → `NotFound`", before
+  any lock; where O or N shows an interrupted swap, the unlock still repairs
+  under the swap lock first (decision 17), and that lock's file stays. A
+  lone `<root>.trash` is not looked at, as before. The test
+  `unlock_of_a_missing_or_empty_folder_creates_nothing` now also checks the
+  empty folder for the sibling lock file; it failed before the fix.
+- 2026-12-16, review of tasks 1.5a to 1.6c, `swap.rs` tests in a release
+  build (task 1.6a). The imports of `Header`, `k_header` and `VaultKind` and
+  the helper `both` serve only the tests that need a debug build, so
+  `cargo clippy --locked -p croesus-core --all-targets --release -- -D warnings`
+  failed on four unused items; they now carry `#[cfg(debug_assertions)]`.
+  That command, and the core's unit tests in a release build, pass. `just
+  lint` does not build the tests in release; earlier lines that say clippy is
+  clean "for the core in release" meant without test targets.
+- 2026-12-16, review of tasks 1.5a to 1.6c, the `justfile` (task 1.5a). The
+  line that runs the ignored test alone passed with `0 passed … filtered
+  out` when the name matched nothing, so a renamed or moved test would have
+  left `just test` silently. Its output now goes through `awk`, which prints
+  it and fails the target unless it holds `test result: ok. 1 passed;`.
+  Checked through `just` with a wrong name (fails, "the ignored test did not
+  run") and with the right one (passes). No dependency changed.

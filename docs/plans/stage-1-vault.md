@@ -687,7 +687,7 @@ fn wrong_key_prints_nothing_to_standard_error() { /* make a database with key(7)
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::db` does not compile: `cannot find function `open` in this scope` (E0425), and the same kind of error for `migrate`, `MIGRATIONS` and the other names. Once `rusqlite` is in the lock, `just audit` fails too: `licenses FAILED`, naming `sqlcipher-src` and the licences `blessing` and `WTFPL`. (To see the noise the standard-error test guards against, leave out the first pragma and its line in `verify_settings` once: the ignored test fails, its log file holding three `ERROR CORE …` lines. SQLCipher buffers a log file, so the test reads it only after pointing the log elsewhere, which closes it.)
 - [x] **Step 3: Implement the Produces list in `db.rs`, add the licence exception and the line in the `justfile`.**
   `migrate`: read `PRAGMA user_version` (= number of the last file applied); above the highest number in `list` → `DatabaseTooNew`; if it is 1 or more and at least one file is pending, call `before_upgrade` once and return its error unchanged if it fails; then for each pending file, in one transaction: `execute_batch(sql)`, `fault::point("migrate.applied_uncommitted")`, `PRAGMA user_version = <number>`, commit. `Connection::open` appears nowhere else in the workspace. `map_sqlite` also takes `SqlInputError`: `rusqlite` 0.43.0 gives a statement that SQLite refuses at a known place in its text (`CREATE TABLE` of a table that exists, as in `failed_migration_rolls_back`) in that form, not as `SqliteFailure`.
-  In the `justfile`, `test` gains, after `cargo test --locked`, the line `cargo test --locked --package croesus-core --lib -- --ignored --exact vault::db::tests::wrong_key_prints_nothing_to_standard_error`.
+  In the `justfile`, `test` gains, after `cargo test --locked`, the line `cargo test --locked --package croesus-core --lib -- --ignored --exact vault::db::tests::wrong_key_prints_nothing_to_standard_error`, piped through `awk '{ print } /^test result: ok\. 1 passed;/ { ran = 1 } END { if (!ran) { print "test: the ignored test did not run" > "/dev/stderr"; exit 1 } }'`. Without the `awk` check a renamed or moved test runs as `0 passed … filtered out` and the target still passes (seen; the check was added by the review of tasks 1.5a to 1.6c).
   In `deny.toml`, inside `[licenses]` and before the `[licenses.private]` line, add the three lines below (ran: with them `cargo deny --locked check` ends `licenses ok`). `sqlcipher-src` 420.0.0 declares `MIT AND BSD-3-Clause AND blessing AND WTFPL`: `blessing` is SQLite's own public-domain text and `WTFPL` covers the libtomcrypt files in the package, which neither a Linux nor a Mac build compiles. Neither restricts use or asks for this project's source. The exception is for this one crate; the two licences do not join the general `allow` list.
 ```toml
 exceptions = [
@@ -887,7 +887,7 @@ pub(crate) fn new_document_key() -> zeroize::Zeroizing<String>;   // age::x25519
 pub fn new_vault(dir: &Path) -> (VaultSession, RecoveryKey);
 ```
 `create_at`, in order (N = `<root>.rotating`, built through `VaultPaths::new(paths.sibling(".rotating"))`):
-1. `VaultKind::Real` in a debug build → `RealVaultInDevBuild`. Then `kdf.check()`, `passphrase.check_strength()` and `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time`, not a panic in the header code). Nothing has been touched yet.
+1. `VaultKind::Real` in a debug build → `RealVaultInDevBuild`; then `swap::refuse_real_in_debug(paths)`, so that a debug build reads the kind of a vault beside the root before step 2's repair could move it (decision 17). Then `kdf.check()`, `passphrase.check_strength()` and `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time`, not a panic in the header code). Nothing has been touched yet.
 2. `SwapLock`; `swap::repair_siblings`.
 3. The root must pass `swap::is_empty_or_absent`. If not: `AlreadyExists` when `swap::holds_vault`, otherwise `FolderNotEmpty`.
 4. In N: the private folder and its `vault/`; a random vault id, data key, hashing salt, recovery salt and recovery key.
@@ -900,7 +900,7 @@ When the root was absent, the rename of the staged folder into place is itself t
 
 `unlock_with`, in order (R, N and O as in task 1.6a):
 1. `swap::refuse_real_in_debug(paths)`.
-2. None of R, O and N exists → `NotFound`. No lock file is made beside a vault that is not there.
+2. R holds no vault (`swap::holds_vault` is false: R absent, empty or holding other files) and neither O nor N exists → `NotFound`. No lock file is made in or beside a folder without a vault (decision 18); where O or N shows an interrupted swap, step 3 repairs it first.
 3. `SwapLock` (busy → `InUse`); `swap::repair_siblings`.
 4. `swap::holds_vault(R)` is false → `NotFound`. Nothing has been created inside R.
 5. `VaultLock` (busy → `InUse`); `swap::repair_in_root`; release the `SwapLock`.
@@ -929,13 +929,17 @@ When the root was absent, the rename of the staged folder into place is itself t
     s.lock(); unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap(); assert!(!paths.header_new().exists()); }
 #[test] fn unlock_of_a_missing_or_empty_folder_creates_nothing() { assert!(matches!(unlock_at(&paths, &Passphrase::new(P1), t0()), Err(Error::NotFound)));
     assert!(!paths.sibling(".swap.lock").exists()); std::fs::create_dir(&root).unwrap();
-    assert!(matches!(unlock_at(&paths, &Passphrase::new(P1), t0()), Err(Error::NotFound))); assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0); }
+    assert!(matches!(unlock_at(&paths, &Passphrase::new(P1), t0()), Err(Error::NotFound))); assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert!(!paths.sibling(".swap.lock").exists()); }   // this last line added by the review of tasks 1.5a to 1.6c
 #[test] fn create_after_a_failed_unlock_of_an_empty_folder() { /* root is an empty folder; unlock_at is Err(NotFound); then put the files "vault.lock" and ".DS_Store"
        into it: create_at is Ok and the vault unlocks */ }
 #[cfg(debug_assertions)] #[test] fn debug_build_refuses_real_vaults() {
     assert!(matches!(create_at(&paths, &Passphrase::new(P1), VaultKind::Real, KdfParams::FLOOR, t0()), Err(Error::RealVaultInDevBuild))); assert!(!paths.root().exists());
     /* an invented vault, locked, whose vault.json has "kind" edited to "real", and beside it a folder <root>.rotating holding a file g:
-       unlock_at is Err(Error::RealVaultInDevBuild) and <root>.rotating/g is still there */ }
+       unlock_at is Err(Error::RealVaultInDevBuild) and <root>.rotating/g is still there.
+       Added by the review of tasks 1.5a to 1.6c: <root>.old holding Header { kind: VaultKind::Real, ..k_header() }.to_json() as vault.json, the root absent
+       (then: the root holding k_header().to_json() as vault.json and the file COMPLETE): create_at(P1, Invented) is Err(Error::RealVaultInDevBuild),
+       neither folder has changed, and no <root>.swap.lock is made */ }
 #[test] fn create_refuses_weak_passphrase_existing_vault_and_non_empty_folder() { /* "olive kettle dragon" -> PassphraseTooWeak and no folder;
        second create_at on the same root -> AlreadyExists; a root holding one stray file -> FolderNotEmpty, file untouched */ }
 #[test] fn any_changed_header_field_makes_unlock_fail() {
@@ -996,18 +1000,21 @@ pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not prote
 impl VaultSession {
     pub fn change_passphrase(&mut self, reauth: &Reauth, new: &Passphrase, now: OffsetDateTime) -> Result<PassphraseChanged>;
     pub fn replace_recovery_key(&mut self, reauth: &Reauth, now: OffsetDateTime) -> Result<RecoveryKey>; }
-// Steps 2 to 4 of the pattern below, shared by the three (task 1.6c): returns the header as vault.json holds it.
+// Steps 2 to 5 of the pattern below, shared by the three (task 1.6c): returns the header as vault.json holds it.
 pub(super) struct NewKeys<'a> { pub passphrase: Option<&'a SecretBytes<32>>, pub recovery: Option<&'a SecretBytes<32>> }
 pub(super) fn replace_header(paths: &VaultPaths, conn: &rusqlite::Connection, next: &Header, keys: NewKeys<'_>, code: LogCode, now: OffsetDateTime) -> Result<Header>;
 ```
 All three changes follow one pattern, after `reauth.check` (the two session methods), `new.check_strength()` (where a passphrase is set) and `settings::time_text(now)` (all three, as in `create_at`: a time with no RFC 3339 form is `io.failed op=time` before anything is written, never the panic in `header::time_text`):
 1. Copy the current header. Make a new random salt and nonce for the wrap that changes (`recover_at` changes both wraps and makes a new recovery key; the hashing settings stay as they are). Set `passphrase_set_at = now` when the passphrase wrap changes. `seal`. `key_generation` does not change in this task.
-2. `header::write_atomic`.
-3. Load the file again and unwrap it with the new secret: proof that the new header opens before the old one is given up. The file read is `vault.json` itself, not `header::load` (whose fallback would read the old copy); the keys are key A and key B made in step 1, so no second hash is needed; every wrap that changed is opened and `verify_check` run, as an unlock would; a wrap that does not open is `HeaderTampered`.
-4. `header::retire_previous`; `log::record_at` with `PassphraseChanged`, `RecoveryKeyReplaced` or `RecoveryUsed`.
+2. `log::record_at` with `PassphraseChanged`, `RecoveryKeyReplaced` or `RecoveryUsed`, before any file changes: a database that cannot be written (a full disk) stops the change here with the old header in place. A change that then fails leaves a row for an attempt, which is harmless.
+3. `header::write_atomic`. Its rename is the commit.
+4. Load the file again and unwrap it with the new secret: proof that the new header opens before the old one is given up. The file read is `vault.json` itself, not `header::load` (whose fallback would read the old copy); the keys are key A and key B made in step 1, so no second hash is needed; every wrap that changed is opened and `verify_check` run, as an unlock would; a wrap that does not open is `HeaderTampered`.
+5. `header::retire_previous`.
 
-The two session methods keep the header read back in step 3. When a step fails, the file may hold the old header or the new one; the session then takes what `header::load` gives, if it passes `verify_check` with the session's data key, so that `reauth` asks for the passphrase the next unlock will ask for.
-`recover_at`, in order: `new_passphrase.check_strength()` and `settings::time_text(now)`; steps 1 to 6 of `unlock_with`; `derive_key_b`, `wrap::unwrap` with `aad_recovery` (`None` → `WrongRecoveryKey`), `verify_check`; step 8 of `unlock_with`; the pattern above; steps 9 and 10 of `unlock_with`, for the header just written (step 9 then has nothing left to do). The session reports the `HeaderSource` the header was first loaded from, as `unlock` does. `unlock_with`'s steps 1 to 6, 8 and 9 are the functions `open_folder`, `open_database` and `header_upkeep` in `mod.rs`, so `recover_at` runs the same code.
+An error is returned only while `vault.json` holds no header that opens with the new secret, so that the old secrets still open the vault: once the rename has happened the change is done, and its new secret must reach the caller. When `write_atomic` fails, step 4 decides: if the proof passes, only the folder flush after the rename failed and the change goes on; otherwise `write_atomic`'s error is returned. A failure in step 5 is not returned: the next unlock retires the kept copy (step 9 of `unlock_with`), as after an interruption there. An injected fault stands for the program stopping at its point and is returned as it is (a real interruption after the rename is problem 16).
+
+The two session methods keep the header read back in step 4. When a step fails, the file holds the old header, unless the new one failed its proof or an injected fault stood for an interruption after the rename; the session then takes what `header::load` gives, if it passes `verify_check` with the session's data key, so that `reauth` asks for the passphrase the next unlock will ask for.
+`recover_at`, in order: `new_passphrase.check_strength()` and `settings::time_text(now)`; steps 1 to 6 of `unlock_with`; `derive_key_b`, `wrap::unwrap` with `aad_recovery` (`None` → `WrongRecoveryKey`), `verify_check`; step 8 of `unlock_with`; the pattern above. Nothing after the pattern may return an error: the change is done and its new recovery key must reach the caller. Step 9 of `unlock_with` has nothing to do for the header just written (the pattern's step 5 retired the kept copy, or left it to the next unlock), so `recover_at` does not run it (changed by the review of tasks 1.5a to 1.6c: run there, it would have returned a failed retirement after the commit). The session reports the `HeaderSource` the header was first loaded from, as `unlock` does. `unlock_with`'s steps 1 to 6, 8 and 9 are the functions `open_folder`, `open_database` and `header_upkeep` in `mod.rs`, so `recover_at` runs the same code for steps 1 to 6 and 8.
 `test_recovery_key`, in order: `swap::refuse_real_in_debug`; `header::load`, and a `Real` header in a debug build → `RealVaultInDevBuild`; `derive_key_b`; `wrap::unwrap` (`WrongRecoveryKey`); `verify_check`.
 Step 9 of `unlock_with` gains its second half: when the header came from `Current` and `vault.json.prev` exists with other bytes, call `retire_previous`. This finishes a change that was cut off right after its rename. A kept copy that is missing needs nothing; one that cannot be read is `io.failed op=read_header`, and the unlock fails (not a state this code makes).
 - [x] **Step 1: Write the failing test**
@@ -1051,6 +1058,11 @@ Step 9 of `unlock_with` gains its second half: when the header came from `Curren
        s.reauth_at(works) is Ok and s.reauth_at(refused) is Err(WrongPassphrase) */ }
 #[test] fn a_time_with_no_rfc_3339_form_changes_nothing() { /* now = year -1: change_passphrase, replace_recovery_key and (after lock) recover_at
        are Err(Io { op: "time", .. }); vault.json unchanged, no vault.json.prev; P1 unlocks */ }
+// Added by the review of tasks 1.5a to 1.6c: a change reports an error only while the old secrets still open the vault.
+#[test] fn a_log_row_that_cannot_be_written_stops_the_change_before_the_header() { /* s.conn() set to PRAGMA query_only = ON: replace_recovery_key and
+       change_passphrase(P2) are Err(Error::Database { .. }); vault.json unchanged, no vault.json.prev; test_recovery_key(rk) and s.reauth_at(P1) are Ok; lock; P1 unlocks */ }
+#[test] fn a_header_write_that_fails_before_its_rename_keeps_the_old_secrets() { /* a folder made at vault.json.new: replace_recovery_key is
+       Err(Error::Io { op: "open", .. }); test_recovery_key(rk) and s.reauth_at(P1) are Ok */ }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::session` does not compile: `cannot find function `recover_at` in this scope` (E0425), and the same for `test_recovery_key`; `no method named `change_passphrase` found for struct `session::VaultSession`` (E0599), and the same for `replace_recovery_key`; the `pub use session::…` line gives `unresolved imports` (E0432) for `EARLIER_COPIES_WARNING` and `PassphraseChanged`.
 - [x] **Step 3: Implement the Produces list** following the pattern and the two ordered lines above.
@@ -1092,7 +1104,7 @@ impl VaultSession { pub fn documents(&self) -> DocumentStore<'_>;   /* 5.4 */   
 
 `get`: no row → `DocumentNotFound`. File missing, larger than `MAX_BYTES + 65_536` (refused unread), SHA-256 different from the row (compared before decrypting), or `open_document` failing → `DocumentCorrupt`.
 `verify`: `PRAGMA integrity_check` must return the one row `ok`, and `PRAGMA cipher_integrity_check` and `PRAGMA foreign_key_check` no row, else `Error::Database { code: db::INTEGRITY }`; then `db::verify_settings`, `db::check_identity`, `verify_all`.
-Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`.
+Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`. Where `recover_at` runs it too, it comes after the header change, so an error from it there is not returned: the next unlock sweeps again (task 1.6c: nothing after the pattern may return an error).
 - [ ] **Step 1: Write the failing test**
 ```rust
 #[test] fn round_trip() { let a = d.put(b"CANARY-R6N1YD4H invented receipt", t0()).unwrap(); let b = d.put(b"", t0()).unwrap(); assert_eq!((a, b), (DocumentId(1), DocumentId(2)));
@@ -1754,7 +1766,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 13. **`rusqlite`'s `backup` feature** is locked in plan section 4 but nothing in this stage uses it: the copy method is `VACUUM INTO` (roadmap 1.8). Left as locked.
 14. **The strength measure is rough.** `zxcvbn` 3.1.1 scores "correct horse battery staple" 19.27 and a random 15-character string 14.48, so the floor of 15.0 passes some famous phrases and refuses some strong short ones. The owner should know before relying on it (decision 4).
 15. **Plan section 4 locks `age` at =0.12.1, which `just audit` refuses**: RUSTSEC-2026-0387 and RUSTSEC-2026-0620 sit in its dependencies and have no fix inside the versions it accepts. 0.13.0 (2026-12-01) passes, but marks X25519 key generation as deprecated in favour of a post-quantum key type. This plan stays with X25519 (decision 19); whether documents should move to `age::pq` is a design question for the owner.
-16. **Not covered by either document: a crash between the commit of a rotation, a recovery or a first creation and the new recovery key reaching the owner** leaves a working vault whose recovery key nobody saw. The passphrase still opens it and `replace_recovery_key` issues a new key. Stage 3 should make the owner confirm each new key and offer a replacement when a run was cut short.
+16. **Not covered by either document: a crash between the commit of a rotation, a recovery, a recovery-key replacement or a first creation and the new recovery key reaching the owner** leaves a working vault whose recovery key nobody saw. (An error after the commit of a header change is not returned, task 1.6c; `create_at` still returns one when reopening the new vault fails, as its step list says.) The passphrase still opens it and `replace_recovery_key` issues a new key. Stage 3 should make the owner confirm each new key and offer a replacement when a run was cut short.
 17. **Plan section 4 lacks `hmac`, `libc` and `serde_json`**, which this stage needs, and its last rule would pick `serde_json` 1.0.154, which `just audit` refuses (decisions 5 and 13).
 18. **Plan section 5.2 has no target for the design 9.8 source check.** Task 1.11b adds `just db-source-check` (decision 32).
 
