@@ -131,7 +131,11 @@ commit carries it.
   65-character entry cannot be typed reliably. A restore with the recovery
   key goes on to `recover` in the same run, so the key typed opens nothing
   afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem
-  19).
+  19). The rules hold for every vault the secret read can reach: the one
+  named (for `restore`, the backup), the one a restore would replace, and
+  the one a swap cut short left in `<dir>.old`, which the core's repair
+  moves back before it tries the secret (added by the review of tasks 1.10
+  to 1.11b).
 - **2026-12-16, task 1.11a. The leak test lives in `crates/cli/tests/`** and
   seeds its markers by re-running its own test executable as a child. Reason:
   Cargo exposes the binary's path only there; the seeding must happen in a
@@ -1229,7 +1233,9 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   kind with `vault::peek` and repairs nothing before its rules are checked:
   a vault whose root folder is missing after an interrupted swap (only
   `<root>.old` and `<root>.rotating` beside it) is `vault.not_found` to
-  `croesus` until a program that unlocks through the core repairs it. The
+  `croesus` until a program that unlocks through the core repairs it.
+  (Corrected by the review of tasks 1.10 to 1.11b: not so for `restore`,
+  which repairs and goes on; see the dated lines.) The
   kind `peek` reads is unproven, but it is bound into both wraps: a real
   header edited to say "invented" lets `--passphrase-stdin` read a line,
   and the unlock then fails. `croesus --help` lists `self-check` in a debug
@@ -1304,3 +1310,60 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
 - 2026-12-16, task 1.11b: no vault code changed. The fixture was made with
   the core's public interface; its tests (`vault_fixture.rs`, 3 tests;
   `vault_versions.rs`, 2 tests) passed on their first run once it existed.
+- 2026-12-16, review of tasks 1.10 to 1.11b, a real vault left in
+  `<root>.old` by an interrupted swap (task 1.10; blocker). `croesus`
+  checked the rules only for the kind `vault::peek` read at `--dir`. A swap
+  cut short after `swap.old_renamed` leaves no root and the vault it was
+  replacing in `<root>.old`; `restore` then checked no rule for it, and
+  `backup::restore` repaired (moving it back) and tried the line read from
+  standard input on it. Seen with the release binary on an invented vault
+  whose header was edited to say "real": `printf … | croesus vault restore
+  --passphrase-stdin --dir v --from <backup>` answered
+  `cli.passphrase_stdin_real_vault` with `v` in place, and after `mv v
+  v.old` restored and set the "real" vault aside, exit status 0; a debug
+  build was stopped only by the core (`vault.real_vault_in_dev_build`). The
+  review's finding named `restore`; the same gap was seen for the commands
+  that unlock, in the other state a cut-short swap leaves (the new folder in
+  place with `COMPLETE`, the old one in `<root>.old`): `peek` read the new,
+  invented header, and the unlock's repair rolled back to the real vault
+  before trying the line (release: `vault.wrong_passphrase` from the edited
+  header). Every command but `create` now checks the rules once more for the
+  vault in `<root>.old` when `peek` reads one there (`check_left_by_a_swap`
+  in `vault_cmd.rs`; the name is the core's `swap::OLD`, the folder its
+  debug-build guard also reads). `create` is left out: the vault it makes
+  is new, and `create_at` stops at `vault.already_exists` once its repair
+  has moved the old folder back, before the passphrase read opens or wraps
+  anything (seen with the release binary). Where the root
+  holds no vault, the commands other than `restore` still answer
+  `vault.not_found` before reading a secret, as the line above says. New
+  test `rules_hold_for_a_vault_left_beside_by_an_interrupted_swap` (both
+  states; it failed before the fix with `vault.real_vault_in_dev_build`,
+  and runs in release too, where only this check passes it); the plan's
+  rule text, Step 1, decision 29 and review item 17 say the same. Seen
+  after the fix with the release binary: both states refused with
+  `cli.passphrase_stdin_real_vault`, nothing moved.
+- 2026-12-16, review of tasks 1.10 to 1.11b, rule 2 was half tested (task
+  1.10; major). Every test runs the binary with standard output on a pipe,
+  so for `recover` and `restore --recovery-key` the half about standard
+  output already refused and the half about standard input never decided a
+  result, and no test ran `rotate` on a real vault without
+  `--passphrase-stdin`. The rules are now decided by `rules(action, kind,
+  passphrase_stdin, Terminals { stdin, stdout })`, which reads nothing;
+  `check_rules` passes it this process's terminals. New unit test
+  `each_rule_for_a_real_vault_holds_whatever_the_terminals` in
+  `vault_cmd.rs` (every action, four terminal states, both kinds, with and
+  without `--passphrase-stdin`); `real_vault_limits` also runs `rotate`
+  (`cli.recovery_key_needs_terminal`; `cli.no_terminal` with `Rotate`
+  taken out of the rule, checked), and its comment no longer says standard
+  input decides the restore case. Taking the standard-input half out of the
+  rule now fails the unit test (checked). A run with standard output on a
+  pseudo-terminal (`script`) was not chosen: `script` takes other arguments
+  on a Mac, where the same tests run. `vault_cli` has 20 tests in debug and
+  17 in release; the binary's unit tests 1.
+- 2026-12-16, review of tasks 1.10 to 1.11b, the plan's task 1.11b (minor).
+  Step 3 was ticked, but its item 5 still said to start the Mac workflow,
+  which has not been done. That sentence and the question for the owner
+  moved into the unticked "Step 4, on the Mac".
+- 2026-12-16, review of tasks 1.10 to 1.11b: no vault code and no
+  dependency changed; only `crates/cli` and the documents. Clippy is clean
+  with and without test targets.

@@ -282,6 +282,22 @@ enum Action {
     RestoreWithRecoveryKey,
 }
 
+/// Which of the two streams rule 2 looks at is a terminal.
+#[derive(Debug, Clone, Copy)]
+struct Terminals {
+    stdin: bool,
+    stdout: bool,
+}
+
+/// `rules` with the terminals of this process (`std::io::IsTerminal`).
+fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Result<(), CliError> {
+    let terminals = Terminals {
+        stdin: io::stdin().is_terminal(),
+        stdout: io::stdout().is_terminal(),
+    };
+    rules(action, kind, passphrase_stdin, terminals)
+}
+
 /// The rules of docs/design.md section 9.7 for a vault of `kind`, in this order:
 /// 1. `--passphrase-stdin` with a vault that is not invented (`create` without `--invented`
 ///    makes a real one): `PassphraseStdinRealVault`;
@@ -290,7 +306,14 @@ enum Action {
 ///    reads a recovery key (`recover`, `restore --recovery-key`) while standard input is not a
 ///    terminal: `RecoveryKeyNeedsTerminal`;
 /// 3. `change-passphrase` or `test-recovery` on a real vault: `NotAvailableForRealVault`.
-fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Result<(), CliError> {
+///
+/// It reads nothing itself, so that each half of rule 2 can be tested without a terminal.
+fn rules(
+    action: Action,
+    kind: VaultKind,
+    passphrase_stdin: bool,
+    terminals: Terminals,
+) -> Result<(), CliError> {
     if kind == VaultKind::Invented {
         return Ok(());
     }
@@ -302,9 +325,7 @@ fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Resul
         Action::Create | Action::Recover | Action::Rotate | Action::RestoreWithRecoveryKey
     );
     let reads_recovery_key = matches!(action, Action::Recover | Action::RestoreWithRecoveryKey);
-    if (prints_recovery_key && !io::stdout().is_terminal())
-        || (reads_recovery_key && !io::stdin().is_terminal())
-    {
+    if (prints_recovery_key && !terminals.stdout) || (reads_recovery_key && !terminals.stdin) {
         return Err(CliError::RecoveryKeyNeedsTerminal);
     }
     if matches!(action, Action::ChangePassphrase | Action::TestRecovery) {
@@ -313,11 +334,37 @@ fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Resul
     Ok(())
 }
 
-/// The paths of `--dir`, as typed, once the rules for `action` and the kind the header there
-/// states (`vault::peek`) allow it.
+/// `<root>.old`: where a swap that was cut short (create, restore, rotation) leaves the vault
+/// it was replacing. The core's repair, which runs at the next unlock or restore before any
+/// secret is tried, moves it back into place, so a secret read for the root may reach it. The
+/// name is the core's (`swap::OLD`, the folder its debug-build guard also reads), and the root
+/// is kept by `VaultPaths` without a trailing separator, as the core appends to it.
+fn left_by_a_swap(paths: &VaultPaths) -> VaultPaths {
+    let mut old = paths.root().as_os_str().to_owned();
+    old.push(".old");
+    VaultPaths::new(PathBuf::from(old))
+}
+
+/// The rules for `action` once more, for the vault in `<root>.old` when `vault::peek` reads
+/// one there. A header that does not load opens with no secret, so it is passed over.
+fn check_left_by_a_swap(
+    paths: &VaultPaths,
+    action: Action,
+    passphrase_stdin: bool,
+) -> Result<(), CliError> {
+    match vault::peek(&left_by_a_swap(paths)) {
+        Ok(found) => check_rules(action, found.kind, passphrase_stdin),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The paths of `--dir`, as typed, once the rules for `action` allow the kind the header there
+/// states (`vault::peek`; its error when it reads none) and the kind of a vault an interrupted
+/// swap left in `<root>.old`.
 fn checked_paths(common: &Common, action: Action) -> Result<VaultPaths, CliError> {
     let paths = VaultPaths::new(&common.dir);
     check_rules(action, vault::peek(&paths)?.kind, common.passphrase_stdin)?;
+    check_left_by_a_swap(&paths, action, common.passphrase_stdin)?;
     Ok(paths)
 }
 
@@ -483,10 +530,12 @@ fn write_backup(common: &Common, to: &Path) -> Result<(), CliError> {
 
 /// `restore`. The rules hold for the kind the backup states (`backup::describe_backup`) and,
 /// when the folder already holds a vault, for its kind too: the same passphrase or recovery
-/// key opens both. Every secret is read, and a new passphrase checked, before anything is
-/// restored. With the recovery key, `vault::recover` follows with the same key, so that the
-/// key typed opens nothing afterwards (docs/design.md section 9.2); if it fails, the vault is
-/// restored and `croesus vault recover` finishes the change.
+/// key opens both. They hold as well for a vault an interrupted swap left in `<root>.old`,
+/// which the restore's repair moves back before it tries the secret on it (added by the review
+/// of tasks 1.10 to 1.11b). Every secret is read, and a new passphrase checked, before
+/// anything is restored. With the recovery key, `vault::recover` follows with the same key,
+/// so that the key typed opens nothing afterwards (docs/design.md section 9.2); if it fails,
+/// the vault is restored and `croesus vault recover` finishes the change.
 fn restore(
     common: &Common,
     from: &Path,
@@ -507,6 +556,7 @@ fn restore(
     if let Ok(present) = vault::peek(&paths) {
         check_rules(action, present.kind, common.passphrase_stdin)?;
     }
+    check_left_by_a_swap(&paths, action, common.passphrase_stdin)?;
     let mut input = Input::new(common.passphrase_stdin);
     if recovery_key {
         let key = input.recovery_key()?;
@@ -560,4 +610,82 @@ fn self_check(check: &SelfCheck) -> Result<(), CliError> {
         };
     }
     panic!("self-check CANARY-7QX2M9KA");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The code a rule check answers with, or "ok".
+    fn answer(result: Result<(), CliError>) -> String {
+        match result {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Every test that runs the binary has both streams on pipes, where the half of rule 2
+    /// about standard output already refuses; so the rules are decided from the two terminal
+    /// flags, and each half is pinned here (added by the review of tasks 1.10 to 1.11b).
+    #[test]
+    fn each_rule_for_a_real_vault_holds_whatever_the_terminals() {
+        const OK: &str = "ok";
+        const TERMINAL: &str = "cli.recovery_key_needs_terminal";
+        const NOT: &str = "cli.not_available_for_real_vault";
+        let states = [
+            Terminals {
+                stdin: true,
+                stdout: true,
+            },
+            Terminals {
+                stdin: true,
+                stdout: false,
+            },
+            Terminals {
+                stdin: false,
+                stdout: true,
+            },
+            Terminals {
+                stdin: false,
+                stdout: false,
+            },
+        ];
+        // The answer for a real vault without --passphrase-stdin, in the order of `states`.
+        let table = [
+            (Action::Create, [OK, TERMINAL, OK, TERMINAL]),
+            (Action::Open, [OK, OK, OK, OK]),
+            (Action::ChangePassphrase, [NOT, NOT, NOT, NOT]),
+            (Action::Recover, [OK, TERMINAL, TERMINAL, TERMINAL]),
+            (Action::TestRecovery, [NOT, NOT, NOT, NOT]),
+            (Action::Rotate, [OK, TERMINAL, OK, TERMINAL]),
+            (Action::RestoreWithPassphrase, [OK, OK, OK, OK]),
+            (
+                Action::RestoreWithRecoveryKey,
+                [OK, TERMINAL, TERMINAL, TERMINAL],
+            ),
+        ];
+        for (action, answers) in table {
+            for (terminals, want) in states.into_iter().zip(answers) {
+                let at = |kind, passphrase_stdin| {
+                    answer(rules(action, kind, passphrase_stdin, terminals))
+                };
+                assert_eq!(at(VaultKind::Real, false), want, "{action:?} {terminals:?}");
+                assert_eq!(
+                    at(VaultKind::Real, true),
+                    "cli.passphrase_stdin_real_vault",
+                    "{action:?} {terminals:?}"
+                );
+                assert_eq!(
+                    at(VaultKind::Invented, false),
+                    OK,
+                    "{action:?} {terminals:?}"
+                );
+                assert_eq!(
+                    at(VaultKind::Invented, true),
+                    OK,
+                    "{action:?} {terminals:?}"
+                );
+            }
+        }
+    }
 }

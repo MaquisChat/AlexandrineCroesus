@@ -210,12 +210,16 @@ fn real_vault_limits() {
             "{command}"
         );
     }
-    let r = run(&["vault", "recover", "--dir", s(&real)], &[]);
-    assert_eq!(
-        (r.code, r.err.trim()),
-        (1, "error: cli.recovery_key_needs_terminal")
-    );
-    // Standard input is a pipe too.
+    // Standard output is a pipe in every run here, so rule 2 refuses whatever standard input
+    // is; its half about standard input is pinned by the unit test of `vault_cmd::rules`.
+    for command in ["recover", "rotate"] {
+        let r = run(&["vault", command, "--dir", s(&real)], &[]);
+        assert_eq!(
+            (r.code, r.err.trim()),
+            (1, "error: cli.recovery_key_needs_terminal"),
+            "{command}"
+        );
+    }
     let d2 = tmp.path().join("d2");
     let r = run(
         &[
@@ -234,6 +238,90 @@ fn real_vault_limits() {
         (1, "error: cli.recovery_key_needs_terminal")
     );
     assert!(!d2.exists());
+}
+
+/// A swap cut short (create, restore, rotation) leaves the vault it was replacing in
+/// `<dir>.old`, and the next unlock or restore moves it back before it tries a secret, so the
+/// rules hold for the vault found there too (added by the review of tasks 1.10 to 1.11b).
+/// Without that check a debug build is stopped only by the core's own guard
+/// (`vault.real_vault_in_dev_build`), and a release build tries the line on the real vault.
+#[test]
+fn rules_hold_for_a_vault_left_beside_by_an_interrupted_swap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let refused = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push("--passphrase-stdin");
+        let r = run(&args, &[P1, P2]);
+        assert_eq!(
+            (r.code, r.err.trim(), r.out.as_str()),
+            (1, "error: cli.passphrase_stdin_real_vault", ""),
+            "{args:?}"
+        );
+    };
+
+    // Stopped after the old folder was renamed: no root, the real vault in v.old.
+    let v = tmp.path().join("v");
+    new_vault(&v);
+    let invented = backup_of(&v, &tmp.path().join("b"));
+    make_real(&v);
+    let v_old = tmp.path().join("v.old");
+    fs::rename(&v, &v_old).unwrap();
+    refused(&["vault", "restore", "--dir", s(&v), "--from", s(&invented)]);
+    refused(&[
+        "vault",
+        "restore",
+        "--recovery-key",
+        "--dir",
+        s(&v),
+        "--from",
+        s(&invented),
+    ]);
+    // The other commands read no secret: the root holds no vault (note 0010).
+    let r = run(
+        &["vault", "verify", "--passphrase-stdin", "--dir", s(&v)],
+        &[P1],
+    );
+    assert_eq!((r.code, r.err.trim()), (1, "error: vault.not_found"));
+    assert!(!v.exists());
+    assert!(v_old.join("vault.json").exists());
+
+    // Stopped after the new folder was put in place: an invented vault holding COMPLETE in
+    // x, the real vault in x.old.
+    let x = tmp.path().join("x");
+    new_vault(&x);
+    let other = tmp.path().join("other");
+    new_vault(&other);
+    make_real(&other);
+    let x_old = tmp.path().join("x.old");
+    fs::rename(&other, &x_old).unwrap();
+    fs::write(x.join("COMPLETE"), b"").unwrap();
+    let header = fs::read(x.join("vault.json")).unwrap();
+    let to = tmp.path().join("b2");
+    let commands: [&[&str]; 8] = [
+        &["vault", "verify", "--dir", s(&x)],
+        &["vault", "change-passphrase", "--dir", s(&x)],
+        &["vault", "recover", "--dir", s(&x)],
+        &["vault", "test-recovery", "--dir", s(&x)],
+        &["vault", "rotate", "--dir", s(&x)],
+        &["vault", "backup", "--dir", s(&x), "--to", s(&to)],
+        &["vault", "restore", "--dir", s(&x), "--from", s(&invented)],
+        &[
+            "vault",
+            "restore",
+            "--recovery-key",
+            "--dir",
+            s(&x),
+            "--from",
+            s(&invented),
+        ],
+    ];
+    for args in commands {
+        refused(args);
+    }
+    assert_eq!(fs::read(x.join("vault.json")).unwrap(), header);
+    assert!(x.join("COMPLETE").exists());
+    assert!(x_old.join("vault.json").exists());
+    assert!(!to.exists());
 }
 
 #[test]

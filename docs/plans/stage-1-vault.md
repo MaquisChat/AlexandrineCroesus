@@ -1488,7 +1488,7 @@ Where the plan was silent (note 0010, task 1.9):
 **Files:**
 - Create: `crates/cli/src/vault_cmd.rs`, `crates/cli/tests/common/mod.rs`, `crates/cli/tests/vault_cli.rs`, `crates/core/src/vault/process.rs`
 - Modify: `crates/cli/src/main.rs`, `crates/cli/tests/version.rs`, `Cargo.toml` and `crates/cli/Cargo.toml` (`clap`, `rpassword`, `zeroize`, `time`; `tempfile` as a dev-dependency), `Cargo.lock`, `crates/core/src/vault/mod.rs` (`mod process; pub use process::{core_dump_limit, harden_process};`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/decisions/0011-stage-1-dependencies.md`, `docs/plan.md` (tick 1.10)
-- Test: `crates/cli/tests/vault_cli.rs`, `crates/cli/tests/version.rs`
+- Test: `crates/cli/tests/vault_cli.rs`, `crates/cli/tests/version.rs`; since the review of tasks 1.10 to 1.11b also a unit test in `crates/cli/src/vault_cmd.rs`
 
 **Interfaces:**
 - Consumes: the whole public vault interface; `vault::calibrate` (1.2); `Passphrase::generate` (1.1b); `backup::describe_backup` (1.8a); `RestoreReport::needs_recover` (1.8b, since the review of tasks 1.1b to 1.9); `rotate::RotateFailed` (1.9).
@@ -1545,7 +1545,9 @@ standard output, one item per line:
   self-check        --limits: the core-file limit as a number, or "none";  --panic: panics with the message "self-check CANARY-7QX2M9KA"
 exit status: 0 on success; 1 with "error: <the CliError's Display>" on standard error; 2 for arguments clap refuses, with clap's own text on standard error
 rules checked in this order before any secret is read or anything is changed (kind comes from vault::peek; for restore from backup::describe_backup,
-  and the rules are checked again for the vault at --dir when vault::peek reads one there: the same secret opens both):
+  and the rules are checked again for the vault at --dir when vault::peek reads one there: the same secret opens both; every command but create
+  checks them once more for the vault in <dir>.old when vault::peek reads one there: a swap cut short leaves the vault it was replacing there,
+  and the core's repair moves it back before an unlock or a restore tries the secret, added by the review of tasks 1.10 to 1.11b):
   1 --passphrase-stdin with a vault that is not invented, or create --passphrase-stdin without --invented    -> "cli.passphrase_stdin_real_vault"
   2 create (not --invented), recover, rotate or restore --recovery-key on a real vault while standard output is not a terminal,
     or recover or restore --recovery-key on a real vault while standard input is not a terminal              -> "cli.recovery_key_needs_terminal"
@@ -1570,9 +1572,18 @@ mod common; use common::{run, run_with, P1, P2};
     /* with the real header: verify, rotate, backup, recover and restore --from it, each with --passphrase-stdin, give the same error, and so
        does restore --dir <the real vault> --from <a backup made of it before its header was edited, still invented> (added in task 1.10) */ }
 #[test] fn real_vault_limits() { assert_eq!(run(&["vault", "create", "--dir", d], &[]).err.trim(), "error: cli.recovery_key_needs_terminal");   // standard output is a pipe here
-    /* with the real header and no --passphrase-stdin: change-passphrase and test-recovery give "error: cli.not_available_for_real_vault"; recover gives
-       "error: cli.recovery_key_needs_terminal"; restore --recovery-key --dir d2 --from <a backup with the real header> gives that error too (standard input is a pipe)
-       and d2 does not exist afterwards */ }
+    /* with the real header and no --passphrase-stdin: change-passphrase and test-recovery give "error: cli.not_available_for_real_vault"; recover and rotate give
+       "error: cli.recovery_key_needs_terminal"; restore --recovery-key --dir d2 --from <a backup with the real header> gives that error too, and d2 does not
+       exist afterwards. Standard output is a pipe in every run, so rule 2 refuses whatever standard input is: its half about standard input is pinned by the
+       unit test in vault_cmd.rs below (corrected by the review of tasks 1.10 to 1.11b, which added rotate) */ }
+// Added by the review of tasks 1.10 to 1.11b: without the check a debug build is stopped only by the core (vault.real_vault_in_dev_build), and a release
+// build tried the line from standard input on the real vault.
+#[test] fn rules_hold_for_a_vault_left_beside_by_an_interrupted_swap() { /* each run with --passphrase-stdin and the lines [P1, P2] must give exit status 1,
+       "error: cli.passphrase_stdin_real_vault" and nothing on standard output. (1) An invented vault v, a backup of it, its header made real, v renamed to
+       v.old: restore --dir v --from <that backup>, with and without --recovery-key; verify --dir v gives "error: vault.not_found" (note 0010); v is
+       absent and v.old/vault.json present afterwards. (2) An invented vault x holding the file COMPLETE, and a second vault with the real header renamed
+       to x.old: verify, change-passphrase, recover, test-recovery, rotate, backup --to <new folder>, restore --from <the backup of (1)> with and without
+       --recovery-key; x/vault.json unchanged, x/COMPLETE and x.old/vault.json present, the backup folder absent afterwards */ }
 #[test] fn change_passphrase_prints_the_warning() { /* lines [P1, P2]: output holds EARLIER_COPIES_WARNING; verify with P2 is ok, with P1 fails */ }
 #[test] fn recover_then_old_passphrase_fails() { /* lines [key, P2]: a new 77-character key is printed and no "passphrase: " line; verify with P1 fails;
        test-recovery with the old key gives "error: vault.wrong_recovery_key" */ }
@@ -1605,6 +1616,12 @@ mod common; use common::{run, run_with, P1, P2};
     let line = c.err.strip_suffix('\n').unwrap(); assert!(!line.contains('\n')); assert!(!line.contains("CANARY"));
     let place = line.strip_prefix("internal error at ").unwrap(); let (file, number) = place.rsplit_once(':').unwrap();
     assert!(file.ends_with(".rs")); assert!(number.parse::<u32>().is_ok()); }
+// crates/cli/src/vault_cmd.rs (added by the review of tasks 1.10 to 1.11b): the rules are decided by
+// fn rules(action, kind, passphrase_stdin, terminals: Terminals { stdin: bool, stdout: bool }), which reads nothing; check_rules passes this process's terminals
+#[test] fn each_rule_for_a_real_vault_holds_whatever_the_terminals() { /* for each Action, a real vault without --passphrase-stdin, with the terminals
+       (stdin, stdout) = (yes, yes), (yes, no), (no, yes), (no, no): Create and Rotate "ok", needs_terminal, "ok", needs_terminal; Recover and
+       RestoreWithRecoveryKey "ok", then needs_terminal three times; Open and RestoreWithPassphrase "ok" four times; ChangePassphrase and TestRecovery
+       not_available four times. With --passphrase-stdin every one is "cli.passphrase_stdin_real_vault"; an invented vault is "ok" either way */ }
 // crates/cli/tests/version.rs — unknown_argument_exits_2_with_usage_on_stderr now ends:
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.starts_with("error: unexpected argument '--frobnicate' found")); assert!(err.contains("Usage: croesus <COMMAND>"));
@@ -1616,7 +1633,7 @@ mod common; use common::{run, run_with, P1, P2};
   1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()` (a failure prints `error: io.failed op=setrlimit …` and exits with status 1 before anything else); if the arguments are exactly `--version`, answer as stage 0 does; if any argument is not text, `clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(&Cli::command())`, which does not echo it (stage 0's rule; `clap` alone prints it with its bytes replaced); otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
   2. The parser is `#[derive(clap::Parser)] #[command(name = "croesus", disable_version_flag = true, disable_help_subcommand = true)] struct Cli { #[command(subcommand)] command: Command }` with `enum Command { #[command(subcommand)] Vault(VaultCommand) }`. `clap` turns the variant `ChangePassphrase` into `change-passphrase` and the field `passphrase_stdin` into `--passphrase-stdin` (seen with 4.6.10, with the error text the `version` test expects).
   3. `create` checks the new passphrase's strength, then uses `vault::calibrate()`. `backup` stores `--to`, made absolute with `std::path::absolute` (a relative path would name another folder to a later run started elsewhere), with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
-  4. Whether a stream is a terminal comes from `std::io::IsTerminal`. A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
+  4. Whether a stream is a terminal comes from `std::io::IsTerminal`, read by `check_rules` and passed to `rules`, which reads nothing itself (since the review of tasks 1.10 to 1.11b). A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
 - [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
 
@@ -1808,9 +1825,9 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
       - name: Open the Mac-made vault on Linux
         run: printf '%s\n' 'invented fixture passphrase only' | cargo run --locked --quiet --package croesus-cli -- vault verify --dir mac-vault --passphrase-stdin
 ```
-     The toolchain step is the one in `ci.yml`: `scripts/setup-linux.sh` does not install Rust (note 0012). The workflow file already limits permissions to `contents: read`. An artifact does not keep file modes; `verify` does not need them. Start the workflow the way task 0.8 did (`docs/progress.md` records how). If that needs the owner, ask once: "On github.com open this repository, choose Actions, then the Mac build, then Run workflow. Tell me when both jobs show a green tick, or the name of the step with a red cross."
+     The toolchain step is the one in `ci.yml`: `scripts/setup-linux.sh` does not install Rust (note 0012). The workflow file already limits permissions to `contents: read`. An artifact does not keep file modes; `verify` does not need them. Starting the workflow is Step 4, on the Mac (moved there by the review of tasks 1.10 to 1.11b).
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core --test vault_fixture && cargo test -p croesus-core --test vault_versions -- --nocapture && cargo test -p croesus-fixturegen`, then `just fixtures-check`, `just db-source-check` and `just ci`. Record in note `0011` the provider name and version printed on Linux.
-- [ ] **Step 4, on the Mac** (after the push; split from Step 4 on 2026-12-16, note 0010): both workflow jobs pass; record the run in `docs/progress.md`, and in note `0011` the provider name and version printed on the Mac. If the Mac reports another provider name than `commoncrypto` (taken from the source, not yet run), correct the test and say so in note `0012`. Then tick 1.11 in `docs/plan.md`.
+- [ ] **Step 4, on the Mac** (after the push; split from Step 4 on 2026-12-16, note 0010): start the workflow the way task 0.8 did (`docs/progress.md` records how). If that needs the owner, ask once: "On github.com open this repository, choose Actions, then the Mac build, then Run workflow. Tell me when both jobs show a green tick, or the name of the step with a red cross." Both workflow jobs pass; record the run in `docs/progress.md`, and in note `0011` the provider name and version printed on the Mac. If the Mac reports another provider name than `commoncrypto` (taken from the source, not yet run), correct the test and say so in note `0012`. Then tick 1.11 in `docs/plan.md`.
 - [x] **Step 5: Commit** — `git add Cargo.lock justfile crates/fixturegen crates/core/tests fixtures .github/workflows docs/decisions docs/progress.md docs/plan.md docs/plans` then `git commit -m "Add Linux-made vault fixture, pinned database versions and cross-machine checks"`
 
 ### Task 1.12: Security review and close
@@ -1839,7 +1856,7 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/vault
   14. Recovery: a well-formed wrong key fails at unwrap; `recover` always sets a new passphrase and returns a new key, also after a restore with the recovery key (`needs_recover`, and `croesus vault restore --recovery-key`); `test_recovery_key` writes nothing.
   15. Rotation: afterwards nothing under the vault folder opens with the old data key, old document key or old recovery key, and older backups are listed.
   16. Backup and restore: the manifest is verified before restore changes anything; the state before a restore is always kept, also when the present vault is damaged; `delete` removes only a folder proven to be a Croesus backup of this vault; no backup is written into, or restored from, the vault folder or a folder a swap discards; a vault too damaged to sign is copied whole before an upgrade.
-  17. Command-line tool (design 9.7): a real vault takes its passphrase only from the prompt and its recovery key only from a terminal; secrets never appear in arguments; the limits on real vaults hold; nothing prints amounts, descriptions or secrets.
+  17. Command-line tool (design 9.7): a real vault takes its passphrase only from the prompt and its recovery key only from a terminal, also when it is the vault a restore would replace or the one a swap cut short left in `<dir>.old`; secrets never appear in arguments; the limits on real vaults hold; nothing prints amounts, descriptions or secrets.
   18. Two programs at once: a program refused with `vault.in_use` has changed nothing inside the vault folder (read `unlock_with`, `restore` and `repair_interrupted` against the order given in 1.6a and 1.6b).
   19. Debug builds refuse real vaults before touching them; the fault hook and `self-check` compile to nothing in a release build (read `fault.rs`; `cargo build --release -p croesus-cli` succeeds and `croesus vault self-check --limits` is refused with exit status 2).
   20. Dependencies: every crate this stage added is in note `0011` with version, publication date (14 days or older when locked, or a line in `young-versions.txt` naming the advisory) and reason; `eff-wordlist` is absent from `Cargo.lock`; `deny.toml` has no `ignore` entry and one licence exception; `just audit` passes; the source check of 1.11b is recorded as identical, or is listed here as an open finding.
@@ -1879,7 +1896,7 @@ Each line names, in brackets, the note it goes into and the task whose commit ca
 26. **[0010, 1.9] Rotation keeps** the vault id, hashing settings, `created_at` and `passphrase_set_at`, raises `key_generation`, gives every document a new file name, and takes the passphrase itself instead of a `Reauth`. A wrong passphrase hands the session back (`RotateFailed`), so a typing mistake does not lock the vault.
 27. **[0010, 1.10] `croesus` reads its arguments with `clap`**; stage 0's test for an unknown argument now expects `clap`'s text. `croesus vault self-check` exists in debug builds only, so that the crash output and the core-file limit are tested through the real binary.
 28. **[0010, 1.10] `harden_process` and `core_dump_limit` live in the core** (`vault/process.rs`); the first sets the core-file size limit to zero and is called at the start of `main`. Reason: task 3.3 needs the same call for the app.
-29. **[0010, 1.10] Command-line limits on a real vault**: `change-passphrase` and `test-recovery` are refused (design 9.7's list); `create` is allowed but prints the recovery key only to a terminal; a recovery key is typed visibly and, for a real vault, only at a terminal. Reason: design 9.7 wins over the roadmap's longer list; a hidden 65-character entry cannot be typed reliably. A restore with the recovery key goes on to `recover` in the same run, so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19).
+29. **[0010, 1.10] Command-line limits on a real vault**: `change-passphrase` and `test-recovery` are refused (design 9.7's list); `create` is allowed but prints the recovery key only to a terminal; a recovery key is typed visibly and, for a real vault, only at a terminal. Reason: design 9.7 wins over the roadmap's longer list; a hidden 65-character entry cannot be typed reliably. A restore with the recovery key goes on to `recover` in the same run, so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19). The rules hold for every vault the secret read can reach: the one named (for `restore`, the backup), the one a restore would replace, and the one a swap cut short left in `<dir>.old`, which the core's repair moves back before it tries the secret (added by the review of tasks 1.10 to 1.11b).
 30. **[0010, 1.11a] The leak test lives in `crates/cli/tests/`** and seeds its markers by re-running its own test executable as a child. Reason: Cargo exposes the binary's path only there; the seeding must happen in a process whose temporary and home folders are searched.
 31. **[0012, 1.11b] The vault fixture is not reproducible.** It is made once, kept by the generator, listed with source `vault-fixture` by the hash of its bytes, and its recovery key (of an invented vault) is committed beside it; `just fixtures-check` copies it before comparing. The generator now depends on `croesus-core` and `time`, which replaces stage 0's decision that it depends on nothing but `sha2`. Reason: random keys, salts and nonces; the check is "opens and holds the expected rows".
 32. **[0011, 1.11b] `just db-source-check`** compares the bundled database source with the upstream tag `v4.20.0` (commit `355d4db92d3404e71faa8088d071a71d767807f4`); result on the day it is run.
