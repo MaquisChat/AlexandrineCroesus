@@ -1144,7 +1144,7 @@ Step 10 of `unlock_with` is now `session.documents().sweep_orphans()`. Where `re
 ### Task 1.8a: Backup, verify and describe
 **Files:**
 - Create: `crates/core/src/vault/backup.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`pub mod backup;`), `crates/core/src/vault/db.rs`, `crates/core/src/vault/fault.rs` (append `"backup.database_copied"`, `"backup.documents_copied"`, `"backup.manifest_written"`), `docs/decisions/0010-vault-format-and-behaviour.md`
+- Modify: `crates/core/src/vault/mod.rs` (`pub mod backup;`), `crates/core/src/vault/db.rs`, `crates/core/src/vault/fault.rs` (append `"backup.database_copied"`, `"backup.documents_copied"`, `"backup.manifest_written"`), `crates/core/src/vault/session.rs` (`header` and `data_key`, both `pub(super)`; `pragma_rows` moves to `db.rs`), `crates/core/src/vault/documents.rs` (`is_document_file_name` becomes `pub(super)`), `crates/core/src/vault/wrap.rs` and `crates/core/src/settings.rs` (the `expect(dead_code)` on `Purpose::Backup` and `set_last_backup_at` removed), `docs/decisions/0010-vault-format-and-behaviour.md`
 - Test: unit tests in `backup.rs` and `db.rs`
 
 **Interfaces:**
@@ -1163,9 +1163,12 @@ pub(crate) fn folder_name(now: OffsetDateTime) -> String;             // "Croesu
 pub(crate) fn write(conn: &rusqlite::Connection, header: &Header, data_key: &SecretBytes<32>, root: &VaultPaths, destination: &Path,
                     now: OffsetDateTime) -> Result<BackupInfo>;
 pub(crate) fn verify_with_key(backup: &Path, data_key: &SecretBytes<32>) -> Result<Header>;
-pub(crate) fn manifest_canonical_bytes(m: &Manifest) -> Vec<u8>;      // Manifest: the serde struct for the file below
+pub(crate) fn manifest_canonical_bytes(m: &Manifest) -> Vec<u8>;      // Manifest: the file below as values; a private serde struct ManifestFile reads and writes it
 // db.rs
 pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<()>;
+pub(crate) fn pragma_rows(conn: &rusqlite::Connection, name: &str) -> Result<Vec<rusqlite::types::Value>>;   // moved from session.rs
+// session.rs: the backup reads the session's header and data key (task 1.9 too)
+impl VaultSession { pub(super) fn header(&self) -> &Header; pub(super) fn data_key(&self) -> &SecretBytes<32>; }
 ```
 `snapshot_into`: `dest.to_str()` must be `Some` (a path that is not UTF-8 → `Error::Io { op: "path", kind: InvalidInput }`); `fsutil::write_private_file(dest, b"")`; `conn.execute("VACUUM INTO ?1", [text])`; open the new file and `sync_all`. (`Path` cannot be bound as a parameter; the text can. Seen: the copy opens with the same key and keeps mode `0o600`.)
 
@@ -1196,7 +1199,14 @@ pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<
 4. Every file the manifest lists is a regular file (`"missing_file"`) of that size (`"size"`) and SHA-256 (`"hash"`); the folder and its `vault/` hold nothing else except `manifest.json` → `"extra_file"`.
 5. `croesus.db` opens with `db::open` under the database sub-key, and `integrity_check` and `cipher_integrity_check` find nothing → `"database"`.
 6. `db::check_identity` passes and every `documents` row has a manifest entry `vault/<vault_file>` with the row's hash → `"identity"`.
-- [ ] **Step 1: Write the failing test**
+
+Where the plan was silent (note 0010, task 1.8a):
+- `Manifest` holds the values (`VaultId`, `OffsetDateTime`, 32-byte hashes); a private serde struct `ManifestFile` is the file, as `Header` and `HeaderFile` are. "Parse strictly" is `Manifest::from_json`: exactly these fields, each once; format 1; vault id and hashes lower-case hex of their length; key generation 1 or more; `created_at` written `YYYY-MM-DDTHH:MM:SSZ`; each path `croesus.db`, `vault.json` or `vault/` and a name `put` gives; paths in strictly increasing order; `croesus.db` and `vault.json` both listed (so step 5 never makes `db::open` create a file). Any fault is `"manifest"`.
+- `write` first checks `now` with `settings::time_text` (nothing is touched before). In step 1 an existing destination is left as it is (only a missing one is created private). In step 5 a row whose file name is not of the form `put` gives, or whose file is missing or not a regular file, is `DocumentCorrupt`, so a row cannot make a backup read or write outside `vault/`. A failure other than an injected fault leaves P for the next `write` to delete, as an interruption does. In step 8 the verification's error is returned even when the folder cannot be deleted.
+- `verify_with_key`: links are not followed (`manifest.json` that is not a regular file is `"manifest"`, `vault.json` `"missing_file"`); the size is compared before a file is read, so a file of another size is not hashed; besides `manifest.json` the folder may hold the folder `vault`; a listed file that cannot be read is `io.failed`; every failure in step 5 is `"database"` and every failure in step 6 `"identity"`.
+- `folder_name` formats the time in UTC; every caller first checks that `now` has an RFC 3339 form. `list` sorts by the manifest's time, then by path, and skips links and names that are not UTF-8.
+- `backup_due` is as written: a `last` in the future (a clock that was wrong) is not due until 24 hours after it. Stage 3 (task 3.12) shows the age of the newest backup.
+- [x] **Step 1: Write the failing test**
 ```rust
 // backup.rs
 #[test] fn manifest_known_answer() { /* the Manifest above: manifest_canonical_bytes(..).len() == 218; HMAC-SHA256 under the K backup sub-key (task 1.3a) == the "hmac" shown */ }
@@ -1211,20 +1221,30 @@ pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<
         /* fresh copy of a good backup; apply `damage` */ assert!(matches!(verify(&s, &copy), Err(Error::BackupInvalid { reason: r }) if r == reason)); } }
 #[cfg(debug_assertions)] #[test] fn interrupted_backup_leaves_no_final_folder() {
     for point in ["backup.database_copied", "backup.documents_copied", "backup.manifest_written"] {
-        /* arm; create is Err(InjectedFault); list(&dest) is empty; create again is Ok and no *.partial folder remains */ } }
+        /* arm; create is Err(InjectedFault); list(&dest) is empty; create again one second later is Ok and no *.partial folder remains
+           (in the same second the new folder takes the name of the one left behind, so its removal would go unseen) */ } }
 #[test] fn describe_reads_without_unlocking() { let d = describe_backup(&info.path).unwrap();
     assert_eq!((d.vault_id, d.kind, d.key_generation, d.backup_created_at, d.passphrase_set_at), (s.vault_id(), VaultKind::Invented, 1, t0(), t0())); }
 #[test] fn second_backup_in_the_same_second_is_refused() { assert!(matches!(create(&s, &dest, t0()), Err(Error::BackupExists))); }
 #[test] fn backup_due_after_24_hours() { assert!(backup_due(t0(), None)); assert!(!backup_due(t0() + time::SignedDuration::seconds(86_399), Some(t0())));
     assert!(backup_due(t0() + time::SignedDuration::seconds(86_400), Some(t0()))); }
+// Added by task 1.8a (note 0010): each fails when the check it names is removed (checked).
+#[test] fn list_gives_describable_backups_oldest_first() { /* backups at t0 + 1 hour and t0; folders "Croesus-backup-20261202T000000Z.partial", "Croesus-backup-broken"
+    and "photos": list gives the two backups, oldest first; a missing destination gives an empty list */ }
+#[test] fn the_inside_of_a_backup_is_checked_too() { /* damage re-signed with the session's data key: a flipped byte in the last page of croesus.db
+    (a table neither db::open nor step 6 reads) is "database"; a document and its entry removed is "identity"; another vault's backup is "hmac" */ }
+#[test] fn more_damage_is_named() { /* a file or a folder beside the manifest is "extra_file"; a document cut short is "size" */ }
+#[test] fn a_damaged_vault_gives_no_backup() { /* a flipped byte in a document of the vault: Err(BackupInvalid { reason: "identity" }) and dest is empty;
+    the file deleted: Err(DocumentCorrupt), list(&dest) is empty, last_backup_at is None; the file put back: create is Ok */ }
 // db.rs
 #[cfg(unix)] #[test] fn snapshot_refuses_a_path_that_is_not_text() { use std::os::unix::ffi::OsStrExt; let bad = db.with_file_name(std::ffi::OsStr::from_bytes(b"\xff.db"));
     assert!(matches!(snapshot_into(&conn, &bad), Err(Error::Io { op: "path", kind: std::io::ErrorKind::InvalidInput }))); }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `create` in this scope` (E0425), and the same kind of error for `verify`, `list`, `describe_backup` and `snapshot_into`.
-- [ ] **Step 3: Implement the Produces list** following the ordered lists above.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup && cargo test -p croesus-core vault::db`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add verified backups with a signed manifest"`
+  The tests in `backup.rs` name the vault items they use (`use crate::vault::{VaultId, VaultKind, VaultSession};`) instead of `use crate::vault::*`: that glob brings in the vault's own `create`, which at Step 2 gives E0061 ("this function takes 4 arguments but 3 arguments were supplied") and, once `backup::create` exists, makes `create` ambiguous between the two globs.
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::backup` does not compile: `cannot find function `create` in this scope` (E0425), and the same kind of error for `verify`, `list`, `describe_backup`, `snapshot_into`, `backup_due` and `manifest_canonical_bytes`; `Manifest::from_json` gives `cannot find type `Manifest` in this scope` (E0433).
+- [x] **Step 3: Implement the Produces list** following the ordered lists above.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::backup && cargo test -p croesus-core vault::db`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add verified backups with a signed manifest"`
 
 ### Task 1.8b: Restore, delete, and the backup before an upgrade
 **Files:**

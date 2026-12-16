@@ -89,6 +89,9 @@ commit carries it.
   key is read from the database per operation; `put` opens its own
   transaction and must be called with none open. Reason: the id must be
   inside the file before the row exists; nothing extra to wipe at lock.
+- **2026-12-16, task 1.8a. A backup is verified after its final rename**; a
+  failed verification deletes the folder. Two backups in the same second: the
+  second is refused.
 
 ## Why
 
@@ -131,7 +134,11 @@ task 1.6a; `session.rs`, `documents.rs` (the document key only),
 in `documents.rs` (`DocumentId`, `DocumentStore`, `MAGIC`, `seal_document`,
 `open_document`), `VaultSession::documents`, `verify` and `VerifyReport` in
 `session.rs`, step 10 of `unlock_with` and the sweep in `recover_at` in
-`mod.rs`, and the point `document.file_written` from task 1.7),
+`mod.rs`, and the point `document.file_written` from task 1.7;
+`backup.rs`, `db::snapshot_into`, `db::pragma_rows` (moved from
+`session.rs`), `VaultSession::header` and `VaultSession::data_key` (both
+`pub(super)`), `documents::is_document_file_name` made `pub(super)`, and the
+three `backup.*` failure points from task 1.8a),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -767,3 +774,70 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   fails, so `put` can panic where the core's own draws return
   `system.random_unavailable` (as recorded for `Identity::generate` in
   1.6b). The review decides.
+- 2026-12-16, task 1.8a: the plan's Step 2 is right once the tests name the
+  vault items they use. With `use crate::vault::*`, as the earlier test
+  modules have it, `create` resolves to the vault's own `create` (E0061,
+  "this function takes 4 arguments but 3 arguments were supplied"), and once
+  `backup::create` exists the two globs make `create` ambiguous. The tests
+  import `VaultId`, `VaultKind` and `VaultSession` by name; Step 2 then gives
+  E0425 for `create`, `verify`, `list`, `describe_backup`, `snapshot_into`,
+  `backup_due` and `manifest_canonical_bytes`, and E0433 for `Manifest`. The
+  plan text now says so.
+- 2026-12-16, task 1.8a: the plan's Files list did not name `session.rs`,
+  but `create` and `verify` need the session's header and data key, which
+  are private to it. `VaultSession::header` and `VaultSession::data_key` are
+  added, `pub(super)` (task 1.9 reads the same). `pragma_rows` moves from
+  `session.rs` to `db.rs` so that the backup's page checks share it, and
+  `documents::is_document_file_name` becomes `pub(super)` so that the
+  backup and the manifest accept only the file names `put` gives, with one
+  definition. The `expect(dead_code)` on `Purpose::Backup` and
+  `settings::set_last_backup_at` are removed: both are used now. The plan's
+  Files list and Interfaces now say so.
+- 2026-12-16, task 1.8a, choices the plan left open, each in the plan's text
+  now: `Manifest` holds the values and a private `ManifestFile` is the file,
+  as for the header; what "parse strictly" refuses (including a list without
+  `croesus.db` or `vault.json`, so `verify_with_key` never makes `db::open`
+  create a file); `write` checks `now` before anything is touched, leaves an
+  existing destination's mode alone, refuses a row whose file name is not of
+  the form `put` gives or whose file is missing or not a regular file as
+  `document.corrupt`, and returns the verification's error even when the
+  folder cannot be deleted; `verify_with_key` follows no link, compares the
+  size before it reads a file, allows the folder `vault` beside
+  `manifest.json`, and maps every failure of step 5 to `"database"` and of
+  step 6 to `"identity"`; `list` sorts by the manifest's time, then by path.
+  The plan's test `interrupted_backup_leaves_no_final_folder` now creates
+  again one second later: in the same second the new folder takes the name
+  of the one left behind, so removing the step that deletes `*.partial`
+  folders went unseen (checked). The known-answer test also checks that the
+  example file round-trips byte for byte. Four tests are added
+  (`list_gives_describable_backups_oldest_first`,
+  `the_inside_of_a_backup_is_checked_too`, `more_damage_is_named`,
+  `a_damaged_vault_gives_no_backup`); removing any one of the checks of
+  `verify_with_key` (the manifest's identity, `hmac`, `missing_file`,
+  `size`, `hash`, `extra_file` inside and beside `vault/`, the page checks,
+  the row check), step 1, step 2, the missing-file check of step 5 or the
+  deletion of step 8 makes at least one test fail (checked). Removing only
+  `cipher_integrity_check` does not: on a damaged page `integrity_check`
+  then fails with SQLite's code 11, which step 5 also reports as
+  `"database"`.
+- 2026-12-16, task 1.8a, left open for stage 3 (task 3.12): `backup_due` is
+  as the plan writes it, so a `last_backup_at` in the future (written while
+  the clock was wrong) makes no backup due until 24 hours after it. Step 1 of
+  `write` deletes every `Croesus-backup-*.partial` folder in the destination,
+  also one that another vault is writing into the same destination at that
+  moment.
+- 2026-12-16, task 1.8a: no dependency changed. `fault::ALL_POINTS` now holds
+  13 points. Clippy is clean with and without test targets, in debug and in
+  release; the core's tests also build and pass in release, without the one
+  that arms a fault. Not run on a Mac: nothing new beyond the file writes,
+  renames and folder flushes of tasks 1.3b and 1.6a, except `VACUUM INTO`,
+  which no step of this stage runs on a Mac (the review, 1.12, may add one
+  to the Mac workflow).
+- 2026-12-16, task 1.8a, for the review (1.12 item 7). The backup handles no
+  plaintext: it copies the encrypted database (`VACUUM INTO`, inside SQLCipher
+  with `cipher_memory_security` on), the header and the `age` files as they
+  are. Its own keys are the backup and database sub-keys, each in a
+  `SecretBytes`, and the HMAC state keyed with the first, which the `hmac`
+  and `sha2` `zeroize` features wipe; opening the copy goes through
+  `db::open`, whose key statement is a wiped buffer. The session's data key
+  is only borrowed. Nothing new stays unwiped.

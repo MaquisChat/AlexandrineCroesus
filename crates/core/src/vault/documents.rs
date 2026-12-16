@@ -266,7 +266,7 @@ fn named_by_a_row(conn: &rusqlite::Connection, name: &str) -> Result<bool> {
 }
 
 /// 32 lower-case hex digits, then `.age`: the names `put` gives.
-fn is_document_file_name(name: &str) -> bool {
+pub(super) fn is_document_file_name(name: &str) -> bool {
     name.strip_suffix(".age").is_some_and(|stem| {
         stem.len() == 32
             && stem

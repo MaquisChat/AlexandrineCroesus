@@ -87,12 +87,6 @@ pub fn last_backup_at(conn: &rusqlite::Connection) -> Result<Option<OffsetDateTi
 }
 
 /// Stores `now` as the time of the last backup, in UTC to the whole second.
-// Backups (task 1.8a) are the first users outside tests; remove this when clippy reports the
-// expectation unfulfilled.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.8a")
-)]
 pub(crate) fn set_last_backup_at(conn: &rusqlite::Connection, now: OffsetDateTime) -> Result<()> {
     set(conn, LAST_BACKUP_AT_KEY, &time_text(now)?)
 }

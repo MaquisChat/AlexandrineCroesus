@@ -39,12 +39,6 @@ pub(crate) fn lp(out: &mut Vec<u8>, field: &[u8]) {
 pub(crate) enum Purpose {
     Database,
     HeaderCheck,
-    // Backups (task 1.8a) are the first users outside tests; remove this when clippy reports it
-    // unfulfilled.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used outside tests by task 1.8a")
-    )]
     Backup,
 }
 

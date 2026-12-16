@@ -218,6 +218,17 @@ impl VaultSession {
         &self.paths
     }
 
+    /// The header this session was opened with, as the file holds it.
+    pub(super) fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// The data key. Backups sign their manifest and open their database copy with its
+    /// sub-keys.
+    pub(super) fn data_key(&self) -> &SecretBytes<32> {
+        &self.data_key
+    }
+
     pub fn vault_id(&self) -> VaultId {
         self.header.vault_id
     }
@@ -245,9 +256,9 @@ impl VaultSession {
     /// `integrity_check` stops at that page with SQLite's own code 11 (seen with SQLCipher
     /// 4.20.0).
     pub fn verify(&self) -> Result<VerifyReport> {
-        if !pragma_rows(&self.conn, "cipher_integrity_check")?.is_empty()
-            || !pragma_rows(&self.conn, "foreign_key_check")?.is_empty()
-            || pragma_rows(&self.conn, "integrity_check")?
+        if !db::pragma_rows(&self.conn, "cipher_integrity_check")?.is_empty()
+            || !db::pragma_rows(&self.conn, "foreign_key_check")?.is_empty()
+            || db::pragma_rows(&self.conn, "integrity_check")?
                 != [rusqlite::types::Value::Text("ok".to_string())]
         {
             return Err(Error::Database {
@@ -405,18 +416,6 @@ impl VaultSession {
             }
         }
     }
-}
-
-/// The first column of every row `PRAGMA <name>` returns.
-fn pragma_rows(conn: &rusqlite::Connection, name: &str) -> Result<Vec<rusqlite::types::Value>> {
-    let mut statement = conn
-        .prepare(&format!("PRAGMA {name}"))
-        .map_err(db::map_sqlite)?;
-    let rows = statement
-        .query_map([], |r| r.get(0))
-        .map_err(db::map_sqlite)?;
-    rows.collect::<rusqlite::Result<_>>()
-        .map_err(db::map_sqlite)
 }
 
 /// Prints the vault's identifier, kind, key generation and header source; never a key.

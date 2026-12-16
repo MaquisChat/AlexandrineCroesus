@@ -22,6 +22,9 @@ pub const ALL_POINTS: &[&str] = &[
     "swap.committed",
     "create.staged_built",
     "document.file_written",
+    "backup.database_copied",
+    "backup.documents_copied",
+    "backup.manifest_written",
 ];
 
 #[cfg(debug_assertions)]

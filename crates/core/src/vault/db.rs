@@ -215,6 +215,37 @@ pub(crate) fn migrate(
     Ok(applied)
 }
 
+/// The first column of every row `PRAGMA <name>` returns.
+pub(crate) fn pragma_rows(conn: &rusqlite::Connection, name: &str) -> Result<Vec<Value>> {
+    let mut statement = conn
+        .prepare(&format!("PRAGMA {name}"))
+        .map_err(map_sqlite)?;
+    let rows = statement.query_map([], |r| r.get(0)).map_err(map_sqlite)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_sqlite)
+}
+
+/// Writes an encrypted copy of the database behind `conn` to `dest` with `VACUUM INTO`: the
+/// same key and settings, a consistent snapshot. In order: `dest` must be text, because a
+/// `Path` cannot be bound as a parameter and its text can (otherwise
+/// `io.failed op=path kind=InvalidInput`, and nothing is written); the file is created empty
+/// and private, because SQLite would create it readable by others and accepts an empty file;
+/// `VACUUM INTO`; the copy is flushed to disk. Seen with SQLCipher 4.20.0: the copy opens
+/// with the same key and keeps mode `0o600`. Fails inside a transaction.
+pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<()> {
+    let text = dest.to_str().ok_or(Error::Io {
+        op: "path",
+        kind: std::io::ErrorKind::InvalidInput,
+    })?;
+    write_private_file(dest, b"")?;
+    conn.execute("VACUUM INTO ?1", [text]).map_err(map_sqlite)?;
+    std::fs::File::open(dest)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| Error::Io {
+            op: "sync",
+            kind: e.kind(),
+        })
+}
+
 /// The `vault_meta` keys of the identity.
 const VAULT_ID_KEY: &str = "vault_id";
 const KEY_GENERATION_KEY: &str = "key_generation";
@@ -590,6 +621,23 @@ mod tests {
             migrate(&mut conn, MIGRATIONS, &mut |_| Ok(())),
             Err(Error::DatabaseTooNew)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_refuses_a_path_that_is_not_text() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_dir, db) = db_path();
+        let (_other, conn) = up_to_date();
+        let bad = db.with_file_name(std::ffi::OsStr::from_bytes(b"\xff.db"));
+        assert!(matches!(
+            snapshot_into(&conn, &bad),
+            Err(Error::Io {
+                op: "path",
+                kind: std::io::ErrorKind::InvalidInput
+            })
+        ));
+        assert!(!bad.exists());
     }
 
     #[test]

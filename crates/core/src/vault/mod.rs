@@ -16,6 +16,7 @@ use secret::{SecretBytes, random_array};
 use swap::OldFolder;
 use wrap::Purpose;
 
+pub mod backup;
 pub(crate) mod db; // settings.rs, log.rs and later stages' migrations reach it
 mod documents;
 pub mod fault;
