@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Refuses a commit while a bank-file type or an unlisted fixture sits in the tree. `just setup` switches it on.
+exec bash scripts/check-no-real-data.sh

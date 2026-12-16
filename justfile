@@ -11,6 +11,7 @@ default:
 setup:
     cargo fetch --locked
     pnpm --dir ui install --frozen-lockfile
+    if git rev-parse --git-dir > /dev/null 2>&1; then git config core.hooksPath scripts/hooks; fi
 
 # Rust tests for core, cli and fixturegen; interface unit tests.
 test:

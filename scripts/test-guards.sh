@@ -64,5 +64,20 @@ fresh_repo; printf 'minimumReleaseAgeExclude:\n  - madeup\n' > "$repo/ui/pnpm-wo
 fresh_repo; expect_pass bundle-inert-strings-only check-ui-bundle.sh
 fresh_repo; echo 'fetch("https://telemetry.example.invalid/v1")' > "$repo/ui/dist/app.js"; expect_fail bundle-outside-address check-ui-bundle.sh
 fresh_repo; rm -rf "$repo/ui/dist"; expect_fail bundle-not-built check-ui-bundle.sh
+# --- check-no-real-data.sh
+fresh_repo; expect_pass real-data-clean-tree check-no-real-data.sh
+fresh_repo; echo x > "$repo/statement.csv"; expect_fail real-data-csv-at-root check-no-real-data.sh
+fresh_repo; echo x > "$repo/docs/EXPORT.CSV"; expect_fail real-data-uppercase-extension check-no-real-data.sh
+fresh_repo; echo x > "$repo/Relevé de compte.pdf"; expect_fail real-data-accented-name-with-spaces check-no-real-data.sh
+fresh_repo; echo x > "$repo/IMG_0412.HEIC"; git_q add -A; git_q commit -qm photo; expect_fail real-data-committed-photo check-no-real-data.sh
+fresh_repo; mkdir -p "$repo/docs/notes"; echo x > "$repo/docs/notes/shot.png"; expect_fail real-data-png-outside-allowed-folders check-no-real-data.sh
+fresh_repo; mkdir -p "$repo/crates/app/icons" "$repo/docs/screens"; echo x > "$repo/crates/app/icons/icon.png"; echo x > "$repo/docs/screens/overview.png"; expect_pass real-data-png-in-allowed-folders check-no-real-data.sh
+fresh_repo; echo x > "$repo/fixtures/names/extra.csv"; expect_fail real-data-fixture-not-in-manifest check-no-real-data.sh
+fresh_repo; echo changed >> "$repo/fixtures/names/sample.txt"; expect_fail real-data-fixture-checksum-differs check-no-real-data.sh
+fresh_repo; rm "$repo/fixtures/names/sample.txt"; git_q add -A; git_q commit -qm gone; expect_fail real-data-manifest-entry-without-file check-no-real-data.sh
+fresh_repo; rm "$repo/fixtures/manifest.json"; expect_fail real-data-fixtures-without-manifest check-no-real-data.sh
+hooked_commit() { mkdir -p "$repo/scripts"; cp -r "$here/hooks" "$here/check-no-real-data.sh" "$repo/scripts/"; git_q add -A; ( cd "$repo" && git -c user.name=guard-test -c user.email=guard-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=scripts/hooks commit -qm hooked ); }
+fresh_repo; echo x > "$repo/statement.csv"; expect_status real-data-hook-refuses-the-commit 1 hooked_commit
+fresh_repo; echo x > "$repo/notes.txt"; expect_status real-data-hook-lets-a-clean-commit-through 0 hooked_commit
 if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
 echo "test-guards: every guard passes on a clean tree and fails on its planted violation"
