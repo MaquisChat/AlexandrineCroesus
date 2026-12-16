@@ -182,7 +182,7 @@ Nothing in this table has been run on a Mac yet.
 | Rust | 1.97.0 | 2026-07 | Ran here |
 | Node / pnpm | 22 / 10.28.0 | | Ran here |
 | `just` | 1.21 or newer | | Ran here (1.21.0 from Ubuntu). Use only features that exist in 1.21. |
-| `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. **Lockable from 2026-12-12** under the 14-day rule. Needs `icons/icon.png` (RGBA) or the build fails. |
+| `tauri` / `tauri-build` | =2.13.0 / =2.8.0 | 2026-11-28 | Ran here: a bare window built and stayed up on a virtual display. Locked 2026-12-16 (note 0005); the whole lock passed the 14-day rule only from 2026-12-16T16:29:14Z, because of `pin-project-lite`. Needs `icons/icon.png` (RGBA) or the build fails. |
 | `rusqlite` | =0.43.0, features `bundled-sqlcipher`, `backup` | 2026-11-15 | Ran here. Reports SQLCipher 4.20.0 community, SQLite 3.54.1, provider `openssl` on Linux. Do not take 0.44.0 (2026-12-10) before 2026-12-24. |
 | `argon2` | =0.6.0 | 2026-08-27 | Ran here: 64 MiB, 3 passes, 4 lanes took about 0.15 s |
 | `chacha20poly1305` | =0.11.0 | 2026-06-28 | Ran here: XChaCha20-Poly1305 with associated data |
@@ -252,7 +252,7 @@ It may not change one without a decision note and a matching edit here.
 | `just setup` | Installs locked dependencies for Rust and the interface and switches on the commit hook. Changes no lock file. |
 | `just test` | Rust tests for core, cli and fixturegen; interface unit tests |
 | `just lint` | `cargo fmt --check`, `cargo clippy -D warnings` (whole workspace, app shell included, so it builds the interface bundle first), TypeScript type check |
-| `just fmt` | Formats everything |
+| `just fmt` | Formats the Rust code (the interface gets a formatter in stage 3) |
 | `just guards` | Proves every guard on planted violations, then runs every `scripts/check-*.sh` |
 | `just audit` | `cargo deny check`, `cargo audit` |
 | `just lock-report` | Every locked package with the time it was published, for decision notes |

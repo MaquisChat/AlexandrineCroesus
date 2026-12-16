@@ -3,8 +3,10 @@
 A single-user Mac app for one person's money in the United States and France.
 Everything is stored encrypted on the owner's own machine.
 
-**Status:** design approved; build roadmap written; step-by-step plans for
-stages 0 to 2 are being finished. No app code yet. `docs/progress.md` has the latest.
+**Status:** stage 0 (foundations) is built: the checks run on every push, and
+an empty app window builds and opens on GitHub's Mac machines. It is waiting
+for the owner to open that build on their own Mac. Nothing holds money yet.
+`docs/progress.md` has the latest.
 
 ## Where to start
 
@@ -13,7 +15,7 @@ stages 0 to 2 are being finished. No app code yet. `docs/progress.md` has the la
 | [AGENTS.md](AGENTS.md) | The working rules for any coding tool or person building this |
 | [docs/design.md](docs/design.md) | What is being built, why, and in what stages |
 | [docs/plan.md](docs/plan.md) | The build plan: ten stages, the contracts between them, every task |
-| docs/plans/ | Step-by-step plans for the stages (0 to 2 first; being finished) |
+| docs/plans/ | Step-by-step plans for stages 0 to 2; later stages get theirs before their code |
 | [docs/progress.md](docs/progress.md) | The log of what was done and what is next |
 | [docs/handoff-prompt.md](docs/handoff-prompt.md) | The message to paste into a coding tool to start or continue the build |
 | [docs/owner-answers.md](docs/owner-answers.md) | Questions only the owner can answer |

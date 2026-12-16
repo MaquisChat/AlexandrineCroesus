@@ -23,7 +23,9 @@ Before you change anything, read these in order:
 5. The step-by-step plan for the current stage under docs/plans/.
 
 Then continue at the first unticked step of the current stage. If nothing is
-ticked yet, that is docs/plans/stage-0-foundations.md, task 0.1.
+ticked yet, that is docs/plans/stage-0-foundations.md, task 0.1. Before you
+trust the ticks, compare them with `git log`: a task whose commit is there is
+done even if a box was left empty; tick it and say so in the progress log.
 
 The rules that matter most (AGENTS.md has the rest):
 - Never put real financial data, bank or card exports, credit reports,
@@ -35,7 +37,8 @@ The rules that matter most (AGENTS.md has the rest):
 - Work one task at a time, test first, and tick each step as you finish it.
 - Run things only through the `just` targets.
 - A change to locked versions, the vault or network code, the interface's
-  permissions or the build workflows needs a dated note in docs/decisions/.
+  permissions, the build workflows or the guards needs a dated note in
+  docs/decisions/ (its README lists every watched file).
 - Facts about banks, laws and file layouts come from a primary source you
   read now, not from memory.
 - If the build machine cannot reach a network host you need, stop and ask me

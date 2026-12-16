@@ -66,11 +66,12 @@ the build has got.
   `docs/plans/stage-N-<name>.md` in the same format as the existing ones before
   writing that stage's code (`docs/plan.md` section 2).
 - **Decision notes.** Any change to locked versions (`Cargo.lock`,
-  `ui/pnpm-lock.yaml`, `rust-toolchain.toml`), `deny.toml`, the build
-  workflows, the interface's permissions, or the vault and network code needs
-  a short dated note in `docs/decisions/` in the same push. So does every
-  choice the design left to the builder. The checks fail without one. See
-  `docs/decisions/README.md`.
+  `ui/pnpm-lock.yaml`, `rust-toolchain.toml`), the install, audit and lint
+  settings, the `justfile`, the build workflows and setup scripts, the guards
+  themselves, the interface's permissions, or the vault and network code
+  needs a short dated note in `docs/decisions/` in the same push. So does
+  every choice the design left to the builder. The checks fail without one.
+  `docs/decisions/README.md` lists every watched file.
 - **Versions.** Lock exact versions. Take a new version only when it has been
   public for 14 days, unless it fixes a security problem. `just guards`
   enforces this on both lock files and prints the command that moves a crate

@@ -71,7 +71,7 @@ No item in `docs/plan.md` section 6 names this stage. These are the stage's own,
 | `AGENTS.md`, `docs/decisions/README.md` (modify) | One sentence naming the guards; the section "Young versions" and one more watched file |
 
 **Used by every task.**
-- **Order.** The tasks below are written in the order to do them: 0.1a, 0.1b, 0.1c, 0.2, 0.3, 0.5a, 0.5b, 0.6, 0.5d, 0.7, then 0.4, 0.5c, 0.8, 0.9. This is not the roadmap's numeric order: task 0.4 has to wait for a date (next point) and nothing placed before it needs the app, so the guards, the generator and the checks on every push are in place first (D20).
+- **Order.** The tasks below are written in the order to do them: 0.1a, 0.1b, 0.2, 0.3, 0.5a, 0.5b, 0.6, 0.5d, 0.7, then 0.4, 0.5c, 0.8, 0.9. This is not the roadmap's numeric order: task 0.4 has to wait for a date (next point) and nothing placed before it needs the app, so the guards, the generator and the checks on every push are in place first (D20).
 - **The one date gate.** Task 0.4 puts about 400 crates into `Cargo.lock`, and one of them cannot pass the 14-day guard before **2026-12-16T16:29:14Z** (the task says which). Do not begin 0.4 before then: nothing of it can be committed while `just guards` fails. If you reach 0.4 early, stop there: append a progress entry that names the date, commit, push. Everything before 0.4 can be finished and pushed without waiting.
 - **Running things.** Steps use `just` targets or plain `cargo`, `pnpm` and `git` commands. Three things cannot go through `just`: `bash scripts/setup-linux.sh` and `bash scripts/setup-mac.sh` (they install `just`), and `gh api` calls that read or start workflow runs.
 - **Formatting.** Code blocks here are written compactly. Run `just fmt` before `just lint`.
@@ -91,7 +91,7 @@ No item in `docs/plan.md` section 6 names this stage. These are the stage's own,
 - Consumes: nothing.
 - Produces: in `croesus_core`: `pub fn version() -> &'static str`; `pub struct BuildInfo { pub version: &'static str, pub commit: &'static str }`; `pub fn build_info() -> BuildInfo`. Binary `croesus`: `croesus --version` prints `croesus <version> (<commit>)` and a newline, exit 0; any other arguments print `usage: croesus --version` to standard error, exit 2. Build-time environment variable `CROESUS_COMMIT`. `just` targets `setup`, `test`, `lint`, `fmt`, `build`, `dev`, `e2e`, `ci` (this task adds them).
 
-- [ ] **Step 1: Write the failing test.** The tests need manifests to compile against, so create those first.
+- [x] **Step 1: Write the failing test.** The tests need manifests to compile against, so create those first.
 ```toml
 # Cargo.toml
 [workspace]
@@ -190,16 +190,19 @@ e2e:
 ci: lint test
 ```
 Last, run `cargo generate-lockfile` once. It writes a `Cargo.lock` that lists only the two workspace crates.
-- [ ] **Step 2: Run it and see it fail** — `just test`. Expected: it does not compile; `error[E0425]: cannot find function `version` in this scope` (and the same for `build_info`).
-- [ ] **Step 3: Implement `version`, `BuildInfo` and `build_info` in `crates/core/src/lib.rs`, the build script in `crates/core/build.rs`, and the flag in `crates/cli/src/main.rs`.** `version` returns `env!("CARGO_PKG_VERSION")`; `build_info` reads `env!("CROESUS_BUILD_COMMIT")`, which the build script sets. `main` matches `std::env::args().skip(1)` by hand and returns `std::process::ExitCode`; no argument-parsing library yet. The tests do not fix when the build script reruns, so follow these rules exactly:
+- [x] **Step 2: Run it and see it fail** — `just test`. Expected: it does not compile; `error[E0425]: cannot find function `version` in this scope` (and the same for `build_info`).
+- [x] **Step 3: Implement `version`, `BuildInfo` and `build_info` in `crates/core/src/lib.rs`, the build script in `crates/core/build.rs`, and the flag in `crates/cli/src/main.rs`.** `version` returns `env!("CARGO_PKG_VERSION")`; `build_info` reads `env!("CROESUS_BUILD_COMMIT")`, which the build script sets. `main` matches `std::env::args().skip(1)` by hand and returns `std::process::ExitCode`; no argument-parsing library yet. The tests do not fix when the build script reruns, so follow these rules exactly:
   1. Print `cargo:rerun-if-env-changed=CROESUS_COMMIT`.
   2. Run `git rev-parse --absolute-git-dir`. If it succeeds with output `<dir>`, print `cargo:rerun-if-changed=<dir>/HEAD` and `cargo:rerun-if-changed=<dir>/logs/HEAD` (the second file changes on every commit; the first only when the branch changes).
   3. The commit is `CROESUS_COMMIT` if it is set and not blank; otherwise the trimmed output of `git rev-parse --short=12 HEAD` if that succeeds and is not empty; otherwise `unknown`.
   4. Print `cargo:rustc-env=CROESUS_BUILD_COMMIT=<commit>`.
-- [ ] **Step 4: Run it and see it pass** — `just test` (5 tests pass), `just lint`, `just setup`, `just build`, `just dev` (prints `arrives in stage 3`). Then `cargo run --locked --quiet --package croesus-cli -- --version` prints `croesus 0.0.0 (` + 12 hex digits + `)`, and `CROESUS_COMMIT=abc123 cargo run --locked --quiet --package croesus-cli -- --version` prints `croesus 0.0.0 (abc123)`. (Ran: after a new commit the printed commit changes without a clean build; in a copy of the tree with no `.git` it prints `unknown`.)
-- [ ] **Step 5: Commit.** Write `docs/decisions/0002-workspace-and-first-lock.md` from decisions D1 to D3 at the end of this plan; it states that the first `Cargo.lock` holds no registry package. Then `git add Cargo.toml Cargo.lock rust-toolchain.toml .gitignore justfile crates/core crates/cli docs/decisions/0002-workspace-and-first-lock.md` and `git commit -m "Add workspace, build commit, croesus --version and just targets"`.
+- [x] **Step 4: Run it and see it pass** — `just test` (5 tests pass), `just lint`, `just setup`, `just build`, `just dev` (prints `arrives in stage 3`). Then `cargo run --locked --quiet --package croesus-cli -- --version` prints `croesus 0.0.0 (` + 12 hex digits + `)`, and `CROESUS_COMMIT=abc123 cargo run --locked --quiet --package croesus-cli -- --version` prints `croesus 0.0.0 (abc123)`. (Ran: after a new commit the printed commit changes without a clean build; in a copy of the tree with no `.git` it prints `unknown`.)
+- [x] **Step 5: Commit.** Write `docs/decisions/0002-workspace-and-first-lock.md` from decisions D1 to D3 at the end of this plan; it states that the first `Cargo.lock` holds no registry package. Then `git add Cargo.toml Cargo.lock rust-toolchain.toml .gitignore justfile crates/core crates/cli docs/decisions/0002-workspace-and-first-lock.md` and `git commit -m "Add workspace, build commit, croesus --version and just targets"`.
 
 ### Task 0.1b: The 14-day rule as a guard, and the guard self-test
+
+> **Done. The committed script is the reference.** The guards were hardened after the stage 0 review (note 0006, last section); where this text and `scripts/check-lock-age.sh` disagree, the script is right. The `just guards` cases are its specification.
+
 The roadmap gives the rule no mechanism (see Problems, 1). It has to exist before task 0.3 and 0.4 write the first real lock files, so it is built here.
 
 **Files:**
@@ -208,9 +211,9 @@ The roadmap gives the rule no mechanism (see Problems, 1). It has to exist befor
 
 **Interfaces:**
 - Consumes: `Cargo.lock`; the crates.io index at `https://index.crates.io/<path>`, one JSON line per version with the fields `vers`, `yanked` and `pubtime`.
-- Produces: `scripts/check-lock-age.sh` (no arguments; exit 0 or 1; test hooks `CROESUS_AGE_CUTOFF` and `CROESUS_INDEX_DIR`). `scripts/test-guards.sh` with the helpers `fresh_repo`, `git_q`, `expect_pass NAME SCRIPT [ARGS]`, `expect_fail NAME SCRIPT [ARGS]`, which later tasks extend. `docs/decisions/young-versions.txt`: lines of `<crate> <version> <NNNN>`. Target `just guards`.
+- Produces: `scripts/check-lock-age.sh` (no arguments; exit 0 or 1; test hooks `CROESUS_AGE_CUTOFF` and `CROESUS_INDEX_DIR`). `scripts/test-guards.sh` with the helpers `fresh_repo`, `git_q`, `expect_pass NAME SCRIPT [ARGS]`, `expect_fail NAME SCRIPT [ARGS]`, which later tasks extend. `docs/decisions/young-versions.txt`: lines of `<cargo|npm> <package> <version> <NNNN>`. Target `just guards`.
 
-- [ ] **Step 1: Write the failing test** — `scripts/test-guards.sh` (ran). Later tasks add their cases above the last two lines.
+- [x] **Step 1: Write the failing test** — `scripts/test-guards.sh` (ran). Later tasks add their cases above the last two lines.
 ```bash
 #!/usr/bin/env bash
 # Proves every guard: each must pass on a clean throwaway repository and fail (exit status 1) on one planted violation.
@@ -252,8 +255,8 @@ export CROESUS_INDEX_DIR="$index" CROESUS_AGE_CUTOFF="2026-06-01T00:00:00Z"
 fresh_repo; expect_pass age-no-registry-packages check-lock-age.sh
 fresh_repo; lock_with 1.0.0; expect_pass age-old-enough check-lock-age.sh
 fresh_repo; lock_with 1.0.1; expect_fail age-too-young check-lock-age.sh
-fresh_repo; lock_with 1.0.1; echo 'madeup 1.0.1 0002' > "$repo/docs/decisions/young-versions.txt"; echo why > "$repo/docs/decisions/0002-young.md"; expect_pass age-too-young-but-excepted check-lock-age.sh
-fresh_repo; lock_with 1.0.1; echo 'madeup 1.0.1 0007' > "$repo/docs/decisions/young-versions.txt"; expect_fail age-exception-without-its-note check-lock-age.sh
+fresh_repo; lock_with 1.0.1; echo 'cargo madeup 1.0.1 0002' > "$repo/docs/decisions/young-versions.txt"; echo why > "$repo/docs/decisions/0002-young.md"; expect_pass age-too-young-but-excepted check-lock-age.sh
+fresh_repo; lock_with 1.0.1; echo 'cargo madeup 1.0.1 0007' > "$repo/docs/decisions/young-versions.txt"; expect_fail age-exception-without-its-note check-lock-age.sh
 fresh_repo; lock_with 9.9.9; expect_fail age-version-missing-from-index check-lock-age.sh
 unset CROESUS_INDEX_DIR CROESUS_AGE_CUTOFF
 
@@ -274,19 +277,19 @@ guards:
     done
     exit "$failed"
 ```
-- [ ] **Step 2: Run it and see it fail** — `just guards`. Expected: six `FAIL age-…` lines (the script does not exist, so the status is 127) and `test-guards: 6 case(s) failed`.
-- [ ] **Step 3: Implement `scripts/check-lock-age.sh`** (no arguments; `set -euo pipefail`; `LC_ALL=C`; every message on standard error and starting `check-lock-age: `).
+- [x] **Step 2: Run it and see it fail** — `just guards`. Expected: six `FAIL age-…` lines (the script does not exist, so the status is 127) and `test-guards: 6 case(s) failed`.
+- [x] **Step 3: Implement `scripts/check-lock-age.sh`** (no arguments; `set -euo pipefail`; `LC_ALL=C`; every message on standard error and starting `check-lock-age: `).
   1. No `Cargo.lock` in the current folder: `check-lock-age: no Cargo.lock here`, exit 1.
   2. The cutoff is `$CROESUS_AGE_CUTOFF` if set, otherwise `date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ`.
   3. From `Cargo.lock` take the name and version of every `[[package]]` whose `source` line is exactly `registry+https://github.com/rust-lang/crates.io-index`. If there is none, exit 0.
   4. A crate's index file: with `n` the name in lower case, the path is `1/n` for a one-letter name, `2/n` for two, `3/<first letter>/n` for three, otherwise `<letters 1–2>/<letters 3–4>/n`. Read it from `$CROESUS_INDEX_DIR/<path>` when that variable is set. Otherwise download every needed file in one call, `curl --fail --silent --show-error --create-dirs --parallel --parallel-max 16 --config <list>`, from `https://index.crates.io/<path>` into a temporary folder that is removed on exit.
-  5. Skip a locked version when `docs/decisions/young-versions.txt` has a line whose first two fields are its name and version and whose third field `NNNN` matches an existing file `docs/decisions/NNNN-*.md`.
+  5. Skip a locked version when `docs/decisions/young-versions.txt` has a line `cargo NAME VERSION NNNN` (`npm` for the interface's lock) whose `NNNN` matches an existing file `docs/decisions/NNNN-*.md`.
   6. Otherwise find the index line containing `"vers":"<version>"` and read its `"pubtime":"…"` value. None found: `check-lock-age: no publication time found for NAME VERSION`, and fail.
-  7. If the publication time sorts after the cutoff (plain string comparison; both are UTC in the same form): `check-lock-age: NAME VERSION was published PUBTIME, after the cutoff CUTOFF`, and fail. Under it print one of `  try: cargo update -p NAME@VERSION --precise OLDER` or `  no older version in the SERIES series qualifies`. `OLDER` is the highest version by `sort -V` in the index file that is not yanked, has no `-` in it, was published at or before the cutoff, and is in the same series: the same major number, or the same `0.minor` when the major number is 0.
+  7. If the publication time sorts after the cutoff (plain string comparison; both are UTC in the same form): `check-lock-age: NAME VERSION was published PUBTIME, after the cutoff CUTOFF`, and fail. Under it print one of `  try: cargo update -p NAME@VERSION --precise OLDER` (followed, when there are more, by `  if cargo refuses, in turn: …` with up to five more) or `  no older version qualifies`. The suggestions are the versions in the index file that are not yanked, have no `-` in them and were published at or before the cutoff, highest first by `sort -V`; they are not limited to one series, so cargo may refuse some. (Corrected after the stage 0 review to match the committed script, which is the reference.)
   8. Exit 1 if anything failed, otherwise 0.
-  9. `docs/decisions/young-versions.txt` starts with two comment lines: `# Versions taken before they were 14 days old because they fix a security problem.` and `# One per line: <crate> <version> <number of the decision note that explains it>`.
-- [ ] **Step 4: Run it and see it pass** — `just guards`: six `ok   age-…` lines, the closing `test-guards:` line, `== scripts/check-lock-age.sh`, exit 0. (Ran: on a lock with 405 registry packages the real check takes about nine seconds.)
-- [ ] **Step 5: Commit.** Write `docs/decisions/0003-fourteen-day-rule.md` from decision D4. Tick 0.1 in `docs/plan.md`. Then `git add scripts/test-guards.sh scripts/check-lock-age.sh justfile docs/decisions/young-versions.txt docs/decisions/0003-fourteen-day-rule.md docs/plan.md` and `git commit -m "Add the 14-day guard on locked crate versions and the guard self-test"`.
+  9. `docs/decisions/young-versions.txt` starts with two comment lines: `# Versions taken before they were 14 days old because they fix a security problem.` and `# One per line: <cargo|npm> <package> <version> <number of the decision note that explains it>`.
+- [x] **Step 4: Run it and see it pass** — `just guards`: six `ok   age-…` lines, the closing `test-guards:` line, `== scripts/check-lock-age.sh`, exit 0. (Ran: on a lock with 405 registry packages the real check takes about nine seconds.)
+- [x] **Step 5: Commit.** Write `docs/decisions/0003-fourteen-day-rule.md` from decision D4. Tick 0.1 in `docs/plan.md`. Then `git add scripts/test-guards.sh scripts/check-lock-age.sh justfile docs/decisions/young-versions.txt docs/decisions/0003-fourteen-day-rule.md docs/plan.md` and `git commit -m "Add the 14-day guard on locked crate versions and the guard self-test"`.
 
 ### Task 0.2: Build-machine scripts
 **Files:**
@@ -297,9 +300,9 @@ guards:
 - Consumes: `rust-toolchain.toml` (rustup installs the pinned toolchain from it the first time `cargo` runs in the repository).
 - Produces: `bash scripts/setup-linux.sh` (Ubuntu 24.04; expects rustup, Node 22 and pnpm; installs the system packages, `cargo-deny` 0.22.0 and `cargo-audit` 0.23.0); `bash scripts/setup-mac.sh` (expects Apple's command-line developer tools, rustup, Node 22 and Homebrew).
 
-- [ ] **Step 1: Write the check.** No automated test fits a machine-setup script. The check is the roadmap's: run it twice in a row on Ubuntu 24.04, then ask the tools for their versions.
-- [ ] **Step 2: Run it and see it fail** — `bash scripts/setup-linux.sh`. Expected: `bash: scripts/setup-linux.sh: No such file or directory`.
-- [ ] **Step 3: Write `scripts/setup-linux.sh` with exactly this text.** Each command was run on Ubuntu 24.04 on 2026-12-11. The script as one piece was run only with `apt-get` replaced by a stand-in (first run installs both tools, second run reports them present, a missing `rustup` stops it with the message). Your two runs in step 4 are its first real ones.
+- [x] **Step 1: Write the check.** No automated test fits a machine-setup script. The check is the roadmap's: run it twice in a row on Ubuntu 24.04, then ask the tools for their versions.
+- [x] **Step 2: Run it and see it fail** — `bash scripts/setup-linux.sh`. Expected: `bash: scripts/setup-linux.sh: No such file or directory`.
+- [x] **Step 3: Write `scripts/setup-linux.sh` with exactly this text.** Each command was run on Ubuntu 24.04 on 2026-12-11. The script as one piece was run only with `apt-get` replaced by a stand-in (first run installs both tools, second run reports them present, a missing `rustup` stops it with the message). Your two runs in step 4 are its first real ones.
 ```bash
 #!/usr/bin/env bash
 # Prepares an Ubuntu 24.04 machine to build and test Croesus.
@@ -342,8 +345,8 @@ install_tool cargo-audit 0.23.0 \
   cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit
 echo "setup-linux: done"
 ```
-- [ ] **Step 4: Run it and see it pass** — `bash scripts/setup-linux.sh` twice. The second run prints `setup-linux: cargo-deny 0.22.0 is already installed`, `setup-linux: cargo-audit 0.23.0 is already installed` and `setup-linux: done`. Then `cargo deny --version` prints `cargo-deny 0.22.0`, `cargo audit --version` prints `cargo-audit-audit 0.23.0` (that doubled name is what 0.23.0 prints), and `just --version` prints 1.21.0 or newer. If a line of the script fails on your machine, correct the script and its date comment in this commit and say what changed in the progress log.
-- [ ] **Step 5: Write `scripts/setup-mac.sh` with this text.** It has not been run on any Mac; the header says so and stays until task 0.8 has run it. (Ran on Linux only: `rustup toolchain install` with no argument installs the toolchain named in `rust-toolchain.toml`, with rustup 1.28.2; `npm install --global pnpm@10.28.0` gives pnpm 10.28.0.)
+- [x] **Step 4: Run it and see it pass** — `bash scripts/setup-linux.sh` twice. The second run prints `setup-linux: cargo-deny 0.22.0 is already installed`, `setup-linux: cargo-audit 0.23.0 is already installed` and `setup-linux: done`. Then `cargo deny --version` prints `cargo-deny 0.22.0`, `cargo audit --version` prints `cargo-audit-audit 0.23.0` (that doubled name is what 0.23.0 prints), and `just --version` prints 1.21.0 or newer. If a line of the script fails on your machine, correct the script and its date comment in this commit and say what changed in the progress log.
+- [x] **Step 5: Write `scripts/setup-mac.sh` with this text.** It has not been run on any Mac; the header says so and stays until task 0.8 has run it. (Ran on Linux only: `rustup toolchain install` with no argument installs the toolchain named in `rust-toolchain.toml`, with rustup 1.28.2; `npm install --global pnpm@10.28.0` gives pnpm 10.28.0.)
 ```bash
 #!/usr/bin/env bash
 # NOT YET RUN ON A MAC. Written on Linux; docs/plans/stage-0-foundations.md task 0.8 runs it for the
@@ -362,7 +365,7 @@ rustup toolchain install
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 echo "setup-mac: done"
 ```
-- [ ] **Step 6: Write `.devcontainer/devcontainer.json` and `.devcontainer/README.md`.** The machine this plan was written on has no container runtime, so this file is unconfirmed. The README says, in plain words: not yet opened in a container; opening it pulls the base image from Microsoft's container registry and two features from GitHub's; the image and features are named by tag, and whoever first opens it replaces each tag with its digest, runs `just ci` inside, and records the result in a decision note and the progress log. The option names were read in the features' source on github.com on 2026-12-11 (`rust` 1.6.1, `node` 2.1.2). If you have a container runtime, open the folder in the container and run `just ci` there before committing.
+- [x] **Step 6: Write `.devcontainer/devcontainer.json` and `.devcontainer/README.md`.** The machine this plan was written on has no container runtime, so this file is unconfirmed. The README says, in plain words: not yet opened in a container; opening it pulls the base image from Microsoft's container registry and two features from GitHub's; the image and features are named by tag, and whoever first opens it replaces each tag with its digest, runs `just ci` inside, and records the result in a decision note and the progress log. The option names were read in the features' source on github.com on 2026-12-11 (`rust` 1.6.1, `node` 2.1.2). If you have a container runtime, open the folder in the container and run `just ci` there before committing.
 ```json
 {
   "name": "Croesus build machine (Ubuntu 24.04)",
@@ -374,7 +377,7 @@ echo "setup-mac: done"
   "postCreateCommand": "bash scripts/setup-linux.sh && just setup"
 }
 ```
-- [ ] **Step 7: Commit.** Add decision D18 to note 0002 as a dated line. Tick 0.2 in `docs/plan.md`. Then `git add scripts/setup-linux.sh scripts/setup-mac.sh .devcontainer docs/decisions docs/plan.md` and `git commit -m "Add build-machine scripts and the container description"`.
+- [x] **Step 7: Commit.** Add decision D18 to note 0002 as a dated line. Tick 0.2 in `docs/plan.md`. Then `git add scripts/setup-linux.sh scripts/setup-mac.sh .devcontainer docs/decisions docs/plan.md` and `git commit -m "Add build-machine scripts and the container description"`.
 
 ### Task 0.3: Interface skeleton and the bundle check
 **Files:**
@@ -386,7 +389,7 @@ echo "setup-mac: done"
 - Consumes: `just guards` and the harness helpers (0.1b).
 - Produces: `export function App()` in `ui/src/App.tsx`; package scripts `build`, `test`, `typecheck`; the bundle in `ui/dist/`; `scripts/check-ui-bundle.sh` (no arguments; exit 0 or 1); private target `ui-build`.
 
-- [ ] **Step 1: Write the failing test.** Settings first (all ran). `ui/package.json`:
+- [x] **Step 1: Write the failing test.** Settings first (all ran). `ui/package.json`:
 ```json
 {
   "name": "croesus-ui",
@@ -439,15 +442,18 @@ fresh_repo; expect_pass bundle-inert-strings-only check-ui-bundle.sh
 fresh_repo; echo 'fetch("https://telemetry.example.invalid/v1")' > "$repo/ui/dist/app.js"; expect_fail bundle-outside-address check-ui-bundle.sh
 fresh_repo; rm -rf "$repo/ui/dist"; expect_fail bundle-not-built check-ui-bundle.sh
 ```
-- [ ] **Step 2: Run it and see it fail** — `just test`: the Rust tests pass, then vitest stops with `Failed to resolve import "./App" from "src/App.test.tsx"`.
-- [ ] **Step 3: Implement `export function App()` in `ui/src/App.tsx` and `scripts/check-ui-bundle.sh`.** `App` returns a `<main>` holding `<h1>Croesus</h1>` and `<p>Empty shell.</p>`. The script (`set -euo pipefail`, `LC_ALL=C`):
+- [x] **Step 2: Run it and see it fail** — `just test`: the Rust tests pass, then vitest stops with `Failed to resolve import "./App" from "src/App.test.tsx"`.
+- [x] **Step 3: Implement `export function App()` in `ui/src/App.tsx` and `scripts/check-ui-bundle.sh`.** `App` returns a `<main>` holding `<h1>Croesus</h1>` and `<p>Empty shell.</p>`. The script (`set -euo pipefail`, `LC_ALL=C`):
   1. `ui/dist/index.html` missing: `check-ui-bundle: ui/dist/index.html is missing; build the interface first`, exit 1.
   2. Collect `grep -rhoaE "(https?|wss?|ftp)://[A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*" ui/dist | sort -u`.
   3. Every string found must be exactly one of `http://www.w3.org/1998/Math/MathML`, `http://www.w3.org/1999/xlink`, `http://www.w3.org/2000/svg`, `http://www.w3.org/XML/1998/namespace`, `https://react.dev/errors/`. Otherwise print `check-ui-bundle: outside addresses in ui/dist:` and the others, two spaces in, on standard error; exit 1.
-- [ ] **Step 4: Run it and see it pass** — `just test` (one component test), `just build` (writes `ui/dist/`), `just lint`, `just guards` (three `ok   bundle-…` lines; `== scripts/check-ui-bundle.sh` passes), `just setup` (the frozen install changes nothing). `pnpm --dir ui config get ignore-scripts` prints `true`. (Ran on 2026-12-11: the bundle held exactly the five strings.)
-- [ ] **Step 5: Commit.** Write `docs/decisions/0004-interface-lock.md`: each direct package with its version and publication date as the npm registry shows it that day, the two `.npmrc` settings and why, and decision D5. Tick 0.3. Then `git add ui/package.json ui/pnpm-lock.yaml ui/.npmrc ui/vite.config.ts ui/tsconfig.json ui/index.html ui/src scripts/check-ui-bundle.sh scripts/test-guards.sh justfile docs/decisions/0004-interface-lock.md docs/plan.md` and `git commit -m "Add the interface skeleton and the bundle check"`.
+- [x] **Step 4: Run it and see it pass** — `just test` (one component test), `just build` (writes `ui/dist/`), `just lint`, `just guards` (three `ok   bundle-…` lines; `== scripts/check-ui-bundle.sh` passes), `just setup` (the frozen install changes nothing). `pnpm --dir ui config get ignore-scripts` prints `true`. (Ran on 2026-12-11: the bundle held exactly the five strings.)
+- [x] **Step 5: Commit.** Write `docs/decisions/0004-interface-lock.md`: each direct package with its version and publication date as the npm registry shows it that day, the two `.npmrc` settings and why, and decision D5. Tick 0.3. Then `git add ui/package.json ui/pnpm-lock.yaml ui/.npmrc ui/vite.config.ts ui/tsconfig.json ui/index.html ui/src scripts/check-ui-bundle.sh scripts/test-guards.sh justfile docs/decisions/0004-interface-lock.md docs/plan.md` and `git commit -m "Add the interface skeleton and the bundle check"`.
 
 ### Task 0.5a: Guard against real data
+
+> **Done. The committed script is the reference.** The guards were hardened after the stage 0 review (note 0006, last section); where this text and `scripts/check-no-real-data.sh` disagree, the script is right. The `just guards` cases are its specification.
+
 **Files:**
 - Create: `scripts/check-no-real-data.sh`
 - Modify: `scripts/test-guards.sh`
@@ -464,7 +470,7 @@ fresh_repo; rm -rf "$repo/ui/dist"; expect_fail bundle-not-built check-ui-bundle
   ]
 }
 ```
-- [ ] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
+- [x] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
 ```bash
 # --- check-no-real-data.sh
 fresh_repo; expect_pass real-data-clean-tree check-no-real-data.sh
@@ -479,8 +485,8 @@ fresh_repo; echo changed >> "$repo/fixtures/names/sample.txt"; expect_fail real-
 fresh_repo; rm "$repo/fixtures/names/sample.txt"; git_q add -A; git_q commit -qm gone; expect_fail real-data-manifest-entry-without-file check-no-real-data.sh
 fresh_repo; rm "$repo/fixtures/manifest.json"; expect_fail real-data-fixtures-without-manifest check-no-real-data.sh
 ```
-- [ ] **Step 2: Run it and see it fail** — `just guards`. Expected: eleven `FAIL real-data-…` lines and `test-guards: 11 case(s) failed`.
-- [ ] **Step 3: Implement `scripts/check-no-real-data.sh`** (`set -euo pipefail`, `LC_ALL=C`; every message on standard error and starting `check-no-real-data: `).
+- [x] **Step 2: Run it and see it fail** — `just guards`. Expected: eleven `FAIL real-data-…` lines and `test-guards: 11 case(s) failed`.
+- [x] **Step 3: Implement `scripts/check-no-real-data.sh`** (`set -euo pipefail`, `LC_ALL=C`; every message on standard error and starting `check-no-real-data: `).
   1. Look at every path from `git ls-files -z --cached --others --exclude-standard`, read NUL-separated: tracked files, and untracked files that are not ignored.
   2. Skip paths under `fixtures/`. Take the text after the last `.` of the file name, lower-cased with `tr '[:upper:]' '[:lower:]'`.
   3. `csv`, `ofx`, `qfx`, `qif`, `pdf`, `eml`, `mbox`, `xls`, `xlsx`, `heic`, `jpg`, `jpeg`: `file type .EXT is not allowed outside fixtures/: PATH`.
@@ -488,10 +494,13 @@ fresh_repo; rm "$repo/fixtures/manifest.json"; expect_fail real-data-fixtures-wi
   5. When `fixtures/` exists and `fixtures/manifest.json` does not: `fixtures/ exists but fixtures/manifest.json does not`.
   6. Otherwise read the manifest's pairs with `sed -n 's/^    {"path": "\([^"]*\)", "sha256": "\([0-9a-f]\{64\}\)", "source": "[^"]*"},\{0,1\}$/\2  \1/p'`. For every file git lists under `fixtures/` except `manifest.json`, the line `<its sha256sum>  <its path below fixtures/>` must be among the pairs: `not in fixtures/manifest.json, or its SHA-256 differs: PATH`. A listed file git knows but that is gone from disk: `tracked but missing: PATH`. Every pair's file must exist: `listed in fixtures/manifest.json but missing: fixtures/PATH`.
   7. Exit 1 if anything was reported, otherwise 0.
-- [ ] **Step 4: Run it and see it pass** — `just guards`: eleven `ok   real-data-…` lines; `== scripts/check-no-real-data.sh` passes on the repository.
-- [ ] **Step 5: Commit** — `git add scripts/check-no-real-data.sh scripts/test-guards.sh` and `git commit -m "Add the guard against bank-file types and unlisted fixtures"`.
+- [x] **Step 4: Run it and see it pass** — `just guards`: eleven `ok   real-data-…` lines; `== scripts/check-no-real-data.sh` passes on the repository.
+- [x] **Step 5: Commit** — `git add scripts/check-no-real-data.sh scripts/test-guards.sh` and `git commit -m "Add the guard against bank-file types and unlisted fixtures"`.
 
 ### Task 0.5b: Guard on locked versions and sensitive files
+
+> **Done. The committed script is the reference.** The guards were hardened after the stage 0 review (note 0006, last section); where this text and `scripts/check-decision-note.sh` disagree, the script is right. The `just guards` cases are its specification.
+
 **Files:**
 - Create: `scripts/check-decision-note.sh`
 - Modify: `scripts/test-guards.sh`
@@ -500,7 +509,7 @@ fresh_repo; rm "$repo/fixtures/manifest.json"; expect_fail real-data-fixtures-wi
 - Consumes: the harness helpers (0.1b).
 - Produces: `scripts/check-decision-note.sh [<base-revision>]` (exit 0 or 1). The base is the argument, else `$CROESUS_BASE`, else `HEAD~1`. Task 0.7 sets `CROESUS_BASE` to the push's "before" revision.
 
-- [ ] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
+- [x] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
 ```bash
 # --- check-decision-note.sh
 fresh_repo; echo x > "$repo/notes.md"; git_q add -A; git_q commit -qm plain; expect_pass decision-ordinary-change check-decision-note.sh
@@ -517,15 +526,15 @@ fresh_repo; mkdir -p "$repo/crates/core/src/vault"; echo x > "$repo/crates/core/
 fresh_repo; echo '# x' >> "$repo/Cargo.lock"; git_q add -A; git_q commit -qm lock; expect_fail decision-new-branch-zero-base check-decision-note.sh 0000000000000000000000000000000000000000
 fresh_repo; rm -rf "$repo/.git"; git -C "$repo" init -q; git_q add -A; git_q commit -qm only; expect_pass decision-first-commit-has-nothing-to-compare check-decision-note.sh
 ```
-- [ ] **Step 2: Run it and see it fail** — `just guards`. Expected: eighteen `FAIL decision-…` lines and `test-guards: 18 case(s) failed`.
-- [ ] **Step 3: Implement `scripts/check-decision-note.sh`** (`set -euo pipefail`, `LC_ALL=C`).
+- [x] **Step 2: Run it and see it fail** — `just guards`. Expected: eighteen `FAIL decision-…` lines and `test-guards: 18 case(s) failed`.
+- [x] **Step 3: Implement `scripts/check-decision-note.sh`** (`set -euo pipefail`, `LC_ALL=C`).
   1. If `git rev-parse -q --verify "<base>^{commit}"` fails (GitHub's all-zero "before" on a new branch, or a revision that is not in the checkout): when `HEAD~1` exists, print `check-decision-note: base revision 'BASE' is not in this checkout; comparing with HEAD~1` on standard error and use it; when it does not, print `check-decision-note: no earlier revision to compare with` and exit 0.
   2. Changed paths: `git diff --name-only --no-renames <base> --` together with `git ls-files --others --exclude-standard`. This compares the base with the working tree, so committed and uncommitted changes both count, and a moved file counts under its old path and its new one.
   3. Sensitive paths are the changed paths that match `^(Cargo\.lock|ui/pnpm-lock\.yaml|rust-toolchain\.toml|deny\.toml|\.github/workflows/.+|crates/app/tauri\.conf\.json|crates/app/capabilities/.+|crates/core/src/vault/.+|crates/core/src/net/.+)$`. None: exit 0.
   4. Notes are the paths from `git diff --name-only --no-renames --diff-filter=AM <base> -- docs/decisions` together with untracked files under `docs/decisions`, kept only if they match `^docs/decisions/[0-9]{4}-[^/]+\.md$`. At least one: exit 0.
   5. Otherwise print on standard error `check-decision-note: these changed since BASE and no note docs/decisions/NNNN-short-name.md was added or changed:` and the sensitive paths, two spaces in; exit 1.
-- [ ] **Step 4: Run it and see it pass** — `just guards`: eighteen `ok   decision-…` lines; `== scripts/check-decision-note.sh` passes on the repository.
-- [ ] **Step 5: Commit** — `git add scripts/check-decision-note.sh scripts/test-guards.sh` and `git commit -m "Add the guard that ties locked versions and sensitive files to a decision note"`.
+- [x] **Step 4: Run it and see it pass** — `just guards`: eighteen `ok   decision-…` lines; `== scripts/check-decision-note.sh` passes on the repository.
+- [x] **Step 5: Commit** — `git add scripts/check-decision-note.sh scripts/test-guards.sh` and `git commit -m "Add the guard that ties locked versions and sensitive files to a decision note"`.
 
 ### Task 0.6: Invented-data generator
 **Files:**
@@ -789,11 +798,11 @@ As built (note 0008), the workflow also sets `CROESUS_DEFAULT_BRANCH: ${{ github
 - [x] **Step 6: Read the result.** Repeat the command from step 1 until `status` is `completed`; `conclusion` must be `success` and `head_sha` your commit. If it failed, `gh api repos/MaquisChat/AlexandrineCroesus/actions/runs/<id>/jobs --jq '.jobs[].steps[] | select(.conclusion == "failure") | .name'` names the step. If the log cannot be read from your machine, ask the owner to open `html_url` and copy the failing step's last lines; they hold no private data. Fix, add a dated line to note 0008 saying what the first run showed, push, and read again. If `npm install --global` is refused for lack of rights, put `sudo` before it.
 
 ### Task 0.4: Bare app shell
-**Not before 2026-12-12T15:00:48Z.** `tauri` 2.13.0 was published 2026-11-28T13:31:05Z and `@tauri-apps/cli` 2.13.0 at 2026-11-28T15:00:48Z (read from the registries on 2026-12-11).
+**Not before 2026-12-16T16:29:14Z.** `tauri` 2.13.0 was published 2026-11-28T13:31:05Z and `@tauri-apps/cli` 2.13.0 at 2026-11-28T15:00:48Z (read from the registries on 2026-12-11), but the shell's graph also needs `pin-project-lite` 0.2.19, published 2026-12-02T16:29:14Z, so the whole lock passes the 14-day guard only from 2026-12-16T16:29:14Z (step 4). Done on 2026-12-16 (note 0005).
 
 **Files:**
 - Create: `crates/app/Cargo.toml`, `crates/app/build.rs`, `crates/app/src/main.rs`, `crates/app/tauri.conf.json`, `crates/app/capabilities/main.json`, `crates/app/icons/icon.png`, `scripts/make-placeholder-icon.mjs`, `docs/decisions/0005-app-shell-lock.md`
-- Modify: `Cargo.toml`, `Cargo.lock`, `ui/package.json`, `ui/pnpm-lock.yaml`, `justfile`, `docs/plan.md` (tick 0.4; new row in 5.2; statuses in section 4)
+- Modify: `Cargo.toml`, `Cargo.lock`, `ui/package.json`, `ui/pnpm-lock.yaml`, `justfile`, `docs/plan.md` (tick 0.4; new row in 5.2; statuses in section 4), `deny.toml` (the licences the shell's graph uses), `docs/decisions/young-versions.txt` (the `serde_json` security fix), `docs/decisions/0006-guards-and-audit-policy.md` (licence list)
 
 **Interfaces:**
 - Consumes: `ui/dist/` (0.3); `just guards` (0.1b).
@@ -861,11 +870,14 @@ The icon: `scripts/make-placeholder-icon.mjs` takes the output path as its one a
   1. Add `"@tauri-apps/cli": "2.13.0"` to `devDependencies` in `ui/package.json` and run `pnpm --dir ui install`. Before the date above pnpm refuses with `ERR_PNPM_NO_MATURE_MATCHING_VERSION` (ran). The package has no install script; its program arrives as an optional package for the machine's own system.
   2. Run `cargo fetch` once without `--locked`. It adds about 400 packages to `Cargo.lock` at their newest versions.
   3. Run `just guards`. For every `try:` line, run the printed `cargo update -p NAME@VERSION --precise OLDER`. Repeat until no `try:` line is left. (Ran with a cutoff of 2026-11-28T14:00:00Z: 33 versions moved back this way; crates released together, such as `serde`, `serde_core` and `serde_derive`, move together.)
-  4. A line `no older version in the … series qualifies` means waiting. On 2026-12-11 there were two cases: `windows-link` and `windows-sys` 0.101.0 (published 2026-11-30T18:04:42Z), and `pin-project-lite` 0.2.19 (published 2026-12-02T16:29:14Z; every earlier 0.2 version is withdrawn, and it is in the graph on all three targets). So `just guards` cannot pass before **2026-12-16T16:29:14Z** unless one of them is a security fix. Check the advisory database (`cargo audit` reads it from github.com/rustsec/advisory-db). If no published advisory is fixed by that exact version, do not write an exception: wait, and work on 0.5a, 0.5b and 0.6 meanwhile.
+  4. A line `no older version qualifies`, or cargo refusing every suggested version, means waiting. On 2026-12-11 there were two cases: `windows-link` and `windows-sys` 0.101.0 (published 2026-11-30T18:04:42Z), and `pin-project-lite` 0.2.19 (published 2026-12-02T16:29:14Z; every 0.2 version from 0.2.7 on before it is withdrawn, and it is in the graph on all three targets). So `just guards` cannot pass before **2026-12-16T16:29:14Z** unless one of them is a security fix. Check the advisory database (`cargo audit` reads it from github.com/rustsec/advisory-db). If no published advisory is fixed by that exact version, do not write an exception: wait, and work on 0.5a, 0.5b and 0.6 meanwhile.
 - [x] **Step 5: Run it and see it pass** — `just build-app` (about two minutes cold; the program is `target/release/croesus-app`), then `just smoke-app` prints `smoke-app: the window stayed up for ten seconds and loaded the bundled page`. `just lint`, `just test` and `just guards` pass. (Ran: a screenshot of the virtual display showed "Croesus" and "Empty shell." under this content policy.)
 - [x] **Step 6: Commit.** Write `docs/decisions/0005-app-shell-lock.md`: decisions D6 to D10; `tauri`, `tauri-build` and `@tauri-apps/cli` with their publication dates; how many packages each lock file gained; every version moved back in step 4 with the version skipped and its publication date; anything waited for; and that nothing added touches keys or the network. In `docs/plan.md` add the row `just smoke-app` — "Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux)" to section 5.2, set the `@tauri-apps/cli` row in section 4 to the date you ran it, and tick 0.4. Then `git add Cargo.toml Cargo.lock crates/app ui/package.json ui/pnpm-lock.yaml scripts/make-placeholder-icon.mjs justfile docs/decisions/0005-app-shell-lock.md docs/plan.md` and `git commit -m "Add the bare app shell with a strict content policy and no commands"`.
 
 ### Task 0.5c: Guard on the network boundary
+
+> **Done. The committed script is the reference.** The guards were hardened after the stage 0 review (note 0006, last section); where this text and `scripts/check-net-boundary.sh` disagree, the script is right. The `just guards` cases are its specification.
+
 Needs task 0.4: the guard asks cargo about `croesus-app`.
 
 **Files:**
@@ -998,7 +1010,7 @@ Please tell me:
 If it will not open, nothing is wrong on your side. There are two other routes, and I will explain both before you choose: a paid Apple developer account (about $99 a year), which lets the app open without the approval step, or building the app on your own Mac.
 ```
 While waiting, go on to 0.9's preparation; do not tick 0.8.
-- [ ] **Step 8: Record the result.** In note 0009 and the progress entry: the run's address and commit, whether the window opened, the chip family and the macOS major version (nothing else about the machine), and any message the owner quoted. If it opened, tick 0.8 and set the `tauri` row of `docs/plan.md` section 4 to "ran on a Mac" with the date. If it did not, do not try to defeat macOS's check: explain the two fallbacks to the owner in plain words (design section 15, check 3), record their choice in the note and the progress entry, and tick 0.8 only when the choice is recorded. Then `git add scripts/setup-mac.sh .github/workflows/mac-build.yml docs/decisions/0009-mac-build.md docs/progress.md docs/plan.md` and `git commit -m "Record the first Mac build and the owner's result"`.
+- [ ] **Step 8: Record the result.** In note 0009 and the progress entry: the run's address and commit, whether the window opened, and any message the owner quoted. The chip family and the macOS major version go in only if the owner has said yes to that in the conversation (D19); otherwise write "owner's Mac: answered in the conversation, not recorded (public repository)". If it opened, tick 0.8 and set the `tauri` row of `docs/plan.md` section 4 to "ran on a Mac" with the date. If it did not, do not try to defeat macOS's check: explain the two fallbacks to the owner in plain words (design section 15, check 3), record their choice in the note and the progress entry, and tick 0.8 only when the choice is recorded. Then `git add scripts/setup-mac.sh .github/workflows/mac-build.yml docs/decisions/0009-mac-build.md docs/progress.md docs/plan.md` and `git commit -m "Record the first Mac build and the owner's result"`.
 
 ### Task 0.9: Close the stage
 **Files:**
@@ -1040,8 +1052,8 @@ Each is written so it can be copied into the decision note named in brackets, wi
 - **D16 [0007].** Generator: SplitMix64, a multiply-and-shift bounded draw, one stream per file seeded from `SEED` and the FNV-1a hash of the file's path, so adding a file never changes another. Seed `0x0043_524F_4553_5553`. Name tables and the sample file as in task 0.6. No dependency but `sha2`; JSON written as text. Flags parsed by hand.
 - **D17 [0008].** The Linux workflow uses the build machine's own Node 22 and rustup, installs pnpm with `npm install --global pnpm@10.28.0`, and uses one outside step, `actions/checkout`. Action publication dates are taken from the tagged commit's date.
 - **D18 [0002, added as a dated line in task 0.2].** The container is described with a stock Ubuntu 24.04 image and two stock features and runs `scripts/setup-linux.sh`; it is marked unconfirmed, with tags to be replaced by digests by whoever first opens it.
-- **D19 [0009].** Only the chip family and the macOS major version from the owner's answer are written into the repository.
-- **D20 [progress log].** While a date blocks task 0.4, tasks 0.5a, 0.5b and 0.6 may be done before it.
+- **D19 [0009].** The chip family and the macOS major version from the owner's answer are written into the repository only if the owner says yes to that; nothing else about the machine ever is. With a yes, `docs/design.md` section 4 gains the two facts, so `AGENTS.md` rule 6 still holds.
+- **D20 [progress log].** While a date blocks task 0.4, the tasks that do not need the app go first, in the order of the "Order" point at the top: 0.5a, 0.5b, 0.6, 0.5d and 0.7.
 
 ## Problems found in the design or roadmap
 
