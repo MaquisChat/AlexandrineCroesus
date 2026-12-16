@@ -49,6 +49,13 @@ commit carries it.
   builds** (`cfg(debug_assertions)`), which also never open a real vault.
   Reason: integration tests need them without a feature flag; release builds
   carry none.
+- **2026-12-16, task 1.4. Recovery key check character** is a GF(32)
+  checksum over the group number and the group's four values. Reason: it
+  catches every single wrong character, every swap of neighbours, and a group
+  typed in the wrong place; a hash would only catch them with probability
+  31/32. Parsing reports every wrong group, and the padding bits must be zero.
+  `RecoveryKey::generate` returns `Result`, because the operating system's
+  randomness can fail and the core must not panic.
 
 ## Why
 
@@ -68,7 +75,8 @@ Each line above carries its reason. Checked for 1.1a with `zxcvbn` 3.1.1 on
 `crates/core/src/error.rs` and `crates/core/src/vault/` (`mod.rs`,
 `secret.rs`, `passphrase.rs`, `testkit.rs`; `kdf.rs` from task 1.2; `wrap.rs`
 and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
-`fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b); the two
+`fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
+`recovery.rs` from task 1.4); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`. The owner sees
 nothing yet.
 
@@ -156,3 +164,29 @@ nothing yet.
   key. Not changed here, because the plan locks the line
   `hmac = "=0.13.0"`; the review decides together with the findings above.
   The sub-key itself is held in `SecretBytes` and wiped.
+- 2026-12-16, task 1.4: the plan's Step 2 quoted the compiler error for the
+  missing `RecoveryKey` as "failed to resolve: use of undeclared type
+  `RecoveryKey`" (E0433); Rust 1.97 prints "cannot find type `RecoveryKey` in
+  this scope" (E0433) with the label "use of undeclared type `RecoveryKey`".
+  The plan text now says so. The form's parse rule now also says what the
+  code does where the plan left it open: line ends are `\n` and `\r`, and
+  only ASCII letters are made upper case; any other character is kept and
+  counts as outside the alphabet, so no case mapping can turn one typed
+  character into two, or a letter from another script into a key character.
+- 2026-12-16, task 1.4: `RecoveryKey::expose` carries `expect(dead_code)`
+  outside test builds, because tasks 1.6b and 1.6c are its first users;
+  remove it when clippy reports it unfulfilled. `RecoveryKey::generate` now
+  uses `SecretBytes::random` outside tests; the expectation on `secret.rs`
+  stays, because `random_array` and `from_hex` are still used only from
+  `wrap.rs` and `header.rs`, which are themselves unused outside tests. All
+  six tests of the task, the three known displays included, passed on the
+  first run.
+- 2026-12-16, task 1.4, for the review (1.12 item 7): `to_display` returns a
+  plain `String`, as plan 5.4 names it. It is built at its final size, so it
+  never moves and leaves no copy behind, but the core does not wipe it: each
+  caller that holds it (tasks 1.6b, 1.10, the app) should wrap it in
+  `Zeroizing`. Inside the core the typed characters, the 52 five-bit values
+  and the assembled key are held in `Zeroizing`; the assembled key is moved by
+  value into `SecretBytes::from_array` (the same pattern as `kdf.rs`), which
+  may leave a copy on the stack, and the text passed to `parse` belongs to the
+  caller.

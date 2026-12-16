@@ -9,6 +9,7 @@ pub(crate) mod fsutil;
 mod header;
 mod kdf;
 mod passphrase;
+mod recovery;
 mod secret;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -17,6 +18,7 @@ mod wrap;
 pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
+pub use recovery::RecoveryKey;
 
 /// The header format this program writes and reads.
 // The header (used outside tests from task 1.6a) is its first user; remove this when clippy

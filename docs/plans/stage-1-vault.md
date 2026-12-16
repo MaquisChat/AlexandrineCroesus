@@ -542,10 +542,11 @@ values    the 256 key bits followed by four 0 bits, cut into 52 five-bit values,
 group g   (g = 1..13) is values[4(g-1) .. 4g] as four characters, then one check character
 mul_x(v)  = { let s = v << 1; if s & 0x20 != 0 { s ^ 0x25 } else { s } }      (multiply by x in GF(32), polynomial x^5 + x^2 + 1)
 check     c = g; for d in the group's four values { c = mul_x(c) ^ d }; c = mul_x(c); the check character is alphabet[c]
-parse     drop spaces, tabs, line ends and '-'; make upper case; read O as 0, and I and L as 1; exactly 65 characters must remain, else RecoveryKeyLength.
+parse     drop spaces, tabs, line ends ('\n', '\r') and '-'; make ASCII letters upper case (any other character is kept and is outside the alphabet);
+          read O as 0, and I and L as 1; exactly 65 characters must remain, else RecoveryKeyLength.
           A group is wrong if it holds a character outside the alphabet, if its check character differs, or (group 13) if the low four bits of its fourth value are not zero.
 ```
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVRW-F5X7H-PZ3XB-FSZGQ";
 #[test] fn known_displays() { assert_eq!(RecoveryKey::from_bytes(seq(0x60)).to_display(), K_TEXT);
@@ -567,10 +568,10 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replace("FSZGQ", "FSZHN")), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![13]));   // H = 17: a padding bit is set
 }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::recovery` does not compile: `failed to resolve: use of undeclared type `RecoveryKey`` (E0433).
-- [ ] **Step 3: Implement the Produces list in `recovery.rs`** exactly as the form above says; intermediate strings holding key characters are `zeroize::Zeroizing`.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::recovery`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add recovery key with per-group check characters"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::recovery` does not compile: `cannot find type `RecoveryKey` in this scope` (E0433, labelled "use of undeclared type `RecoveryKey`"), and the same kind of error for `Error`.
+- [x] **Step 3: Implement the Produces list in `recovery.rs`** exactly as the form above says; intermediate strings holding key characters are `zeroize::Zeroizing`.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::recovery`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md` then `git commit -m "Add recovery key with per-group check characters"`
 
 ### Task 1.5a: Encrypted database and upgrades
 **Files:**
