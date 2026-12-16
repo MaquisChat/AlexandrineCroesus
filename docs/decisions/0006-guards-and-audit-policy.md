@@ -65,6 +65,32 @@ The guard harness proves the ban list three ways: the real `deny.toml` passes
 on a clean invented workspace, passes with an invented crate that is not
 banned, and fails with an invented crate called `ureq`.
 
+**Network boundary (`scripts/check-net-boundary.sh`, task 0.5c, added
+2026-12-16).** For Linux x86-64 and both kinds of Mac, and for each of
+`croesus-core`, `croesus-cli` and `croesus-app`, it asks `cargo tree` for the
+whole graph, build dependencies included, and fails if any of the ten
+networking crates banned in `deny.toml` is in it. It also fails if
+`croesus-core` or `croesus-cli` depends on the window toolkit (`tauri`,
+`tauri-build`, `wry`, `tao`): the core has no window code (plan 5.1). A crate
+that only Windows, Android or iPhone builds would use is ignored, because
+Croesus is built for none of them; this is why Tauri's own `reqwest`
+(Android and iPhone only) does not trip it.
+
+It then searches every `.rs` file under `crates/*/src/` and every
+`crates/*/build.rs` for socket code: `std::net`, `tokio::net`,
+`async_std::net`, `mio::net`, `socket2`, `TcpStream`, `TcpListener`,
+`UdpSocket`, `UnixStream`, `UnixListener`, `UnixDatagram` and `net::Tcp…`,
+`net::Udp…`, `net::Unix…` (which catches `use std::{io, net::TcpListener}`).
+Only `crates/core/src/net/` may hold such lines. Three points go beyond the
+plan's text: Unix sockets count (a local socket is still a connection the
+design does not allow outside `core::net`), `socket2` and `mio::net` count
+(they open sockets without naming `std::net`), and build scripts are searched
+(a build script runs on the build machine and could fetch something).
+
+`openssl-sys` and `tokio` are not banned: the database library needs the
+first on Linux, and the shell brings the second without any network use.
+`http` holds types only.
+
 ## Why
 
 The guards exist because the repository is public and the rules in

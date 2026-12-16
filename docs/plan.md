@@ -426,7 +426,7 @@ an empty app opens on the owner's Mac.
   Files: `crates/app/` (`Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `icons/`, `src/main.rs`).
   Proves it: `just build-app`; a smoke run under a virtual display stays up for ten seconds.
   Done when: the window shows the bundled page, with a strict content policy, no commands, no plug-ins.
-- [ ] **0.5 Guards.**
+- [x] **0.5 Guards.**
   Files: `scripts/check-no-real-data.sh`, `scripts/check-decision-note.sh`, `scripts/check-net-boundary.sh`, `scripts/check-ui-bundle.sh`, `scripts/test-guards.sh`, `deny.toml`.
   Proves it: `just guards` and `just audit`; `scripts/test-guards.sh` shows each guard failing on a planted violation.
   Done when: a commit that changes a lock file or a sensitive file without a decision note fails; a bank-file extension outside `fixtures/` fails; a networking library outside `core::net` fails.

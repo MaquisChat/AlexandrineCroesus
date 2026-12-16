@@ -876,7 +876,7 @@ Needs task 0.4: the guard asks cargo about `croesus-app`.
 - Consumes: the harness helpers (0.1b); the three workspace crates `croesus-core`, `croesus-cli`, `croesus-app`.
 - Produces: `scripts/check-net-boundary.sh` (no arguments; exit 0 or 1); harness helper `plant_crate NAME core|cli|app TABLE`, where `TABLE` is a manifest table name such as `dependencies`.
 
-- [ ] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
+- [x] **Step 1: Write the failing test** — add to `scripts/test-guards.sh` (ran):
 ```bash
 # --- check-net-boundary.sh
 plant_crate() {  # an empty local crate called $1, added to crates/$2 under the manifest table $3
@@ -893,15 +893,16 @@ fresh_repo; plant_crate tauri app dependencies; expect_pass net-app-may-use-the-
 fresh_repo; echo 'use std::net::TcpStream;' >> "$repo/crates/cli/src/lib.rs"; expect_fail net-socket-code-outside-core-net check-net-boundary.sh
 fresh_repo; mkdir -p "$repo/crates/core/src/net"; echo 'use std::net::TcpStream;' > "$repo/crates/core/src/net/client.rs"; expect_pass net-socket-code-inside-core-net check-net-boundary.sh
 ```
-- [ ] **Step 2: Run it and see it fail** — `just guards`. Expected: nine `FAIL net-…` lines and `test-guards: 9 case(s) failed`.
-- [ ] **Step 3: Implement `scripts/check-net-boundary.sh`** (`set -euo pipefail`, `LC_ALL=C`; messages on standard error).
+- [x] **Step 2: Run it and see it fail** — `just guards`. Expected: nine `FAIL net-…` lines and `test-guards: 9 case(s) failed`.
+- [x] **Step 3: Implement `scripts/check-net-boundary.sh`** (`set -euo pipefail`, `LC_ALL=C`; messages on standard error).
   1. For each target of `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` and each package of `croesus-core`, `croesus-cli`, `croesus-app`, list the crate names from `cargo tree --locked --package PACKAGE --target TARGET --prefix none --format '{p}'` (the first word of each line, made unique). This follows build dependencies and leaves out other systems, and works without the Mac targets installed.
   2. A name that is exactly `reqwest`, `hyper`, `ureq`, `curl`, `isahc`, `attohttpc`, `surf`, `minreq`, `tungstenite` or `native-tls`: `check-net-boundary: CRATE is in the dependency graph of PACKAGE for TARGET`.
   3. For `croesus-core` and `croesus-cli` only, a name that is exactly `tauri`, `tauri-build`, `wry` or `tao`: `check-net-boundary: PACKAGE depends on the window toolkit (CRATE) for TARGET`.
   4. Lines from `grep -rnE 'std::net|TcpStream|UdpSocket|tokio::net' --include='*.rs' crates/*/src` whose path does not start with `crates/core/src/net/`: `check-net-boundary: socket code outside crates/core/src/net/:` and the lines, two spaces in.
   5. Exit 1 if anything was reported, otherwise 0. Do not add `openssl-sys` or `tokio` to the list: the database library needs the first on Linux, and the shell brings the second without any network use. `http` holds types only.
-- [ ] **Step 4: Run it and see it pass** — `just guards`: nine `ok   net-…` lines; `== scripts/check-net-boundary.sh` passes on the repository. (Ran: the bare shell's graph holds none of the ten names on any of the three targets.)
-- [ ] **Step 5: Commit** — `git add scripts/check-net-boundary.sh scripts/test-guards.sh` and `git commit -m "Add the guard that keeps networking libraries and socket code out"`.
+As built (note 0006), the harness has twelve `net-` cases (also a nested import, socket code through `socket2` or a Unix socket, and socket code in a build script), and the search pattern adds `async_std::net`, `mio::net`, `socket2`, `TcpListener`, the three Unix socket types and `net::(Tcp|Udp|Unix)`, over `crates/*/src/` and `crates/*/build.rs`.
+- [x] **Step 4: Run it and see it pass** — `just guards`: twelve `ok   net-…` lines; `== scripts/check-net-boundary.sh` passes on the repository. (Ran: the bare shell's graph holds none of the ten names on any of the three targets.)
+- [x] **Step 5: Commit** — `git add scripts/check-net-boundary.sh scripts/test-guards.sh` and `git commit -m "Add the guard that keeps networking libraries and socket code out"`.
 
 ### Task 0.8: Mac build of the bare app [owner]
 Everything Mac-specific here is **unconfirmed until the first run**: the runner name, `scripts/setup-mac.sh`, the Mac half of `just build-app`, the bundle path, ad-hoc signing, whether a window can start on the build machine, and the page address there. The repository is public, so Mac build time is free; if it has been made private, do check 17 in `docs/plan.md` section 8 first.

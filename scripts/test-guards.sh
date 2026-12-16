@@ -111,5 +111,18 @@ plant_crate() {  # an empty local crate called $1, added to crates/$2 under the 
 fresh_repo; cp "$here/../deny.toml" "$repo/"; expect_status audit-no-banned-crate 0 cargo deny --locked --offline check bans
 fresh_repo; cp "$here/../deny.toml" "$repo/"; plant_crate harmless cli dependencies; expect_status audit-unbanned-crate-is-accepted 0 cargo deny --locked --offline check bans
 fresh_repo; cp "$here/../deny.toml" "$repo/"; plant_crate ureq cli dependencies; expect_status audit-banned-crate-is-refused 2 cargo deny --locked --offline check bans
+# --- check-net-boundary.sh
+fresh_repo; expect_pass net-clean-tree check-net-boundary.sh
+fresh_repo; plant_crate ureq cli dependencies; expect_fail net-banned-crate-in-graph check-net-boundary.sh
+fresh_repo; plant_crate hyper app "target.'cfg(target_os = \"macos\")'.dependencies"; expect_fail net-banned-crate-for-the-mac-only check-net-boundary.sh
+fresh_repo; plant_crate reqwest app "target.'cfg(windows)'.dependencies"; expect_pass net-banned-crate-for-windows-only-is-ignored check-net-boundary.sh
+fresh_repo; plant_crate curl cli build-dependencies; expect_fail net-banned-crate-in-a-build-script check-net-boundary.sh
+fresh_repo; plant_crate tauri core dependencies; expect_fail net-core-depends-on-the-window-toolkit check-net-boundary.sh
+fresh_repo; plant_crate tauri app dependencies; expect_pass net-app-may-use-the-window-toolkit check-net-boundary.sh
+fresh_repo; echo 'use std::net::TcpStream;' >> "$repo/crates/cli/src/lib.rs"; expect_fail net-socket-code-outside-core-net check-net-boundary.sh
+fresh_repo; echo 'use std::{io, net::TcpListener};' >> "$repo/crates/cli/src/lib.rs"; expect_fail net-socket-code-in-a-nested-import check-net-boundary.sh
+fresh_repo; echo 'pub fn f() { let _ = socket2::Socket::new; let _ = std::os::unix::net::UnixStream::connect; }' >> "$repo/crates/cli/src/lib.rs"; expect_fail net-socket-code-through-another-crate-or-a-unix-socket check-net-boundary.sh
+fresh_repo; echo 'fn main() { let _ = std::net::TcpStream::connect("localhost:1"); }' > "$repo/crates/cli/build.rs"; expect_fail net-socket-code-in-a-build-script check-net-boundary.sh
+fresh_repo; mkdir -p "$repo/crates/core/src/net"; echo 'use std::net::TcpStream;' > "$repo/crates/core/src/net/client.rs"; echo 'pub fn fetch() { crate::net::client::get(); }' >> "$repo/crates/core/src/lib.rs"; expect_pass net-socket-code-inside-core-net check-net-boundary.sh
 if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
 echo "test-guards: every guard passes on a clean tree and fails on its planted violation"
