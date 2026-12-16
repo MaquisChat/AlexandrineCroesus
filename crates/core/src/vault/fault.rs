@@ -16,6 +16,10 @@ pub const ALL_POINTS: &[&str] = &[
     "header.prev_copied",
     "header.renamed",
     "migrate.applied_uncommitted",
+    "swap.marker_written",
+    "swap.old_renamed",
+    "swap.new_renamed",
+    "swap.committed",
 ];
 
 #[cfg(debug_assertions)]

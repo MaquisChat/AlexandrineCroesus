@@ -768,14 +768,15 @@ pub fn up_to_date_conn() -> (tempfile::TempDir, rusqlite::Connection);
 - Consumes: `VaultPaths`, `fsutil`, `fault::point`, `header::load`, `testkit::k_header` (1.3b).
 - Produces:
 ```rust
-// lockfile.rs — files are opened with create(true), never truncated, never deleted; std::fs::File::try_lock; TryLockError::WouldBlock -> Error::InUse
+// lockfile.rs — files are opened with create(true), never truncated, never deleted; std::fs::File::try_lock; TryLockError::WouldBlock -> Error::InUse;
+// a missing folder -> Error::NotFound; mode 0o600 when created, and set to 0o600 only once the lock is held (a refused program changes nothing)
 pub(crate) struct VaultLock { /* File */ }  impl VaultLock { pub(crate) fn acquire(paths: &VaultPaths) -> Result<Self>; }   // <root>/vault.lock, held for a session's life
 pub(crate) struct SwapLock { /* File */ }   impl SwapLock { pub(crate) fn acquire(paths: &VaultPaths) -> Result<Self>; }    // <root>.swap.lock; parent folder missing -> Error::NotFound
 // swap.rs
 pub(crate) const MARKER: &str = "COMPLETE";
 pub(crate) const IGNORED: [&str; 2] = ["vault.lock", ".DS_Store"];   // a folder holding only these counts as empty
 pub(crate) fn holds_vault(root: &Path) -> bool;                      // vault.json, vault.json.prev or croesus.db is present
-pub(crate) fn is_empty_or_absent(root: &Path) -> Result<bool>;       // absent, or a folder holding nothing but IGNORED names
+pub(crate) fn is_empty_or_absent(root: &Path) -> Result<bool>;       // absent, or a folder holding nothing but IGNORED names; a file at root is not empty
 pub(crate) fn refuse_real_in_debug(paths: &VaultPaths) -> Result<()>;
 pub(crate) enum OldFolder<'a> { Discard, KeepAs(&'a Path) }
 pub(crate) fn install(paths: &VaultPaths, held: &SwapLock, old: OldFolder<'_>) -> Result<()>;   // puts <root>.rotating in place of <root>
@@ -784,9 +785,10 @@ pub(crate) fn repair_siblings(paths: &VaultPaths, held: &SwapLock) -> Result<Rep
 pub(crate) fn repair_in_root(paths: &VaultPaths, held: &VaultLock) -> Result<Repair>;   // rows 6 and 7 below
 pub fn repair_interrupted(paths: &VaultPaths) -> Result<Repair>;
 // fsutil.rs
-pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()>;   // delete everything in dir except <dir>/<marker>, then the marker, then dir
+pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()>;   // delete everything in dir except <dir>/<marker> (links themselves, not their targets);
+                                                                                 // flush dir; then the marker (if there), then dir; flush its parent
 ```
-`refuse_real_in_debug` returns `Ok(())` at once in a release build. In a debug build it reads the header with `header::load(paths)`, or, when that fails, with `header::load` on `<root>.old`; a header that loads and says `Real` → `Err(RealVaultInDevBuild)`; anything else, a failed load included → `Ok(())`. It takes no lock and writes nothing, so a debug build refuses a real vault before it has touched it.
+`refuse_real_in_debug` returns `Ok(())` at once in a release build (`if !cfg!(debug_assertions)`, not `#[cfg]`, so that the same code is used in both builds). In a debug build it reads the header with `header::load(paths)` and with `header::load` on `<root>.old`; either one that loads and says `Real` → `Err(RealVaultInDevBuild)`; anything else, a failed load included → `Ok(())`. Both are read, not `<root>.old` only when the first fails: an invented vault staged in place of a real one and not committed would otherwise be rolled back, which moves the real one. It takes no lock and writes nothing, so a debug build refuses a real vault before it has touched it.
 
 `install`, in order (R = `<root>`, N = `<root>.rotating`, O = `<root>.old`, T = `<root>.trash`; "the parent" is `fsutil::parent_of(R)`):
 1. Write the empty file `N/COMPLETE`, flushed; flush N and the parent. Point `swap.marker_written`.
@@ -808,11 +810,13 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 | 7 | `R/vault.json.new` exists | a header write stopped before its rename | remove it | `Nothing` |
 
 `repair_interrupted`, in order: `refuse_real_in_debug`; `SwapLock` (busy → `InUse`); `repair_siblings`; if `holds_vault(R)`: `VaultLock` (busy → `InUse`) and `repair_in_root`. It returns the first of the two results that is not `Nothing`. Rows 6 and 7 change files inside a vault, so they run only under that vault's own lock: a program that is about to be told `vault.in_use` has changed nothing.
-- [ ] **Step 1: Write the failing test.** `both(&paths, &lock)` is a test helper: `repair_siblings(&paths, &lock)`, then `VaultLock::acquire` and `repair_in_root`; it returns the first result that is not `Nothing`.
+- [x] **Step 1: Write the failing test.** `both(&paths, &lock)` is a test helper: `repair_siblings(&paths, &lock)`, then `VaultLock::acquire` and `repair_in_root`; it returns the first result that is not `Nothing`.
 ```rust
 // lockfile.rs
 #[test] fn second_vault_lock_is_refused_until_the_first_is_dropped() { /* R is an empty folder */ let a = VaultLock::acquire(&paths).unwrap();
     assert!(matches!(VaultLock::acquire(&paths), Err(Error::InUse))); drop(a); VaultLock::acquire(&paths).unwrap(); }
+#[test] fn lock_file_is_kept_and_made_private_once_held() { /* R/vault.lock holds "x" with mode 0o644: VaultLock::acquire makes it 0o600; set back to 0o644,
+       a second acquire is Err(InUse) and the mode stays 0o644; a SwapLock's file is 0o600; after the locks are dropped R/vault.lock still holds "x" */ }
 #[test] fn swap_lock_needs_the_parent_folder() { /* a root inside a folder that does not exist: SwapLock::acquire is Err(Error::NotFound) */ }
 // swap.rs
 #[test] fn emptiness_ignores_the_lock_file_and_finder_files() { /* is_empty_or_absent: true for an absent R, an empty R, and an R holding only "vault.lock" and
@@ -836,12 +840,14 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 #[test] fn repair_is_refused_while_another_holder_swaps() { let _held = SwapLock::acquire(&paths).unwrap(); assert!(matches!(repair_interrupted(&paths), Err(Error::InUse))); }
 #[cfg(debug_assertions)] #[test] fn a_debug_build_repairs_nothing_in_a_real_vault() {
     /* R/vault.json = Header { kind: VaultKind::Real, ..k_header() }.to_json(); N/g present: repair_interrupted is Err(Error::RealVaultInDevBuild) and N/g is still there.
-       The same with that file in O and R absent: the error again, and O and N are untouched */ }
+       The same with that file in O and R absent: the error again, and O and N are untouched.
+       Then R holding k_header().to_json() as vault.json and the file COMPLETE, and the real header in O: the error again, R and O untouched.
+       In all three no <root>.swap.lock is made */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile` does not compile: `cannot find function `install` in this scope` (E0425), and the same kind of error for `VaultLock`, `SwapLock` and the repair functions.
-- [ ] **Step 3: Implement the Produces list** exactly as the step list and the table say. `std::fs::rename` replaces an existing empty folder and fails on a non-empty one (seen on Linux), which is why row 3 removes R first. Not yet run on a Mac: if flushing a folder fails there, record it and decide in note `0010`.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add vault locks, staged folder swap and repair of interrupted swaps"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile` does not compile: `cannot find function `install` in this scope` (E0425), and the same for `is_empty_or_absent`, `holds_vault` and the repair functions; `VaultLock`, `SwapLock`, `OldFolder` and `Repair` give "cannot find type … in this scope" (E0433), and the `pub use` line and the tests' imports `unresolved imports` (E0432).
+- [x] **Step 3: Implement the Produces list** exactly as the step list and the table say. `std::fs::rename` replaces an existing empty folder and fails on a non-empty one (seen on Linux), which is why row 3 removes R first. Not yet run on a Mac: if flushing a folder fails there, record it and decide in note `0010`.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plans` then `git commit -m "Add vault locks, staged folder swap and repair of interrupted swaps"`
 
 ### Task 1.6b: Create, unlock, lock and Reauth
 **Files:**

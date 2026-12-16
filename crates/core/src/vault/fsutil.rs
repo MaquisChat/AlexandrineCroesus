@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 const DIR_MODE: u32 = 0o700;
 /// Mode of every file the vault writes (Unix).
 #[cfg(unix)]
-const FILE_MODE: u32 = 0o600;
+pub(crate) const FILE_MODE: u32 = 0o600;
 
 fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> Error {
     move |e| Error::Io { op, kind: e.kind() }
@@ -22,10 +22,11 @@ fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> Error {
 
 /// Creates `path` and any missing parents (`create_dir_all`), each with mode `0o700`; a folder
 /// already at `path` is given mode `0o700`.
-// Used outside tests from task 1.6a on; remove this when clippy reports it unfulfilled.
+// Used outside tests from task 1.6b on (through `swap::install`); remove this when clippy
+// reports it unfulfilled.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.6a")
+    expect(dead_code, reason = "first used outside tests by task 1.6b")
 )]
 pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -72,11 +73,6 @@ pub(crate) fn copy_private_file(from: &Path, to: &Path) -> Result<()> {
 
 /// The folder that holds `path`: `path.parent()`, or `.` when that is `None` or empty
 /// (a bare name such as `mac-vault` has the parent `""`, which cannot be opened).
-// Used outside tests from task 1.6a on; remove this when clippy reports it unfulfilled.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by task 1.6a")
-)]
 pub(crate) fn parent_of(path: &Path) -> PathBuf {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -90,4 +86,31 @@ pub(crate) fn sync_dir(path: &Path) -> Result<()> {
         .map_err(io_error("open_dir"))?
         .sync_all()
         .map_err(io_error("sync_dir"))
+}
+
+/// Deletes `dir` so that an interruption at any point leaves `<dir>/<marker>` in place until
+/// nothing else is left in `dir`: (1) every entry but the marker is deleted (a link is deleted
+/// itself, never what it points to); (2) `dir` is flushed; (3) the marker is deleted, if it is
+/// there; (4) `dir` itself; (5) its parent is flushed. A repair that finds the marker can
+/// therefore always start the deletion again.
+pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(io_error("read_dir"))? {
+        let entry = entry.map_err(io_error("read_dir"))?;
+        if entry.file_name() == marker {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().map_err(io_error("file_type"))?.is_dir() {
+            fs::remove_dir_all(&path).map_err(io_error("remove_dir"))?;
+        } else {
+            fs::remove_file(&path).map_err(io_error("remove_file"))?;
+        }
+    }
+    sync_dir(dir)?;
+    match fs::remove_file(dir.join(marker)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error("remove_file")(e)),
+        _ => {}
+    }
+    fs::remove_dir(dir).map_err(io_error("remove_dir"))?;
+    sync_dir(&parent_of(dir))
 }

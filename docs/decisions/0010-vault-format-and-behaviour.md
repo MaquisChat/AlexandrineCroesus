@@ -61,6 +61,17 @@ commit carries it.
   `cipher_use_hmac` is read back, not set. Reason: SQLite creates files
   readable by others; the first two settings must already hold when the key
   arrives.
+- **2026-12-16, task 1.6a. Staged swap with roll-back.** Create, restore and
+  rotation build `<root>.rotating` and swap it in under a second lock,
+  `<root>.swap.lock`; an interruption before the commit rename rolls back to
+  the old folder, after it only cleanup remains. Repair runs in two passes:
+  beside the vault under the swap lock, inside it only under the vault's own
+  lock; a debug build reads the vault's kind before either. Reason: one
+  mechanism, one repair table; a program that is refused has changed nothing.
+- **2026-12-16, task 1.6a. What counts as empty and as a vault.** A folder
+  holding nothing but `vault.lock` and `.DS_Store` is empty; a folder holding
+  `vault.json`, `vault.json.prev` or `croesus.db` holds a vault. Unlocking a
+  folder without a vault creates nothing in or beside it.
 
 ## Why
 
@@ -90,7 +101,9 @@ and `VaultKind`, `VaultId`, `FORMAT` from task 1.3a; `header.rs`, `fsutil.rs`,
 `fault.rs`, `testdata/header-k.json` and `VaultPaths` from task 1.3b;
 `recovery.rs` from task 1.4; `db.rs`, `crates/core/migrations/0001_vault.sql`
 and the `test` target of the `justfile` from task 1.5a;
-`testkit::up_to_date_conn` from task 1.5b), and `crates/core/src/settings.rs`
+`testkit::up_to_date_conn` from task 1.5b; `lockfile.rs`, `swap.rs`,
+`fsutil::remove_tree_marker_last` and the four `swap.*` failure points from
+task 1.6a), and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
 of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
@@ -390,3 +403,44 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   is now used outside tests; the expectation on `db.rs` stays, because
   `open`, `migrate` and the identity functions are first used by task 1.6b.
   No dependency changed.
+- 2026-12-16, task 1.6a: the plan's Step 2 said the missing `VaultLock`,
+  `SwapLock` and the repair functions give "the same kind of error" as
+  `install` (E0425). Rust 1.97 gives E0425 for the functions, "cannot find
+  type … in this scope" (E0433) for `VaultLock`, `SwapLock`, `OldFolder` and
+  `Repair`, and `unresolved imports` (E0432) for the `pub use` line and the
+  tests' imports. The plan text now says so.
+- 2026-12-16, task 1.6a: `refuse_real_in_debug` reads the header of the root
+  and the header of `<root>.old`, and refuses if either loads and says
+  `Real`. The plan read `<root>.old` only when the root's header failed to
+  load. Then an invented vault staged in place of a real one and not yet
+  committed (root holding `COMPLETE`, the real vault in `<root>.old`) would
+  pass, and the repair would roll back: delete the staged folder and rename
+  the real vault back into place, which a debug build must never touch. The
+  test `a_debug_build_repairs_nothing_in_a_real_vault` gained that case, and
+  checks in all three cases that no `<root>.swap.lock` is made; with the
+  plan's rule the new case fails. The release build is skipped with
+  `if !cfg!(debug_assertions)`, not `#[cfg]`, so the same functions are used
+  in both builds and the dead-code expectations hold in both.
+- 2026-12-16, task 1.6a, choices the plan left open. A lock file is created
+  with mode `0o600`; one that was already there is given `0o600` only once
+  its lock is held, so a refused program changes nothing (the test
+  `lock_file_is_kept_and_made_private_once_held` was added to the plan's
+  list). A missing folder is `vault.not_found` for `VaultLock` as for
+  `SwapLock`. `is_empty_or_absent` says "not empty" for a file at the root,
+  so `create` there is `vault.folder_not_empty` and the repair's row 4 is
+  `vault.repair_unclear`. `remove_tree_marker_last` deletes links themselves,
+  never what they point to, flushes the folder before it deletes the marker,
+  and flushes the parent at the end; it is also how the repair deletes the
+  trash folder and a staged folder, and how row 3 removes a root that holds
+  only ignored names. The repair flushes the parent after each rename and
+  the root after each file it removes inside it.
+- 2026-12-16, task 1.6a: `FORMAT` and `fsutil::parent_of` lost their
+  `expect(dead_code)`: `repair_interrupted` is public and reaches
+  `header::load` and `parent_of`. `swap::install` and `OldFolder` carry
+  `expect(dead_code)` outside test builds until create (task 1.6b) uses them,
+  and so does `fsutil::create_private_dir`, now used only by `install` (its
+  reason now names 1.6b). The module-wide expectations on `header.rs`,
+  `db.rs`, `wrap.rs` and `secret.rs` stay. Not run on a Mac: flushing a
+  folder (`File::open` on the folder, then `sync_all`) and `File::try_lock`
+  there; the Mac workflow of task 1.11b is the first place they run. No
+  dependency changed.

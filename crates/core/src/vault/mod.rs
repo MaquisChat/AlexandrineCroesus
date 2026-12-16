@@ -9,9 +9,11 @@ pub mod fault;
 pub(crate) mod fsutil;
 mod header;
 mod kdf;
+mod lockfile;
 mod passphrase;
 mod recovery;
 mod secret;
+mod swap;
 #[cfg(test)]
 pub(crate) mod testkit;
 mod wrap;
@@ -20,14 +22,9 @@ pub use header::HeaderSource;
 pub use kdf::{KdfParams, calibrate};
 pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
 pub use recovery::RecoveryKey;
+pub use swap::{Repair, repair_interrupted};
 
 /// The header format this program writes and reads.
-// The header (used outside tests from task 1.6a) is its first user; remove this when clippy
-// reports the expectation unfulfilled.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used outside tests by tasks 1.6a and 1.6b")
-)]
 pub(crate) const FORMAT: u32 = 1;
 
 /// Whether a vault holds real data or invented data. Development builds, the test server
