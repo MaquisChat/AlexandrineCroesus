@@ -79,5 +79,29 @@ fresh_repo; rm "$repo/fixtures/manifest.json"; expect_fail real-data-fixtures-wi
 hooked_commit() { mkdir -p "$repo/scripts"; cp -r "$here/hooks" "$here/check-no-real-data.sh" "$repo/scripts/"; git_q add -A; ( cd "$repo" && git -c user.name=guard-test -c user.email=guard-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=scripts/hooks commit -qm hooked ); }
 fresh_repo; echo x > "$repo/statement.csv"; expect_status real-data-hook-refuses-the-commit 1 hooked_commit
 fresh_repo; echo x > "$repo/notes.txt"; expect_status real-data-hook-lets-a-clean-commit-through 0 hooked_commit
+# --- check-decision-note.sh
+fresh_repo; echo x > "$repo/notes.md"; git_q add -A; git_q commit -qm plain; expect_pass decision-ordinary-change check-decision-note.sh
+fresh_repo; echo '# x' >> "$repo/Cargo.lock"; git_q add -A; git_q commit -qm lock; expect_fail decision-lock-file-without-note check-decision-note.sh
+fresh_repo; echo '# x' >> "$repo/Cargo.lock"; expect_fail decision-uncommitted-lock-change check-decision-note.sh
+fresh_repo; echo '# x' >> "$repo/Cargo.lock"; echo note > "$repo/docs/decisions/0002-test.md"; git_q add -A; git_q commit -qm both; expect_pass decision-lock-file-with-note check-decision-note.sh
+fresh_repo; echo '# x' >> "$repo/Cargo.lock"; echo more >> "$repo/docs/decisions/README.md"; git_q add -A; git_q commit -qm readme; expect_fail decision-readme-is-not-a-note check-decision-note.sh
+for f in ui/pnpm-lock.yaml ui/.npmrc rust-toolchain.toml deny.toml .github/workflows/ci.yml .devcontainer/devcontainer.json crates/app/tauri.conf.json crates/app/capabilities/main.json crates/core/src/vault/keys.rs crates/core/src/net/hosts.rs scripts/check-no-real-data.sh scripts/test-guards.sh scripts/hooks/pre-commit; do
+  fresh_repo; mkdir -p "$repo/$(dirname "$f")"; echo x >> "$repo/$f"; git_q add -A; git_q commit -qm s; expect_fail "decision-sensitive:$f" check-decision-note.sh
+done
+fresh_repo; base="$(git -C "$repo" rev-parse HEAD)"; echo '# x' >> "$repo/Cargo.lock"; git_q add -A; git_q commit -qm one; echo y > "$repo/a.txt"; git_q add -A; git_q commit -qm two; expect_fail decision-earlier-commit-of-a-push check-decision-note.sh "$base"
+fresh_repo; base="$(git -C "$repo" rev-parse HEAD)"; echo '# x' >> "$repo/Cargo.lock"; git_q add -A; git_q commit -qm one; echo n > "$repo/docs/decisions/0002-test.md"; git_q add -A; git_q commit -qm two; expect_pass decision-note-in-a-later-commit-of-the-push check-decision-note.sh "$base"
+fresh_repo; mkdir -p "$repo/crates/core/src/vault"; echo x > "$repo/crates/core/src/vault/keys.rs"; git_q add -A; git_q commit -qm v; git_q mv "$repo/crates/core/src/vault/keys.rs" "$repo/crates/core/src/keys.rs"; git_q commit -qm moved; expect_fail decision-file-moved-out-of-vault check-decision-note.sh
+fresh_repo; rm -rf "$repo/.git"; git_q init -q; git_q add -A; git_q commit -qm only; expect_pass decision-first-commit-has-nothing-to-compare check-decision-note.sh
+# a base that is not in the checkout: a new branch (GitHub gives all zeros) or a replaced one (a revision nobody has)
+zero=0000000000000000000000000000000000000000; gone=1111111111111111111111111111111111111111
+branch_off_main() { fresh_repo; git_q update-ref refs/remotes/origin/main HEAD; echo '# x' >> "$repo/Cargo.lock"; git_q add -A; git_q commit -qm lock; echo y > "$repo/a.txt"; git_q add -A; git_q commit -qm later; }
+export CROESUS_DEFAULT_BRANCH=main
+branch_off_main; expect_fail decision-new-branch-earlier-commit check-decision-note.sh "$zero"
+branch_off_main; expect_fail decision-unknown-base-earlier-commit check-decision-note.sh "$gone"
+branch_off_main; echo n > "$repo/docs/decisions/0002-test.md"; git_q add -A; git_q commit -qm note; expect_pass decision-new-branch-with-its-note check-decision-note.sh "$zero"
+fresh_repo; git_q update-ref refs/remotes/origin/main HEAD; expect_pass decision-new-branch-with-nothing-new check-decision-note.sh "$zero"
+fresh_repo; git_q update-ref refs/remotes/origin/main HEAD; expect_fail decision-default-branch-rewritten check-decision-note.sh "$gone"
+unset CROESUS_DEFAULT_BRANCH
+branch_off_main; expect_fail decision-unknown-base-and-no-default-branch check-decision-note.sh "$zero"
 if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
 echo "test-guards: every guard passes on a clean tree and fails on its planted violation"
