@@ -83,6 +83,7 @@ lock-report:
 audit:
     cargo deny --locked check
     cargo audit
+    bash scripts/audit-ui.sh
 
 # Regenerate fixtures/ from the fixed seed.
 fixtures:

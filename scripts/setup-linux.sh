@@ -9,6 +9,13 @@ need rustup "Install Rust with rustup, then run this again."
 need node "Install Node 22, then run this again."
 need pnpm "Install pnpm 10.28.0 (npm install --global pnpm@10.28.0), then run this again."
 case "$(node --version)" in v22.*) ;; *) echo "setup-linux: Node 22 is needed; this machine has $(node --version)." >&2; exit 1 ;; esac
+# The audit tools below are the x86-64 builds; no Arm build has been run here yet (note 0006).
+case "$(uname -m)" in
+  x86_64) ;;
+  *) echo "setup-linux: this script has only been run on x86-64 machines; this one is $(uname -m)." >&2
+     echo "setup-linux: use an x86-64 machine, or add the Arm downloads after running them (note 0006 lists them)." >&2
+     exit 1 ;;
+esac
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 $SUDO apt-get update
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

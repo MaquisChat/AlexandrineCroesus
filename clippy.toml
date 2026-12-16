@@ -1,0 +1,23 @@
+# Only croesus-core's net module may open a connection or look up a name (docs/design.md section 9,
+# note 0006). Clippy follows `use ... as`, re-exports and paths, which a text search cannot.
+# allow-invalid: the crate is not in the workspace today; the rule applies the day it arrives.
+# Changing this file needs a note in docs/decisions/.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "only croesus-core's net module may open a connection" },
+    { path = "std::net::TcpListener", reason = "only croesus-core's net module may open a connection" },
+    { path = "std::net::UdpSocket", reason = "only croesus-core's net module may open a connection" },
+    { path = "std::os::unix::net::UnixStream", reason = "only croesus-core's net module may open a connection" },
+    { path = "std::os::unix::net::UnixListener", reason = "only croesus-core's net module may open a connection" },
+    { path = "std::os::unix::net::UnixDatagram", reason = "only croesus-core's net module may open a connection" },
+    { path = "tokio::net::TcpStream", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+    { path = "tokio::net::TcpListener", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+    { path = "tokio::net::TcpSocket", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+    { path = "tokio::net::UdpSocket", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+    { path = "tokio::net::UnixStream", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+    { path = "socket2::Socket", reason = "only croesus-core's net module may open a connection", allow-invalid = true },
+]
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "only croesus-core's net module may look up a name" },
+    { path = "std::net::TcpStream::connect", reason = "only croesus-core's net module may open a connection" },
+    { path = "tokio::net::lookup_host", reason = "only croesus-core's net module may look up a name", allow-invalid = true },
+]

@@ -11,15 +11,33 @@ for v in CROESUS_AGE_CUTOFF CROESUS_INDEX_DIR CROESUS_NPM_DIR; do [ -n "${!v:-}"
 [ -f Cargo.lock ] || { echo "check-lock-age: no Cargo.lock here" >&2; exit 1; }
 cutoff="${CROESUS_AGE_CUTOFF:-$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)}"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# Read both locks with any line ending and any spacing around "=", then check that every registry entry
+# was read: a lock this script cannot read fails, it is never taken as empty.
+tr -d '\r' < Cargo.lock > "$work/Cargo.lock"
 awk '
-  /^\[\[package\]\]/ { name=""; version="" }
-  /^name = /    { gsub(/"/, "", $3); name=$3 }
-  /^version = / { gsub(/"/, "", $3); version=$3 }
-  /^source = "registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"$/ { print "cargo", name, version }
-' Cargo.lock | sort -u > "$work/locked"
+  function val(s) { sub(/^[^=]*=[ \t]*"/, "", s); sub(/".*$/, "", s); return s }
+  /^[ \t]*\[\[package\]\][ \t]*$/ { name=""; version="" }
+  /^[ \t]*name[ \t]*=/    { name=val($0) }
+  /^[ \t]*version[ \t]*=/ { version=val($0) }
+  /^[ \t]*source[ \t]*=[ \t]*"registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"[ \t]*$/ { print "cargo", name, version }
+' "$work/Cargo.lock" > "$work/cargo-read"
+expected="$(grep -c 'registry+https://github.com/rust-lang/crates.io-index' "$work/Cargo.lock" || true)"
+if [ "$(wc -l < "$work/cargo-read")" -ne "$expected" ] || grep -qvE '^cargo [^ ]+ [^ ]+$' "$work/cargo-read"; then
+  echo "check-lock-age: could not read every crates.io entry of Cargo.lock ($(wc -l < "$work/cargo-read") read, $expected present)" >&2; exit 1
+fi
+sort -u "$work/cargo-read" > "$work/locked"
 if [ -f ui/pnpm-lock.yaml ]; then
-  awk '/^packages:/ { p=1; next } /^[^ ]/ { p=0 } p && /^  [^ ].*:$/' ui/pnpm-lock.yaml \
-    | sed -e 's/^  //' -e 's/:$//' -e "s/^'//" -e "s/'\$//" -e 's/^\(.*\)@\([^@]*\)$/npm \1 \2/' | sort -u >> "$work/locked"
+  tr -d '\r' < ui/pnpm-lock.yaml > "$work/pnpm-lock.yaml"
+  awk '/^packages:/ { p=1; next } /^[^ ]/ { p=0 } p && /^  [^ ]/' "$work/pnpm-lock.yaml" > "$work/npm-keys"
+  grep -E '^  [^ ].*:$' "$work/npm-keys" \
+    | sed -e 's/^  //' -e 's/:$//' -e "s/^'//" -e "s/'\$//" -e 's/^\(.*\)@\([^@]*\)$/npm \1 \2/' > "$work/npm-read"
+  if [ "$(wc -l < "$work/npm-read")" -ne "$(wc -l < "$work/npm-keys")" ] || grep -qvE '^npm [^ ]+ [^ ]+$' "$work/npm-read"; then
+    echo "check-lock-age: could not read every package entry of ui/pnpm-lock.yaml" >&2; exit 1
+  fi
+  if grep -q '^packages:' "$work/pnpm-lock.yaml" && [ ! -s "$work/npm-read" ] && grep -qE '^  [^ ]' "$work/pnpm-lock.yaml"; then
+    echo "check-lock-age: ui/pnpm-lock.yaml has a packages section this script could not read" >&2; exit 1
+  fi
+  sort -u "$work/npm-read" >> "$work/locked"
 fi
 [ -s "$work/locked" ] || exit 0
 index_path() {

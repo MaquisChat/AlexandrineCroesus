@@ -9,10 +9,19 @@ The automated checks fail if any of these change without a note added or
 changed in the same push:
 
 - locked versions: `Cargo.lock`, `ui/pnpm-lock.yaml`, `rust-toolchain.toml`;
-- `deny.toml`;
-- anything under `.github/workflows/`;
+- what decides which versions and scripts install: `ui/package.json`,
+  `ui/.npmrc`, `ui/pnpm-workspace.yaml`, `pnpm-workspace.yaml`, `.npmrc`,
+  anything under `.cargo/`;
+- the audit and lint rules: `deny.toml`, `clippy.toml`;
+- what runs on a build machine: `justfile`, anything under
+  `.github/workflows/` and `.devcontainer/`, `scripts/setup-*.sh`;
+- the guards themselves: `scripts/check-*.sh`, `scripts/audit-*.sh`,
+  `scripts/test-guards.sh`, anything under `scripts/hooks/`;
 - the interface's permissions: `crates/app/tauri.conf.json`, `crates/app/capabilities/`;
 - the vault and network code: `crates/core/src/vault/`, `crates/core/src/net/`.
+
+The list is the pattern in `scripts/check-decision-note.sh`; if the two
+disagree, the script is right and this list is out of date.
 
 Also write one when you:
 
@@ -29,8 +38,8 @@ The only exception is a security fix: add a line to
 `docs/decisions/young-versions.txt`, in the form
 `<cargo|npm> <package> <version> <NNNN>`, where `NNNN` is the number of a note
 that names the advisory it fixes. A line without its note does not count.
-A withdrawn version whose only replacement is younger than 14 days is handled
-the same way, with a note that says "withdrawn".
+Nothing else earns an exception: when a version is withdrawn and its only
+replacement is younger than 14 days, wait.
 
 ## Format
 

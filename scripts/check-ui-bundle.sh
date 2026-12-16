@@ -9,7 +9,7 @@ http://www.w3.org/1999/xlink
 http://www.w3.org/2000/svg
 http://www.w3.org/XML/1998/namespace
 https://react.dev/errors/'
-found="$(grep -rhoaE "(https?|wss?|ftp)://[A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*" "$dist" | sort -u || true)"
+found="$(grep -rhoaiE "(https?|wss?|ftp)://[A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*" "$dist" | sort -u || true)"
 extra="$(comm -23 <(printf '%s\n' "$found") <(printf '%s\n' "$allowed" | sort -u) | sed '/^$/d')"
 if [ -n "$extra" ]; then
   echo "check-ui-bundle: outside addresses in $dist:" >&2

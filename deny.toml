@@ -1,6 +1,7 @@
 # What `just audit` enforces. Changing this file needs a note in docs/decisions/.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+all-features = true
 
 [advisories]
 yanked = "deny"
@@ -30,7 +31,17 @@ deny = [
     { crate = "minreq", reason = "networking library outside core::net" },
     { crate = "tungstenite", reason = "networking library outside core::net" },
     { crate = "native-tls", reason = "networking library outside core::net" },
+    { crate = "curl-sys", reason = "networking library outside core::net" },
+    { crate = "h2", reason = "networking library outside core::net" },
+    { crate = "tokio-tungstenite", reason = "networking library outside core::net" },
+    { crate = "socket2", reason = "opens sockets; only core::net may" },
+    { crate = "mio", reason = "opens sockets; only core::net may" },
 ]
+
+# tokio is in the window toolkit's graph without its socket half; turning that half on is refused.
+[[bans.features]]
+crate = "tokio"
+deny = ["net"]
 
 [sources]
 unknown-registry = "deny"
