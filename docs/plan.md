@@ -474,7 +474,7 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: round trip; a swapped or altered file is refused.
 - [x] **1.8 Backup and restore.** `vault/backup.rs`. Self-contained snapshot with header, the database copied with `VACUUM INTO` (checked on 2026-12-11 to give an encrypted copy); verified after writing; restore snapshots the present state first.
   Proves it: restore into an empty folder reproduces the vault; a damaged backup is refused; no marker string appears in a backup.
-- [ ] **1.9 Rotate keys.** `vault/rotate.rs`. New data key, document key and recovery key; everything re-encrypted; safe against interruption.
+- [x] **1.9 Rotate keys.** `vault/rotate.rs`. New data key, document key and recovery key; everything re-encrypted; safe against interruption.
   Proves it: the old passphrase-derived key no longer opens anything; interrupting at each step leaves a working vault.
 - [ ] **1.10 Command-line tool.** `crates/cli/`. `vault create | verify | change-passphrase | recover | test-recovery | rotate | backup | restore`, within design 9.7. Crash output is a code location only and memory dumps are switched off (design 9.3).
   Proves it: end-to-end tests on invented vaults; a real vault never accepts a passphrase from anything but the prompt.

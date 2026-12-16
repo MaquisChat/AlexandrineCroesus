@@ -1,0 +1,747 @@
+//! Key rotation (docs/design.md section 9.2): a new data key, document key and recovery key,
+//! and everything re-encrypted under them.
+//!
+//! The rotated vault is built whole in `<root>.rotating` and put in place with the staged
+//! folder swap (task 1.6a), so an interruption leaves the old vault or the new one, and the next
+//! unlock repairs what was left. The passphrase stays the same; `rotate` asks for it itself,
+//! because it needs it to wrap the new data key. Backups made before the rotation no longer
+//! verify with the new keys but still open with the old passphrase or recovery key, so the
+//! report lists them for the owner to delete.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use time::OffsetDateTime;
+
+use super::documents::{self, DOCUMENT_KEY_NAME, DocumentId};
+use super::fsutil::{create_private_dir, remove_tree_marker_last, sync_dir, write_private_file};
+use super::header::{Header, HeaderSource};
+use super::lockfile::{SwapLock, VaultLock};
+use super::passphrase::Passphrase;
+use super::recovery::RecoveryKey;
+use super::secret::{SecretBytes, random_array};
+use super::session::VaultSession;
+use super::swap::{self, OldFolder};
+use super::wrap::{self, Purpose};
+use super::{VaultId, VaultPaths, backup, db, fault, kdf};
+use crate::error::{Error, Result};
+use crate::log::{LogCode, record_at};
+use crate::settings::{self, time_text};
+
+/// A backup of this vault made before the rotation, under keys that no longer open the vault
+/// but still open the backup (`backup::list` describes it; nothing in it is proven).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleBackup {
+    pub path: PathBuf,
+    pub key_generation: u64,
+    pub backup_created_at: OffsetDateTime,
+}
+
+/// What `rotate` did: the key generation before and after, how many documents it
+/// re-encrypted, and the older backups the owner should delete, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotationReport {
+    pub old_generation: u64,
+    pub new_generation: u64,
+    pub documents: u32,
+    pub stale_backups: Vec<StaleBackup>,
+}
+
+/// A rotated vault: the session over it, its new recovery key (the old one no longer opens
+/// the vault) and the report.
+#[derive(Debug)]
+pub struct Rotated {
+    pub session: VaultSession,
+    pub recovery_key: RecoveryKey,
+    pub report: RotationReport,
+}
+
+/// Why `rotate` failed, and the session when nothing had changed yet (a wrong passphrase, a
+/// busy swap lock); `None` once the rotation had started, and the vault is then locked.
+/// `rotate` returns it boxed, because the session in it is large (clippy's
+/// `result_large_err`).
+pub struct RotateFailed {
+    pub error: Error,
+    pub session: Option<VaultSession>,
+}
+
+/// Prints `RotateFailed(<code>)` and nothing of the session.
+impl fmt::Debug for RotateFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RotateFailed({})", self.error.code())
+    }
+}
+
+/// Replaces every key of the vault of `session`, which `passphrase` must open. In order (R the
+/// root, N `<root>.rotating`):
+/// 1. `now` must have an RFC 3339 form; the passphrase is hashed with the header's settings
+///    and must unwrap the data key (`WrongPassphrase`), as `VaultSession::reauth_at` checks it.
+///    This is the passphrase asked for again, so no `Reauth` is taken;
+/// 2. the swap lock (busy: `InUse`). A failure in steps 1 and 2 has changed nothing and hands
+///    the session back, so a mistyped passphrase does not lock the vault. From step 3 on a
+///    failure returns no session: the vault is locked, and the next unlock repairs what was
+///    left and opens the old state or the new one;
+/// 3. N deleted if it exists (marker last, as the repair deletes it);
+/// 4. a new data key, hashing salt, recovery key, recovery salt and document key. The vault
+///    id, kind, format, hashing settings, `created_at` and `passphrase_set_at` stay;
+///    `key_generation` goes up by 1;
+/// 5. N and `N/vault`, private; `db::export_rekeyed` from the session's database into
+///    `N/croesus.db` under the new database sub-key (point `rotate.database_exported`);
+/// 6. `N/croesus.db` opened, and in one transaction: the identity at the new key generation;
+///    the `document-key` row replaced (a missing row is `database.failed code=-3`); each
+///    document read with `DocumentStore::get` from the session (every check of `get`), sealed
+///    with the new key and its id, written into `N/vault` under a new random name, its row's
+///    `vault_file` and `cipher_sha256` updated; the log row `vault.keys_rotated`. Committed,
+///    `cipher_version` read, closed (point `rotate.documents_reencrypted`). One document at a
+///    time is in memory;
+/// 7. the new header, with both wraps under the new keys and that `cipher_version`, sealed
+///    with the new data key, read back and checked before it is written to `N/vault.json`;
+///    `N/vault` and N flushed (point `rotate.header_written`);
+/// 8. the session's database closed and its keys wiped, its `vault.lock` still held;
+///    `swap::install`, discarding the old folder;
+/// 9. the vault's own lock on the new R, then the old one and the swap lock freed; the new
+///    database opened; the session (`HeaderSource::Current`);
+/// 10. the report: the number of documents, and as `stale_backups` every backup `backup::list`
+///     finds in `settings::backup_destination` (when set) and in `<root>.snapshots` with this
+///     vault id and a lower key generation, oldest first. An error here is not returned: the
+///     rotation is done, and a folder that cannot be listed adds nothing.
+///
+/// A failure after the commit inside `swap::install` (or in step 9) leaves a vault that opens
+/// with the passphrase at the new key generation, although its new recovery key never reached
+/// the caller (docs/plans/stage-1-vault.md, problem 16).
+pub fn rotate(
+    session: VaultSession,
+    passphrase: &Passphrase,
+    now: OffsetDateTime,
+) -> std::result::Result<Rotated, Box<RotateFailed>> {
+    let swap_lock = match check(&session, passphrase, now) {
+        Ok(lock) => lock,
+        Err(error) => {
+            return Err(Box::new(RotateFailed {
+                error,
+                session: Some(session),
+            }));
+        }
+    };
+    rebuild(session, swap_lock, passphrase, now).map_err(|error| {
+        Box::new(RotateFailed {
+            error,
+            session: None,
+        })
+    })
+}
+
+/// Steps 1 and 2 of `rotate`: the swap lock, held, once `now` and the passphrase pass.
+fn check(session: &VaultSession, passphrase: &Passphrase, now: OffsetDateTime) -> Result<SwapLock> {
+    time_text(now)?;
+    // The same hash and unwrap as step 1 asks for; the proof it returns is not needed.
+    session.reauth_at(passphrase, now)?;
+    SwapLock::acquire(session.paths())
+}
+
+/// Steps 3 to 10 of `rotate`. Any error drops `session`, which locks the vault.
+fn rebuild(
+    session: VaultSession,
+    swap_lock: SwapLock,
+    passphrase: &Passphrase,
+    now: OffsetDateTime,
+) -> Result<Rotated> {
+    let paths = session.paths().clone();
+    let staged = VaultPaths::new(paths.sibling(swap::NEW));
+    if swap::exists(staged.root())? {
+        remove_tree_marker_last(staged.root(), swap::MARKER)?;
+    }
+
+    let mut next = session.header().clone();
+    let old_generation = next.key_generation;
+    next.key_generation = old_generation.checked_add(1).ok_or(Error::HeaderCorrupt {
+        field: "key_generation",
+    })?;
+    let data_key = SecretBytes::<32>::random()?;
+    next.kdf_salt = random_array()?;
+    next.recovery_salt = random_array()?;
+    let recovery_key = RecoveryKey::generate()?;
+    let document_key = documents::new_document_key();
+
+    create_private_dir(staged.root())?;
+    create_private_dir(&staged.documents())?;
+    let db_key = wrap::subkey(&data_key, &next.vault_id, Purpose::Database);
+    db::export_rekeyed(session.conn(), &staged.database(), &db_key)?;
+    fault::point("rotate.database_exported")?;
+
+    let (documents, cipher_version) =
+        reencrypt(&session, &staged, &db_key, &document_key, &next, now)?;
+    drop(document_key);
+    fault::point("rotate.documents_reencrypted")?;
+
+    next.cipher_version = cipher_version;
+    {
+        let key_a = kdf::derive_key_a(passphrase, &next.kdf_salt, &next.kdf)?;
+        let key_b = wrap::derive_key_b(recovery_key.expose(), &next.recovery_salt);
+        next.wrap_passphrase = wrap::wrap(
+            &key_a,
+            &data_key,
+            &wrap::aad_passphrase(
+                next.format,
+                &next.vault_id,
+                next.kind,
+                &next.kdf,
+                &next.kdf_salt,
+            ),
+        )?;
+        next.wrap_recovery = wrap::wrap(
+            &key_b,
+            &data_key,
+            &wrap::aad_recovery(next.format, &next.vault_id, next.kind, &next.recovery_salt),
+        )?;
+    }
+    next.seal(&data_key);
+    let bytes = next.to_json();
+    // The session keeps the header as the file holds it, and a header that would not load or
+    // verify is never written.
+    let written = Header::from_json(&bytes)?;
+    written.verify_check(&data_key)?;
+    write_private_file(&staged.header(), &bytes)?;
+    sync_dir(&staged.documents())?;
+    sync_dir(staged.root())?;
+    fault::point("rotate.header_written")?;
+
+    let old_lock = session.close_keeping_lock();
+    swap::install(&paths, &swap_lock, OldFolder::Discard)?;
+
+    let vault_lock = VaultLock::acquire(&paths)?;
+    drop(old_lock);
+    drop(swap_lock);
+    let conn = db::open(&paths.database(), &db_key)?;
+    let new_generation = written.key_generation;
+    let session = VaultSession::new(
+        conn,
+        data_key,
+        written,
+        HeaderSource::Current,
+        paths,
+        vault_lock,
+    );
+
+    let stale_backups = stale_backups(&session, &next.vault_id, new_generation);
+    Ok(Rotated {
+        session,
+        recovery_key,
+        report: RotationReport {
+            old_generation,
+            new_generation,
+            documents,
+            stale_backups,
+        },
+    })
+}
+
+/// Step 6 of `rotate`: the database at `staged`, opened under `db_key`, given the identity of
+/// `next`, the new `document_key` and every document re-sealed with it into `staged/vault`;
+/// returns how many documents there are and the database's `cipher_version`.
+fn reencrypt(
+    session: &VaultSession,
+    staged: &VaultPaths,
+    db_key: &SecretBytes<32>,
+    document_key: &str,
+    next: &Header,
+    now: OffsetDateTime,
+) -> Result<(u32, String)> {
+    let mut conn = db::open(&staged.database(), db_key)?;
+    let tx = conn.transaction().map_err(db::map_sqlite)?;
+    db::write_identity(&tx, &next.vault_id, next.key_generation)?;
+    let replaced = tx
+        .execute(
+            "UPDATE secrets SET value = ?1, updated_at = ?2 WHERE name = ?3",
+            (document_key.as_bytes(), time_text(now)?, DOCUMENT_KEY_NAME),
+        )
+        .map_err(db::map_sqlite)?;
+    if replaced != 1 {
+        return Err(Error::Database {
+            code: db::INTEGRITY,
+        });
+    }
+    let ids: Vec<i64> = {
+        let mut statement = tx
+            .prepare("SELECT id FROM documents ORDER BY id")
+            .map_err(db::map_sqlite)?;
+        statement
+            .query_map([], |r| r.get(0))
+            .map_err(db::map_sqlite)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db::map_sqlite)?
+    };
+    for &id in &ids {
+        // The content is wiped as soon as it is sealed.
+        let sealed = {
+            let content = session.documents().get(DocumentId(id))?;
+            documents::seal_document(document_key, id, &content)?
+        };
+        let name = documents::new_file_name()?;
+        write_private_file(&staged.documents().join(&name), &sealed)?;
+        tx.execute(
+            "UPDATE documents SET vault_file = ?1, cipher_sha256 = ?2 WHERE id = ?3",
+            (&name, documents::sha256_hex(&sealed), id),
+        )
+        .map_err(db::map_sqlite)?;
+    }
+    record_at(&tx, LogCode::KeysRotated, &[], now)?;
+    tx.commit().map_err(db::map_sqlite)?;
+    let cipher_version: String = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .map_err(db::map_sqlite)?;
+    conn.close().map_err(|(_, e)| db::map_sqlite(e))?;
+    Ok((u32::try_from(ids.len()).unwrap_or(u32::MAX), cipher_version))
+}
+
+/// Step 10 of `rotate`: the backups of vault `id` with a key generation below `generation` in
+/// the backup destination (when one is set) and in `<root>.snapshots`, each folder once,
+/// oldest first (by the time in their manifest, then by path). A setting or folder that cannot
+/// be read adds nothing.
+fn stale_backups(session: &VaultSession, id: &VaultId, generation: u64) -> Vec<StaleBackup> {
+    let mut folders = Vec::with_capacity(2);
+    if let Ok(Some(destination)) = settings::backup_destination(session.conn()) {
+        folders.push(destination);
+    }
+    let snapshots = session.paths().snapshots();
+    if !folders.contains(&snapshots) {
+        folders.push(snapshots);
+    }
+    let mut stale: Vec<StaleBackup> = folders
+        .iter()
+        .filter_map(|folder| backup::list(folder).ok())
+        .flatten()
+        .filter(|found| found.vault_id == *id && found.key_generation < generation)
+        .map(|found| StaleBackup {
+            path: found.path,
+            key_generation: found.key_generation,
+            backup_created_at: found.backup_created_at,
+        })
+        .collect();
+    stale.sort_by(|a, b| (a.backup_created_at, &a.path).cmp(&(b.backup_created_at, &b.path)));
+    stale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    use crate::error::Error;
+    use crate::settings;
+    #[cfg(debug_assertions)]
+    use crate::vault::fault;
+    use crate::vault::lockfile::SwapLock;
+    use crate::vault::testkit::*;
+    use crate::vault::{
+        DocumentId, Passphrase, RecoveryKey, VaultPaths, VaultSession, backup, db,
+        documents::{DOCUMENT_KEY_NAME, open_document},
+        test_recovery_key, unlock_at,
+    };
+
+    /// The contents of the two documents of `vault_with_two_documents` (invented).
+    const FIRST: &[u8] = b"first invented document";
+    const SECOND: &[u8] = b"second invented document, a little longer";
+
+    /// `paths` of a root that does not exist yet, inside a new temporary folder.
+    fn fresh() -> (tempfile::TempDir, VaultPaths) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(tmp.path().join("vault"));
+        (tmp, paths)
+    }
+
+    /// `(s, rk)` of the test conventions with `FIRST` and `SECOND` stored, as ids 1 and 2.
+    fn vault_with_two_documents() -> (tempfile::TempDir, VaultPaths, VaultSession, RecoveryKey) {
+        let (tmp, paths) = fresh();
+        let (s, rk) = new_vault(paths.root());
+        assert_eq!(s.documents().put(FIRST, t0()).unwrap(), DocumentId(1));
+        assert_eq!(s.documents().put(SECOND, t0()).unwrap(), DocumentId(2));
+        (tmp, paths, s, rk)
+    }
+
+    /// The names in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn json(bytes: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    /// The document key's text, as the `secrets` row holds it.
+    fn document_key(s: &VaultSession) -> String {
+        let bytes: Vec<u8> = s
+            .conn()
+            .query_row(
+                "SELECT value FROM secrets WHERE name = ?1",
+                [DOCUMENT_KEY_NAME],
+                |r| r.get(0),
+            )
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Every `documents` row's id and file name, by id.
+    fn document_files(s: &VaultSession) -> Vec<(i64, String)> {
+        let mut statement = s
+            .conn()
+            .prepare("SELECT id, vault_file FROM documents ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn rotation_replaces_every_key() {
+        let (_tmp, paths, s, rk) = vault_with_two_documents();
+        settings::set(s.conn(), "note", "CANARY-7QX2M9KA").unwrap();
+        let old_id = s.vault_id();
+        let old_header = std::fs::read(paths.header()).unwrap();
+        let old_names = names_in(&paths.documents());
+        assert_eq!(old_names.len(), 2);
+
+        let Rotated {
+            session: s,
+            recovery_key: rk2,
+            report,
+        } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(
+            (
+                report.old_generation,
+                report.new_generation,
+                report.documents,
+                s.key_generation()
+            ),
+            (1, 2, 2, 2)
+        );
+        assert_eq!(s.vault_id(), old_id);
+        assert_eq!(s.documents().get(DocumentId(1)).unwrap().as_slice(), FIRST);
+        s.verify().unwrap();
+
+        assert_eq!(
+            settings::get(s.conn(), "note").unwrap().as_deref(),
+            Some("CANARY-7QX2M9KA")
+        );
+        let new_names = names_in(&paths.documents());
+        assert_eq!(new_names.len(), 2);
+        for name in &old_names {
+            assert!(!new_names.contains(name), "old file name left: {name}");
+        }
+        let new_header = std::fs::read(paths.header()).unwrap();
+        assert_ne!(
+            json(&old_header)["kdf"]["salt"],
+            json(&new_header)["kdf"]["salt"]
+        );
+        assert!(!paths.header_prev().exists());
+        s.lock();
+        assert_private(paths.root());
+
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .lock();
+        test_recovery_key(&paths, &rk2).unwrap();
+        assert!(matches!(
+            test_recovery_key(&paths, &rk),
+            Err(Error::WrongRecoveryKey)
+        ));
+    }
+
+    #[test]
+    fn old_keys_open_nothing_afterwards() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let old_header = std::fs::read(paths.header()).unwrap();
+        let old_key = document_key(&s);
+
+        let Rotated { session: s, .. } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        let files = document_files(&s);
+        assert_eq!(files.len(), 2);
+        s.lock();
+
+        // A scratch root holding the OLD vault.json beside the NEW croesus.db.
+        let scratch_tmp = tempfile::tempdir().unwrap();
+        let scratch = VaultPaths::new(scratch_tmp.path().join("scratch"));
+        std::fs::create_dir(scratch.root()).unwrap();
+        std::fs::write(scratch.header(), &old_header).unwrap();
+        std::fs::copy(paths.database(), scratch.database()).unwrap();
+        assert!(matches!(
+            unlock_at(&scratch, &Passphrase::new(P1), t0()),
+            Err(Error::HeaderDatabaseMismatch)
+        ));
+
+        // The old document key with open_document on every new file.
+        for (id, file) in files {
+            let ciphertext = std::fs::read(paths.documents().join(file)).unwrap();
+            let opened = open_document(&old_key, id, &ciphertext);
+            assert!(matches!(opened, Err(Error::DocumentCorrupt)));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn rotation_interrupted_at_each_point_leaves_one_working_vault() {
+        for (point, generation) in [
+            ("rotate.database_exported", 1),
+            ("rotate.documents_reencrypted", 1),
+            ("rotate.header_written", 1),
+            ("swap.marker_written", 1),
+            ("swap.old_renamed", 1),
+            ("swap.new_renamed", 1),
+            ("swap.committed", 2),
+        ] {
+            let (_tmp, paths, s, rk) = vault_with_two_documents();
+            fault::arm(point);
+            let failed = rotate(s, &Passphrase::new(P1), t0()).err().unwrap();
+            fault::disarm();
+            assert!(
+                matches!(failed.error, Error::InjectedFault { .. }),
+                "{point}: {:?}",
+                failed.error
+            );
+            assert!(failed.session.is_none(), "{point}");
+
+            let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+            assert_eq!(s.key_generation(), generation, "{point}");
+            assert_eq!(s.verify().unwrap().documents, 2, "{point}");
+            assert_eq!(
+                test_recovery_key(&paths, &rk).is_ok(),
+                generation == 1,
+                "{point}"
+            );
+            for gone in [
+                paths.sibling(".rotating"),
+                paths.sibling(".old"),
+                paths.sibling(".trash"),
+                paths.root().join("COMPLETE"),
+            ] {
+                assert!(!gone.exists(), "{point}: {}", gone.display());
+            }
+        }
+    }
+
+    #[test]
+    fn rotation_lists_older_backups() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let dest_tmp = tempfile::tempdir().unwrap();
+        let dest = dest_tmp.path().to_path_buf();
+        backup::create(&s, &dest, t0()).unwrap();
+        settings::set_backup_destination(s.conn(), &dest).unwrap();
+
+        let Rotated {
+            session: s, report, ..
+        } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        backup::create(&s, &dest, t0() + time::SignedDuration::hours(1)).unwrap();
+
+        assert_eq!(report.stale_backups.len(), 1);
+        assert_eq!(
+            (
+                report.stale_backups[0].key_generation,
+                &report.stale_backups[0].path
+            ),
+            (1, &dest.join("Croesus-backup-20261201T000000Z"))
+        );
+        assert!(!paths.snapshots().exists());
+    }
+
+    #[test]
+    fn rotation_with_the_wrong_passphrase_changes_nothing() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let before = std::fs::read(paths.header()).unwrap();
+        let failed = rotate(s, &Passphrase::new(P2), t0()).err().unwrap();
+        assert!(matches!(failed.error, Error::WrongPassphrase));
+        assert_eq!(
+            format!("{failed:?}"),
+            "RotateFailed(vault.wrong_passphrase)"
+        );
+        // The session came back: a typing mistake does not lock the vault.
+        let s = failed.session.unwrap();
+        assert_eq!(s.key_generation(), 1);
+        s.verify().unwrap();
+        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+        assert!(!paths.sibling(".rotating").exists());
+    }
+
+    #[test]
+    fn rotation_is_refused_while_another_holder_swaps() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let _held = SwapLock::acquire(&paths).unwrap();
+        let failed = rotate(s, &Passphrase::new(P1), t0()).err().unwrap();
+        assert!(matches!(failed.error, Error::InUse));
+        assert!(failed.session.is_some());
+        assert!(!paths.sibling(".rotating").exists());
+    }
+
+    // Not in the plan's list (task 1.9, note 0010): `now` is checked before anything else, and
+    // the session comes back.
+    #[test]
+    fn a_time_with_no_rfc_3339_form_hands_the_session_back() {
+        let (_tmp, paths, s, rk) = vault_with_two_documents();
+        let before = std::fs::read(paths.header()).unwrap();
+        let year_minus_one = time::Date::from_calendar_date(-1, time::Month::January, 1)
+            .unwrap()
+            .midnight()
+            .assume_utc();
+        let failed = rotate(s, &Passphrase::new(P1), year_minus_one)
+            .err()
+            .unwrap();
+        assert!(matches!(failed.error, Error::Io { op: "time", .. }));
+        let s = failed.session.unwrap();
+        assert_eq!(s.key_generation(), 1);
+        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+        assert!(!paths.sibling(".rotating").exists());
+        test_recovery_key(&paths, &rk).unwrap();
+    }
+
+    // Not in the plan's list (task 1.9, note 0010): what rotation keeps, what it replaces and
+    // logs, the leftover staged folder of step 3, and the new session holding the vault.
+    #[test]
+    fn rotation_keeps_the_rest_and_logs_it() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let old_header = json(&std::fs::read(paths.header()).unwrap());
+        let old_key = document_key(&s);
+        let stale = paths.sibling(".rotating");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("stray"), b"left by something else").unwrap();
+        // A third document whose row is then deleted: its id is not handed out again, and its
+        // file, which no row names, is not carried over.
+        assert_eq!(s.documents().put(b"third", t0()).unwrap(), DocumentId(3));
+        s.conn()
+            .execute("DELETE FROM documents WHERE id = 3", [])
+            .unwrap();
+        assert_eq!(names_in(&paths.documents()).len(), 3);
+
+        // An hour later, so that a time that should stay would show a change.
+        let later = t0() + time::SignedDuration::hours(1);
+        let Rotated { session: s, .. } = rotate(s, &Passphrase::new(P1), later).unwrap();
+        assert!(!paths.root().join("stray").exists());
+        assert!(!stale.exists());
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t0()),
+            Err(Error::InUse)
+        ));
+
+        let new_header = json(&std::fs::read(paths.header()).unwrap());
+        for kept in [
+            "/format",
+            "/vault_id",
+            "/kind",
+            "/created_at",
+            "/passphrase_set_at",
+            "/kdf/memory_kib",
+            "/kdf/passes",
+            "/kdf/lanes",
+            "/database",
+        ] {
+            assert_eq!(old_header.pointer(kept), new_header.pointer(kept), "{kept}");
+        }
+        for replaced in [
+            "/kdf/salt",
+            "/recovery/salt",
+            "/wraps/passphrase/ciphertext",
+            "/wraps/recovery/ciphertext",
+            "/header_check",
+        ] {
+            assert_ne!(
+                old_header.pointer(replaced),
+                new_header.pointer(replaced),
+                "{replaced}"
+            );
+        }
+        assert_eq!(new_header["key_generation"], 2);
+
+        assert_ne!(document_key(&s), old_key);
+        let count = |sql: &str| -> i64 { s.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT count(*) FROM secrets"), 1);
+        assert_eq!(
+            count("SELECT count(*) FROM log WHERE code = 'vault.keys_rotated'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM log WHERE code = 'vault.created'"),
+            1
+        );
+        assert_eq!(count("PRAGMA user_version"), db::MIGRATIONS.len() as i64);
+        assert_eq!(s.documents().get(DocumentId(2)).unwrap().as_slice(), SECOND);
+        assert_eq!(names_in(&paths.documents()).len(), 2);
+        assert_eq!(s.documents().put(FIRST, t0()).unwrap(), DocumentId(4));
+    }
+
+    // Not in the plan's list (task 1.9, note 0010): a vault whose `document-key` row is gone is
+    // damaged, and is not rotated.
+    #[test]
+    fn a_vault_without_its_document_key_is_not_rotated() {
+        let (_tmp, paths) = fresh();
+        let (s, rk) = new_vault(paths.root());
+        s.conn()
+            .execute("DELETE FROM secrets WHERE name = ?1", [DOCUMENT_KEY_NAME])
+            .unwrap();
+        let failed = rotate(s, &Passphrase::new(P1), t0()).err().unwrap();
+        assert!(matches!(
+            failed.error,
+            Error::Database {
+                code: db::INTEGRITY
+            }
+        ));
+        assert!(failed.session.is_none());
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(s.key_generation(), 1);
+        test_recovery_key(&paths, &rk).unwrap();
+        assert!(!paths.sibling(".rotating").exists());
+    }
+
+    // Not in the plan's list (task 1.9, note 0010): the backups listed are this vault's, from
+    // the chosen destination and from `<root>.snapshots`, with a lower key generation only.
+    #[test]
+    fn stale_backups_are_this_vaults_older_ones() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let dest_tmp = tempfile::tempdir().unwrap();
+        let dest = dest_tmp.path().join("backups");
+        settings::set_backup_destination(s.conn(), &dest).unwrap();
+        let in_dest = backup::create(&s, &dest, t0()).unwrap().path;
+        let in_snapshots = backup::create(&s, &paths.snapshots(), t0()).unwrap().path;
+
+        // Another vault's backup in the same destination.
+        let (_other_tmp, other) = fresh();
+        let (o, _) = new_vault(other.root());
+        backup::create(&o, &dest, t0() + time::SignedDuration::seconds(1)).unwrap();
+        o.lock();
+
+        // A copy of this vault's backup that claims key generation 5 (describing it checks no
+        // signature).
+        let claims_5 = dest.join("Croesus-backup-20261201T000002Z");
+        std::fs::create_dir(&claims_5).unwrap();
+        for name in ["manifest.json", "vault.json"] {
+            let mut j = json(&std::fs::read(in_dest.join(name)).unwrap());
+            j["key_generation"] = 5.into();
+            std::fs::write(claims_5.join(name), serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+        }
+        assert_eq!(
+            backup::describe_backup(&claims_5).unwrap().key_generation,
+            5
+        );
+
+        let Rotated { report, .. } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        let mut listed: Vec<(PathBuf, u64)> = report
+            .stale_backups
+            .iter()
+            .map(|b| (b.path.clone(), b.key_generation))
+            .collect();
+        listed.sort();
+        let mut expected = vec![(in_dest, 1), (in_snapshots, 1)];
+        expected.sort();
+        assert_eq!(listed, expected);
+        assert!(
+            report
+                .stale_backups
+                .iter()
+                .all(|b| b.backup_created_at == t0())
+        );
+    }
+}

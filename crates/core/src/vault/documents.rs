@@ -100,7 +100,7 @@ impl<'a> DocumentStore<'a> {
             .query_row(NEXT_ID, [], |r| r.get(0))
             .map_err(map_sqlite)?;
         let sealed = seal_document(&read_document_key(&tx)?, id, content)?;
-        let name = format!("{}.age", to_hex(&random_array::<16>()?));
+        let name = new_file_name()?;
 
         let folder = self.session.paths().documents();
         let partial = folder.join(format!("{name}.partial"));
@@ -302,8 +302,13 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Lower-case hex of the SHA-256 of `bytes`.
-fn sha256_hex(bytes: &[u8]) -> String {
+/// A new random document file name: 32 lower-case hex digits, then `.age`.
+pub(super) fn new_file_name() -> Result<String> {
+    Ok(format!("{}.age", to_hex(&random_array::<16>()?)))
+}
+
+/// Lower-case hex of the SHA-256 of `bytes`, as a row's `cipher_sha256` holds it.
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     to_hex(&Sha256::digest(bytes))
 }
 

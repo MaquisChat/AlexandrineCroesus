@@ -106,6 +106,11 @@ commit carries it.
   failing snapshot gives `vault.upgrade_needs_backup`; a verified snapshot of
   this vault and key generation already taken in the same second counts as
   taken; a retry later takes another.
+- **2026-12-16, task 1.9. Rotation keeps** the vault id, hashing settings,
+  `created_at` and `passphrase_set_at`, raises `key_generation`, gives every
+  document a new file name, and takes the passphrase itself instead of a
+  `Reauth`. A wrong passphrase hands the session back (`RotateFailed`), so a
+  typing mistake does not lock the vault.
 
 ## Why
 
@@ -157,7 +162,10 @@ three `backup.*` failure points from task 1.8a; `restore`, `delete`,
 before an upgrade (`snapshot_before_upgrade`, step 8 of `unlock_with`, also
 run by `recover_at`) and the log row `database.upgraded` in `mod.rs`, the
 point `restore.staged_built`, and `OldFolder::KeepAs` used outside tests
-from task 1.8b),
+from task 1.8b; `rotate.rs`, `db::export_rekeyed`,
+`VaultSession::close_keeping_lock` (which `lock` now calls),
+`documents::new_file_name` and `documents::sha256_hex` (`pub(super)`, shared
+with `put`) and the three `rotate.*` failure points from task 1.9),
 and `crates/core/src/settings.rs`
 and `crates/core/src/log.rs` (task 1.5b); the two
 `[profile.dev.package.*]` tables in the root `Cargo.toml`; since the review
@@ -925,3 +933,97 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `SecretBytes`, dropped inside `restore`; the passphrase is hashed through
   `derive_key_a`, as at unlock (twice when the present vault is backed up).
   Nothing new stays unwiped.
+- 2026-12-16, task 1.9: the plan's Step 2 named E0425 for `rotate` and "the
+  same kind of error" for `Rotated`. Rust 1.97 gives E0425 ("cannot find
+  function `rotate` in this scope") and, for `Rotated`, which the tests use
+  as a pattern, E0422 ("cannot find struct, variant or union type `Rotated`
+  in this scope"). The plan text now says so.
+- 2026-12-16, task 1.9: the plan's signature
+  `rotate(..) -> Result<Rotated, RotateFailed>` fails `just lint`: the
+  session inside `RotateFailed` makes the error at least 520 bytes, and
+  clippy's `result_large_err` (on by default) refuses it. The workspace has
+  no clippy allowance anywhere, so the error is boxed instead of the lint
+  silenced: `rotate` returns `Result<Rotated, Box<RotateFailed>>`, and the
+  fields of `RotateFailed` are as the plan writes them. The plan's tests
+  read the same with the box (`failed.error`, `failed.session.unwrap()`,
+  and `{failed:?}` printing `RotateFailed(vault.wrong_passphrase)`). Task
+  1.10 receives the box. The plan's Interfaces now say so.
+- 2026-12-16, task 1.9: the plan's Files list did not name `session.rs` or
+  `documents.rs`. Step 8 needs the old database closed and its keys wiped
+  while `vault.lock` stays held, and the session's fields are private to
+  `session.rs`: `VaultSession::close_keeping_lock` (`pub(super)`) does that
+  and hands the lock back, and `lock` now calls it. Step 6 needs the names
+  and hashes `put` gives: `documents::new_file_name` (taken out of `put`)
+  and `documents::sha256_hex` are now `pub(super)`. The plan's Files list
+  and Interfaces now say so.
+- 2026-12-16, task 1.9, choices the plan left open, each in the plan's text
+  now (the paragraph "Where the plan was silent" under task 1.9). `now` is
+  checked first, then the passphrase with `VaultSession::reauth_at` (the
+  same hash and unwrap as step 1; the proof is dropped), and either refusal
+  hands the session back. N is deleted marker last, as the repair deletes
+  it. The new header starts from a copy of the old one, so the format stays
+  too, and it is read back and checked before it is written, as in
+  `create_at`; `cipher_version` is read from the new database, as in
+  `create_at`. `export_rekeyed` reads the source's `user_version` first and
+  detaches also after a failure. Each document is read with
+  `DocumentStore::get`, so every check of `get` applies and a damaged
+  document stops the rotation; the new files are written straight into
+  `N/vault`. The `document-key` row is replaced with an `UPDATE` that must
+  change one row, else `database.failed code=-3`: a vault without its
+  document key is damaged and is not rotated (inserting a new key would hide
+  the damage). Step 9 takes the new root's lock before it frees the old
+  lock and the swap lock. Step 10 returns no error, like the sweep after
+  `recover_at`: the rotation is done and its new recovery key must reach the
+  caller, so a setting or folder that cannot be read adds nothing to
+  `stale_backups`. A `key_generation` that cannot go up by 1 is
+  `vault.header_corrupt field=key_generation`.
+- 2026-12-16, task 1.9, tests. Four are added to the plan's list in
+  `rotate.rs` (`a_time_with_no_rfc_3339_form_hands_the_session_back`,
+  `rotation_keeps_the_rest_and_logs_it`,
+  `stale_backups_are_this_vaults_older_ones`,
+  `a_vault_without_its_document_key_is_not_rotated`) and one in `db.rs`
+  (`export_rekeyed_gives_a_copy_under_the_new_key_only`). Small additions
+  to the plan's own: `vault.json` unchanged and no `<root>.rotating` after a
+  refusal, no `<root>.snapshots` made, the fault disarmed after each case.
+  `rotation_keeps_the_rest_and_logs_it` also confirms what the plan records
+  as seen: `sqlcipher_export` copies the document id counter (a deleted
+  row's id is not handed out again), and with `user_version` set by hand
+  the next unlock applies no migration. Removing any one of these makes at
+  least one test fail (checked): the time check, the passphrase check, the
+  deletion of N, setting `user_version`, the new document key, the
+  identity, the `UPDATE`'s one-row check, the log row, the new file names,
+  the key generation going up by 1, each filter of step 10 (vault id, lower
+  key generation) and the listing of `<root>.snapshots`, the new root's
+  lock, and the `DETACH`. Three have no test: the read-back of the new
+  header (as in `create_at`), the four cipher settings of
+  `EXPORT_SETTINGS` (SQLCipher 4.20.0's defaults have the same values, so
+  the copy reads back the same without them), and the folder flushes. The
+  swap lock is pinned by the plan's own test.
+- 2026-12-16, task 1.9: no dependency changed. `fault::ALL_POINTS` now holds
+  17 points, the number task 1.11a expects. Clippy is clean with and without
+  test targets, in debug and in release. The 10 rotation tests pass in
+  debug and 9 in release, where the one that arms a fault is left out; all
+  177 core unit tests pass in debug, plus the ignored test that runs alone.
+  Not run on a Mac: `ATTACH … KEY` and `sqlcipher_export` are new there
+  (with the system's CommonCrypto as the provider); the review (1.12) may
+  add a rotation to the Mac workflow, as for `VACUUM INTO`.
+- 2026-12-16, task 1.9, for the review (1.12 item 7) and stage 3. Keys:
+  the new data key, the database sub-key, key A and key B are
+  `SecretBytes`; the new document key is the `Zeroizing<String>` of
+  `new_document_key`, bound as a blob (SQLite copies it into memory that
+  `cipher_memory_security` wipes, as at `create_at`); the `x'…'` text of
+  `export_rekeyed` is a `Zeroizing<String>` of its final size, bound the
+  same way; the new recovery key is a `RecoveryKey`; the old data key is
+  wiped by `close_keeping_lock`. Each document's content is in the
+  `Zeroizing<Vec<u8>>` that `get` returns, dropped once sealed, one document
+  at a time. Nothing new stays unwiped, but rotation passes every document
+  through the stack copies recorded for task 1.7 twice: `get` parses the
+  old document key and `seal_document` the new one, once per document each.
+  Also for the review and stage 3: the old folder is deleted with ordinary
+  file removal, so its files (ciphertext under the old keys, whose header
+  still opens with the same passphrase) stay on the disk until overwritten;
+  `stale_backups` lists `Croesus-backup-*` folders only, not the
+  `Croesus-replaced-*` folders a restore set aside in `<root>.snapshots`,
+  which are whole vaults under older keys; and step 10 swallows a folder it
+  cannot read, so an unplugged or unreadable destination shows no stale
+  backups.

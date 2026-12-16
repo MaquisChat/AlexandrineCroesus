@@ -1356,8 +1356,8 @@ Where the plan was silent (note 0010, task 1.8b):
 ### Task 1.9: Rotate keys
 **Files:**
 - Create: `crates/core/src/vault/rotate.rs`
-- Modify: `crates/core/src/vault/mod.rs` (`pub mod rotate;`), `crates/core/src/vault/db.rs`, `crates/core/src/vault/fault.rs` (append `"rotate.database_exported"`, `"rotate.documents_reencrypted"`, `"rotate.header_written"`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.9)
-- Test: unit tests in `rotate.rs`
+- Modify: `crates/core/src/vault/mod.rs` (`pub mod rotate;`), `crates/core/src/vault/db.rs`, `crates/core/src/vault/fault.rs` (append `"rotate.database_exported"`, `"rotate.documents_reencrypted"`, `"rotate.header_written"`), `crates/core/src/vault/session.rs` (`close_keeping_lock`, which `lock` now calls), `crates/core/src/vault/documents.rs` (`new_file_name` and `sha256_hex`, shared with `put`), `docs/decisions/0010-vault-format-and-behaviour.md`, `docs/plan.md` (tick 1.9)
+- Test: unit tests in `rotate.rs`; one in `db.rs` for `export_rekeyed`
 
 **Interfaces:**
 - Consumes: `VaultSession` internals (header, data key, connection) and `documents::new_document_key` (1.6b); `documents::{seal_document, open_document}` (1.7); `swap::install`, `SwapLock`, `VaultLock` (1.6a); `backup::list` (1.8a); `settings::backup_destination` (1.5b).
@@ -1367,10 +1367,15 @@ pub struct StaleBackup { pub path: PathBuf, pub key_generation: u64, pub backup_
 pub struct RotationReport { pub old_generation: u64, pub new_generation: u64, pub documents: u32, pub stale_backups: Vec<StaleBackup> }
 pub struct Rotated { pub session: VaultSession, pub recovery_key: RecoveryKey, pub report: RotationReport }
 pub struct RotateFailed { pub error: Error, pub session: Option<VaultSession> }   // Debug prints "RotateFailed(<code>)" and nothing of the session
-pub fn rotate(session: VaultSession, passphrase: &Passphrase, now: OffsetDateTime) -> std::result::Result<Rotated, RotateFailed>;   // vault::rotate::rotate
+pub fn rotate(session: VaultSession, passphrase: &Passphrase, now: OffsetDateTime) -> std::result::Result<Rotated, Box<RotateFailed>>;   // vault::rotate::rotate
 // db.rs
 pub(crate) fn export_rekeyed(conn: &rusqlite::Connection, dest: &Path, new_key: &SecretBytes<32>) -> Result<()>;
+// session.rs: `lock` without freeing `vault.lock`, which it hands back
+pub(super) fn close_keeping_lock(self) -> VaultLock;
+// documents.rs, shared with `put`
+pub(super) fn new_file_name() -> Result<String>;   pub(super) fn sha256_hex(bytes: &[u8]) -> String;
 ```
+`rotate` returns `Box<RotateFailed>`, not `RotateFailed`: the session inside makes the error at least 520 bytes, which clippy refuses (`result_large_err`), and the plan's tests read the same with the box (note 0010, task 1.9). `StaleBackup` and `RotationReport` derive `Debug`, `Clone`, `PartialEq` and `Eq`; `Rotated` derives `Debug` (the session and the recovery key print no secret).
 `export_rekeyed`: `dest.to_str()` as in `snapshot_into`; `fsutil::write_private_file(dest, b"")`; then exactly this (`?2` is the text `x'<64 hex digits>'`, built in a wiped buffer and bound as a parameter); then flush the new file.
 ```sql
 ATTACH DATABASE ?1 AS rotated KEY ?2;
@@ -1391,7 +1396,17 @@ DETACH DATABASE rotated;
 8. Close the old connection; `swap::install(paths, &swap_lock, OldFolder::Discard)`.
 9. Take the `VaultLock` of the new root, then release the `SwapLock`; open the new database and build the session (`HeaderSource::Current`).
 10. Report: the number of documents, and as `stale_backups` every entry of `backup::list` over `settings::backup_destination` (when set) and over `paths.snapshots()` that has this vault id and a lower `key_generation`.
-- [ ] **Step 1: Write the failing test**
+
+Where the plan was silent (note 0010, task 1.9):
+- Step 1 first checks `now` with `settings::time_text`, then hashes and unwraps with `VaultSession::reauth_at` (the same `derive_key_a` and `wrap::unwrap`; the proof is dropped). A refusal of either hands the session back.
+- Step 3 deletes N with `fsutil::remove_tree_marker_last(N, "COMPLETE")`, as the repair does. Step 4 starts from a copy of the session's header, so the format stays too; a `key_generation` that cannot go up by 1 is `vault.header_corrupt field=key_generation`.
+- `export_rekeyed` reads the source's `user_version` before it writes anything, and runs `DETACH` also when a step after the `ATTACH` failed, returning that step's error.
+- Step 6 reads each document with `DocumentStore::get` from the session, so every check of `get` applies (file name, size, hash, the id inside, length): a damaged document stops the rotation. The `document-key` row is replaced with an `UPDATE` that must change exactly one row (a missing row is `database.failed code=-3`, as `read_document_key` reports it). Each new file is written straight into `N/vault` (no `.partial` name: an interrupted build discards N whole). `cipher_version` is read from the new database after the commit, as `create_at` does, and goes into the new header.
+- Step 7 seals the header, reads its bytes back with `Header::from_json` and `verify_check` before writing them, as `create_at` does; the session keeps the header read back.
+- Step 8 closes the old database with `VaultSession::close_keeping_lock`, which wipes the old keys and hands back `vault.lock`, so the vault stays held through the swap. Step 9 takes the new root's lock, then frees the old lock and the swap lock.
+- Step 10 returns no error: the rotation is done and its new recovery key must reach the caller, so a setting or a folder that cannot be read adds nothing. Each folder is listed once, and the list is sorted oldest first (by the manifest's time, then by path), as `backup::list` sorts.
+- An error after the commit inside `swap::install`, or in step 9, still returns `session: None`: the vault opens with the passphrase at the new key generation, and its new recovery key never reached the caller (problem 16).
+- [x] **Step 1: Write the failing test**
 ```rust
 #[test] fn rotation_replaces_every_key() { /* vault with settings row ("note", "CANARY-7QX2M9KA") and two documents; remember vault id, header bytes, document file names */
     let Rotated { session: s, recovery_key: rk2, report } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
@@ -1418,11 +1433,29 @@ DETACH DATABASE rotated;
     let s = failed.session.unwrap(); assert_eq!(s.key_generation(), 1); s.verify().unwrap(); }   // the session came back: a typing mistake does not lock the vault
 #[test] fn rotation_is_refused_while_another_holder_swaps() { let _held = SwapLock::acquire(&paths).unwrap(); let failed = rotate(s, &Passphrase::new(P1), t0()).err().unwrap();
     assert!(matches!(failed.error, Error::InUse)); assert!(failed.session.is_some()); }
+// Added by task 1.9 (note 0010): each fails when the rule it names is removed (checked).
+#[test] fn a_time_with_no_rfc_3339_form_hands_the_session_back() { /* rotate at year -1: Err(Io { op: "time", .. }), the session comes back at
+    key generation 1, vault.json unchanged, no <root>.rotating, the old recovery key still opens the vault */ }
+#[test] fn rotation_keeps_the_rest_and_logs_it() { /* a <root>.rotating holding a file "stray"; a third document whose row is deleted; rotate at
+    t0 + 1 hour: no "stray" in the root, no <root>.rotating, unlock_at is Err(InUse); format, vault id, kind, created_at, passphrase_set_at,
+    the hashing settings and the database section of vault.json unchanged; both salts, both wrap ciphertexts and header_check changed;
+    key_generation 2; another document key; one secrets row; one log row "vault.keys_rotated" and still one "vault.created";
+    user_version is db::MIGRATIONS.len(); vault/ holds two files; document 2 reads back; the next put is DocumentId(4) */ }
+#[test] fn stale_backups_are_this_vaults_older_ones() { /* backups of this vault at t0 in the destination and in <root>.snapshots, another
+    vault's in the destination, and a copy of this vault's whose manifest and header claim key generation 5: exactly the two first are
+    listed, at key generation 1 and time t0 */ }
+#[test] fn a_vault_without_its_document_key_is_not_rotated() { /* the secrets row deleted: Err(Database { code: db::INTEGRITY }),
+    no session; unlock_at gives key generation 1, the old recovery key still opens it, no <root>.rotating */ }
+// db.rs
+#[cfg(unix)] #[test] fn export_rekeyed_gives_a_copy_under_the_new_key_only() { /* up-to-date database with settings row ("note", marker);
+    export_rekeyed under key(9): nothing stays attached (database_list has one row); the copy has no "SQLite format 3" and no marker, is private,
+    is Err(HeaderDatabaseMismatch) under key(7), opens under key(9) with user_version n and the row; a path that is not text: Err(Io { op: "path" })
+    and no file */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::rotate` does not compile: `cannot find function `rotate` in this scope` (E0425), and the same kind of error for `Rotated`.
-- [ ] **Step 3: Implement the Produces list** following the ordered list above. Documents are handled one at a time in memory.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::rotate`
-- [ ] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add key rotation built in a sibling folder and swapped in"`
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::rotate` does not compile: `cannot find function `rotate` in this scope` (E0425), and `cannot find struct, variant or union type `Rotated` in this scope` (E0422), which the tests use as a pattern.
+- [x] **Step 3: Implement the Produces list** following the ordered list above. Documents are handled one at a time in memory.
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault::rotate`
+- [x] **Step 5: Commit** — `git add crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add key rotation built in a sibling folder and swapped in"`
 
 ### Task 1.10: Command-line tool
 **Files:**

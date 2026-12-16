@@ -26,6 +26,9 @@ pub const ALL_POINTS: &[&str] = &[
     "backup.documents_copied",
     "backup.manifest_written",
     "restore.staged_built",
+    "rotate.database_exported",
+    "rotate.documents_reencrypted",
+    "rotate.header_written",
 ];
 
 #[cfg(debug_assertions)]

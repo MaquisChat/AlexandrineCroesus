@@ -26,6 +26,7 @@ mod kdf;
 mod lockfile;
 mod passphrase;
 mod recovery;
+pub mod rotate;
 mod secret;
 mod session;
 mod swap;

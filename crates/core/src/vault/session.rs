@@ -200,6 +200,13 @@ impl VaultSession {
     /// Ends the session: closes the database (an error from closing is ignored, and dropping
     /// the connection closes it again), wipes the data key, then frees `vault.lock`.
     pub fn lock(self) {
+        drop(self.close_keeping_lock());
+    }
+
+    /// `lock` without the last step: the database is closed and the data key wiped, and the
+    /// vault's lock is handed to the caller, so the vault stays held. Rotation closes the old
+    /// database this way before it swaps the new folder in (`super::rotate`).
+    pub(super) fn close_keeping_lock(self) -> VaultLock {
         let VaultSession {
             conn,
             data_key,
@@ -211,7 +218,7 @@ impl VaultSession {
         drop(conn.close());
         drop(data_key);
         drop(header);
-        drop(lock);
+        lock
     }
 
     pub fn paths(&self) -> &VaultPaths {

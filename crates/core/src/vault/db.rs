@@ -141,17 +141,21 @@ pub(crate) fn open(path: &Path, key: &SecretBytes<32>) -> Result<rusqlite::Conne
 /// `PRAGMA key = "x'<64 lower-case hex digits>'";`, written straight into a wiped buffer of
 /// its final size, so it never moves and leaves no copy behind.
 fn key_statement(key: &SecretBytes<32>) -> Zeroizing<String> {
+    key_text(KEY_PREFIX, key, KEY_SUFFIX)
+}
+
+/// `prefix`, the 64 lower-case hex digits of `key`, then `suffix`, written straight into a
+/// wiped buffer of its final size, so it never moves and leaves no copy behind.
+fn key_text(prefix: &str, key: &SecretBytes<32>, suffix: &str) -> Zeroizing<String> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut statement = Zeroizing::new(String::with_capacity(
-        KEY_PREFIX.len() + 64 + KEY_SUFFIX.len(),
-    ));
-    statement.push_str(KEY_PREFIX);
+    let mut text = Zeroizing::new(String::with_capacity(prefix.len() + 64 + suffix.len()));
+    text.push_str(prefix);
     for &byte in key.expose() {
-        statement.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        statement.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
-    statement.push_str(KEY_SUFFIX);
-    statement
+    text.push_str(suffix);
+    text
 }
 
 /// Reads every setting back; a difference is `Error::Database { code: SETTING_DIFFERS }`.
@@ -238,7 +242,63 @@ pub(crate) fn snapshot_into(conn: &rusqlite::Connection, dest: &Path) -> Result<
     })?;
     write_private_file(dest, b"")?;
     conn.execute("VACUUM INTO ?1", [text]).map_err(map_sqlite)?;
-    std::fs::File::open(dest)
+    sync_file(dest)
+}
+
+/// The cipher settings of the copy `export_rekeyed` attaches as `rotated`, as `open` sets
+/// them for a database it opens.
+const EXPORT_SETTINGS: &str = "PRAGMA rotated.cipher_page_size = 4096; \
+     PRAGMA rotated.cipher_hmac_algorithm = HMAC_SHA512; \
+     PRAGMA rotated.cipher_kdf_algorithm = PBKDF2_HMAC_SHA512; \
+     PRAGMA rotated.cipher_plaintext_header_size = 0;";
+
+/// Writes a copy of the database behind `conn` to `dest`, encrypted under the raw key
+/// `new_key` (key rotation, task 1.9). In order: `dest` must be text, as for `snapshot_into`
+/// (otherwise `io.failed op=path kind=InvalidInput`, and nothing is written); the source's
+/// `user_version` is read; the file is created empty and private; `ATTACH DATABASE ?1 AS rotated
+/// KEY ?2`, where `?2` is the text `x'<64 lower-case hex digits>'`, built in a wiped buffer and
+/// bound as a parameter (SQLCipher takes text of that form as a raw key, as in `PRAGMA key`);
+/// the four cipher settings of `EXPORT_SETTINGS`; `SELECT sqlcipher_export('rotated')`;
+/// `PRAGMA rotated.user_version` set to the source's, because `sqlcipher_export` leaves it at 0
+/// (seen with SQLCipher 4.20.0; the document id counter in `sqlite_sequence` is copied);
+/// `DETACH DATABASE rotated`, also when a step after the `ATTACH` failed, whose error is then
+/// the one returned; the copy is flushed to disk. Fails inside a transaction.
+pub(crate) fn export_rekeyed(
+    conn: &rusqlite::Connection,
+    dest: &Path,
+    new_key: &SecretBytes<32>,
+) -> Result<()> {
+    let text = dest.to_str().ok_or(Error::Io {
+        op: "path",
+        kind: std::io::ErrorKind::InvalidInput,
+    })?;
+    let user_version: i64 = conn
+        .query_row("PRAGMA main.user_version", [], |r| r.get(0))
+        .map_err(map_sqlite)?;
+    write_private_file(dest, b"")?;
+    {
+        let key = key_text("x'", new_key, "'");
+        conn.execute("ATTACH DATABASE ?1 AS rotated KEY ?2", [text, key.as_str()])
+            .map_err(map_sqlite)?;
+    }
+    let exported = conn
+        .execute_batch(EXPORT_SETTINGS)
+        .and_then(|()| conn.query_row("SELECT sqlcipher_export('rotated')", [], |_| Ok(())))
+        .and_then(|()| {
+            conn.execute_batch(&format!("PRAGMA rotated.user_version = {user_version};"))
+        })
+        .map_err(map_sqlite);
+    let detached = conn
+        .execute_batch("DETACH DATABASE rotated;")
+        .map_err(map_sqlite);
+    exported?;
+    detached?;
+    sync_file(dest)
+}
+
+/// Flushes the file at `path` to disk.
+fn sync_file(path: &Path) -> Result<()> {
+    std::fs::File::open(path)
         .and_then(|file| file.sync_all())
         .map_err(|e| Error::Io {
             op: "sync",
@@ -632,6 +692,48 @@ mod tests {
         let bad = db.with_file_name(std::ffi::OsStr::from_bytes(b"\xff.db"));
         assert!(matches!(
             snapshot_into(&conn, &bad),
+            Err(Error::Io {
+                op: "path",
+                kind: std::io::ErrorKind::InvalidInput
+            })
+        ));
+        assert!(!bad.exists());
+    }
+
+    // Not in the plan's list (task 1.9, note 0010): the copy opens under the new key only and
+    // holds the data, the settings and the `user_version`; it is private and holds no plain
+    // text; nothing stays attached to the source; a path that is not text writes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn export_rekeyed_gives_a_copy_under_the_new_key_only() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_dir, conn) = up_to_date();
+        conn.execute_batch("INSERT INTO settings (key, value) VALUES ('note', 'CANARY-7QX2M9KA');")
+            .unwrap();
+        let (_out, copy) = db_path();
+        export_rekeyed(&conn, &copy, &key(9)).unwrap();
+        assert_eq!(pragma_rows(&conn, "database_list").unwrap().len(), 1);
+
+        let bytes = std::fs::read(&copy).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(!bytes.windows(15).any(|w| w == b"CANARY-7QX2M9KA"));
+        assert_private(copy.parent().unwrap());
+        assert!(matches!(
+            open(&copy, &key(7)),
+            Err(Error::HeaderDatabaseMismatch)
+        ));
+        let rotated = open(&copy, &key(9)).unwrap();
+        assert_eq!(user_version(&rotated), n());
+        let note: String = rotated
+            .query_row("SELECT value FROM settings WHERE key = 'note'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(note, "CANARY-7QX2M9KA");
+
+        let bad = copy.with_file_name(std::ffi::OsStr::from_bytes(b"\xff.db"));
+        assert!(matches!(
+            export_rekeyed(&conn, &bad, &key(9)),
             Err(Error::Io {
                 op: "path",
                 kind: std::io::ErrorKind::InvalidInput
