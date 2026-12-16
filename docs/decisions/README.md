@@ -22,6 +22,16 @@ Also write one when you:
 - adopt a library the design marked "not verified";
 - take a version younger than 14 days because it fixes a security problem.
 
+## Young versions
+
+A version younger than 14 days fails `just guards` (`scripts/check-lock-age.sh`).
+The only exception is a security fix: add a line to
+`docs/decisions/young-versions.txt`, in the form
+`<cargo|npm> <package> <version> <NNNN>`, where `NNNN` is the number of a note
+that names the advisory it fixes. A line without its note does not count.
+A withdrawn version whose only replacement is younger than 14 days is handled
+the same way, with a note that says "withdrawn".
+
 ## Format
 
 File name: `NNNN-short-name.md`, numbered in order. Keep it to a page.

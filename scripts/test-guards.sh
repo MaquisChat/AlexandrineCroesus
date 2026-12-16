@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Proves every guard: each must pass on a clean throwaway repository and fail (exit status 1) on one planted violation.
+set -euo pipefail
+export LC_ALL=C
+unset CROESUS_BASE CROESUS_DEFAULT_BRANCH CROESUS_AGE_CUTOFF CROESUS_INDEX_DIR CROESUS_NPM_DIR
+here="$(cd "$(dirname "$0")" && pwd)"
+RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$here/../rust-toolchain.toml")"; export RUSTUP_TOOLCHAIN
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+repo="$work/repo"
+failures=0
+git_q() { git -C "$repo" -c user.name=guard-test -c user.email=guard-test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false -c core.hooksPath=/dev/null -c core.excludesFile= "$@" >/dev/null; }
+fresh_repo() {  # three empty crates, interface settings, a built page, one fixture with its manifest, two commits
+  rm -rf "$repo"; mkdir -p "$repo"; git_q init -q
+  mkdir -p "$repo/docs/decisions" "$repo/ui/dist" "$repo/fixtures/names"
+  for c in core cli app; do
+    mkdir -p "$repo/crates/$c/src"
+    printf '[package]\nname = "croesus-%s"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n' "$c" > "$repo/crates/$c/Cargo.toml"
+    echo 'pub fn nothing() {}' > "$repo/crates/$c/src/lib.rs"
+  done
+  printf '[workspace]\nresolver = "3"\nmembers = ["crates/core", "crates/cli", "crates/app"]\n\n[workspace.dependencies]\n' > "$repo/Cargo.toml"
+  (cd "$repo" && cargo generate-lockfile --offline -q)
+  printf 'ignore-scripts=true\nminimum-release-age=20160\n' > "$repo/ui/.npmrc"
+  printf '{"dependencies": {"madeup": "1.0.0"}}\n' > "$repo/ui/package.json"
+  echo '<!doctype html><title>Croesus</title><svg xmlns="http://www.w3.org/2000/svg"></svg>' > "$repo/ui/dist/index.html"
+  printf 'ui/dist/\ntarget/\n' > "$repo/.gitignore"
+  printf 'invented\n' > "$repo/fixtures/names/sample.txt"
+  sum="$(sha256sum "$repo/fixtures/names/sample.txt" | cut -d' ' -f1)"
+  printf '{\n  "version": 1,\n  "files": [\n    {"path": "names/sample.txt", "sha256": "%s", "source": "generator"}\n  ]\n}\n' "$sum" > "$repo/fixtures/manifest.json"
+  echo '# Decisions' > "$repo/docs/decisions/README.md"
+  git_q add -A; git_q commit -qm base
+  echo second > "$repo/NOTES.md"; git_q add -A; git_q commit -qm second
+}
+run_guard() { ( cd "$repo" && CARGO_NET_OFFLINE=true bash "$here/$1" "${@:2}" ) >"$work/out" 2>&1; }
+expect_pass() { local name="$1"; shift; if run_guard "$@"; then echo "ok   $name"; else echo "FAIL $name (guard failed, expected it to pass)"; sed 's/^/     /' "$work/out"; failures=$((failures+1)); fi; }
+expect_fail() { local name="$1" status=0; shift; run_guard "$@" || status=$?; if [ "$status" -eq 1 ]; then echo "ok   $name"; else echo "FAIL $name (exit status $status, expected 1)"; sed 's/^/     /' "$work/out"; failures=$((failures+1)); fi; }
+expect_status() { local name="$1" want="$2" status=0; shift 2; ( cd "$repo" && CARGO_NET_OFFLINE=true "$@" ) >"$work/out" 2>&1 || status=$?; if [ "$status" -eq "$want" ]; then echo "ok   $name"; else echo "FAIL $name (exit status $status, expected $want)"; sed 's/^/     /' "$work/out"; failures=$((failures+1)); fi; }
+# --- check-lock-age.sh: invented packages, 1.0.0 old enough and 1.0.1 too young for the cutoff
+lock_with() { printf '\n[[package]]\nname = "madeup"\nversion = "%s"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "00"\n' "$1" >> "$repo/Cargo.lock"; }
+ui_lock_with() { printf "lockfileVersion: '9.0'\n\npackages:\n\n  '@madeup/widget@%s':\n    resolution: {integrity: sha512-00}\n\nsnapshots:\n\n  '@madeup/widget@%s': {}\n" "$1" "$1" > "$repo/ui/pnpm-lock.yaml"; }
+index="$work/index"; npm="$work/npm"; mkdir -p "$index/ma/de" "$npm/@madeup"
+printf '{"name":"madeup","vers":"1.0.0","deps":[],"cksum":"00","features":{},"yanked":false,"pubtime":"2026-01-01T00:00:00Z"}\n{"name":"madeup","vers":"1.0.1","deps":[],"cksum":"00","features":{},"yanked":false,"pubtime":"2026-06-10T00:00:00Z"}\n' > "$index/ma/de/madeup"
+printf '{"name":"@madeup/widget","time":{"created":"2026-01-01T00:00:00.000Z","1.0.0":"2026-01-01T00:00:00.000Z","1.0.1":"2026-06-10T00:00:00.000Z"}}\n' > "$npm/@madeup/widget"
+export CROESUS_INDEX_DIR="$index" CROESUS_NPM_DIR="$npm" CROESUS_AGE_CUTOFF="2026-06-01T00:00:00Z"
+fresh_repo; expect_pass age-no-registry-packages check-lock-age.sh
+fresh_repo; lock_with 1.0.0; expect_pass age-old-enough check-lock-age.sh
+fresh_repo; lock_with 1.0.1; expect_fail age-too-young check-lock-age.sh
+fresh_repo; lock_with 1.0.1; echo 'cargo madeup 1.0.1 0002' > "$repo/docs/decisions/young-versions.txt"; echo why > "$repo/docs/decisions/0002-young.md"; expect_pass age-too-young-but-excepted check-lock-age.sh
+fresh_repo; lock_with 1.0.1; echo 'cargo madeup 1.0.1 0007' > "$repo/docs/decisions/young-versions.txt"; expect_fail age-exception-without-its-note check-lock-age.sh
+fresh_repo; lock_with 9.9.9; expect_fail age-version-missing-from-index check-lock-age.sh
+fresh_repo; ui_lock_with 1.0.0; expect_pass age-ui-old-enough check-lock-age.sh
+fresh_repo; ui_lock_with 1.0.1; expect_fail age-ui-too-young check-lock-age.sh
+fresh_repo; lock_with 1.0.1; ui_lock_with 1.0.1; expect_status age-list-judges-nothing 0 bash "$here/check-lock-age.sh" --list
+unset CROESUS_INDEX_DIR CROESUS_NPM_DIR CROESUS_AGE_CUTOFF
+
+if [ "$failures" -ne 0 ]; then echo "test-guards: $failures case(s) failed" >&2; exit 1; fi
+echo "test-guards: every guard passes on a clean tree and fails on its planted violation"

@@ -72,9 +72,10 @@ the build has got.
   choice the design left to the builder. The checks fail without one. See
   `docs/decisions/README.md`.
 - **Versions.** Lock exact versions. Take a new version only when it has been
-  public for 14 days, unless it fixes a security problem. List every
-  dependency change in the progress log, and call out anything added to the
-  vault or network code.
+  public for 14 days, unless it fixes a security problem. `just guards`
+  enforces this on both lock files and prints the command that moves a crate
+  back. List every dependency change in the progress log, and call out
+  anything added to the vault or network code.
 - **Facts about the outside world** (a bank service's behaviour, a legal
   figure, a file layout) come from a primary source read at the time, never
   from memory. `docs/plan.md` section 8 lists the ones still to confirm.

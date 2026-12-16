@@ -1,0 +1,2 @@
+# Versions taken before they were 14 days old because they fix a security problem.
+# One per line: <cargo|npm> <package> <version> <number of the decision note that explains it>

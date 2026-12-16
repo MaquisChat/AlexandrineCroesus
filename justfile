@@ -36,5 +36,22 @@ dev:
 e2e:
     @echo "arrives in stage 3"
 
+# Prove the guards, then run every scripts/check-*.sh on this tree.
+# The test variables are removed for the real run: they exist for scripts/test-guards.sh only.
+guards:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    bash scripts/test-guards.sh || exit 1
+    failed=0
+    for guard in scripts/check-*.sh; do
+        echo "== $guard"
+        env -u CROESUS_AGE_CUTOFF -u CROESUS_INDEX_DIR -u CROESUS_NPM_DIR bash "$guard" || failed=1
+    done
+    exit "$failed"
+
+# Every locked package with the time it was published, for decision notes.
+lock-report:
+    @env -u CROESUS_AGE_CUTOFF -u CROESUS_INDEX_DIR -u CROESUS_NPM_DIR bash scripts/check-lock-age.sh --list
+
 # What runs on every push.
-ci: lint test
+ci: lint test guards

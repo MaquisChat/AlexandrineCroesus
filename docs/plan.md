@@ -408,7 +408,7 @@ Step-by-step plan: `docs/plans/stage-0-foundations.md`.
 Ends with: the checks pass on every push, the repository explains itself, and
 an empty app opens on the owner's Mac.
 
-- [ ] **0.1 Workspace and entry points.**
+- [x] **0.1 Workspace and entry points.**
   Files: `Cargo.toml`, `rust-toolchain.toml`, `justfile`, `.gitignore`, `crates/core/`, `crates/cli/`.
   Proves it: `just test` (the command-line tool reports its version and the commit it was built from).
   Done when: `just setup`, `just test` and `just lint` pass on a fresh Linux machine.
