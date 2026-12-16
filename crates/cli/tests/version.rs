@@ -1,0 +1,46 @@
+use std::process::{Command, Output};
+
+fn croesus(arg: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_croesus"))
+        .arg(arg)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn version_flag_prints_version_and_commit() {
+    let out = croesus("--version");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("croesus 0.0.0 ({})\n", croesus_core::build_info().commit)
+    );
+}
+
+#[test]
+fn commit_matches_the_checked_out_revision() {
+    if std::env::var_os("CROESUS_COMMIT").is_some() {
+        return; // the build was told its commit
+    }
+    let expected = match Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+        _ => "unknown".to_string(),
+    };
+    assert_eq!(croesus_core::build_info().commit, expected);
+}
+
+#[test]
+fn unknown_argument_exits_2_with_usage_on_stderr() {
+    let out = croesus("--frobnicate");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "usage: croesus --version\n"
+    );
+}
