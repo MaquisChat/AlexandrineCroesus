@@ -1,6 +1,9 @@
 //! Croesus core: every rule, calculation, parser and the storage layer.
 //! It has no dependency on the window toolkit.
 
+pub mod error;
+pub mod vault;
+
 /// The version and commit a build came from. The app and the command-line tool show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildInfo {

@@ -1,0 +1,249 @@
+//! The error type of docs/plan.md section 5.3.
+//!
+//! Every variant carries only static names, numbers and an `std::io::ErrorKind`:
+//! never a path, an operating-system message, SQL text, an amount or a secret.
+//! `Display` prints the code, then ` name=value` for each field.
+//! There is no `From<std::io::Error>`: each call site maps the error itself and names its `op`.
+
+/// The result type of every fallible function in the core.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// One variant per failure a caller can act on. `code()` is stable.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A typed passphrase scores below the strength floor.
+    #[error("vault.passphrase_too_weak")]
+    PassphraseTooWeak,
+    /// A hashing setting is below the floor or above the ceiling.
+    #[error("vault.kdf_out_of_range field={field}")]
+    KdfOutOfRange { field: &'static str },
+    /// The Argon2 library itself failed.
+    #[error("vault.kdf_failed")]
+    KdfFailed,
+    /// There is no vault in the folder.
+    #[error("vault.not_found")]
+    NotFound,
+    /// There is already a vault in the folder.
+    #[error("vault.already_exists")]
+    AlreadyExists,
+    /// The folder holds something other than a vault.
+    #[error("vault.folder_not_empty")]
+    FolderNotEmpty,
+    /// The header file cannot be read; `field` names the first bad field.
+    #[error("vault.header_corrupt field={field}")]
+    HeaderCorrupt { field: &'static str },
+    /// The header was written by a later format.
+    #[error("vault.unsupported_format")]
+    UnsupportedFormat,
+    /// The header check does not match after unwrapping.
+    #[error("vault.header_tampered")]
+    HeaderTampered,
+    #[error("vault.wrong_passphrase")]
+    WrongPassphrase,
+    #[error("vault.wrong_recovery_key")]
+    WrongRecoveryKey,
+    /// A recovery key with the wrong number of characters.
+    #[error("vault.recovery_key_length")]
+    RecoveryKeyLength,
+    /// The recovery key groups (numbered from 1) whose check character does not fit.
+    #[error("vault.recovery_key_groups groups={}", join_numbers(.groups))]
+    RecoveryKeyGroups { groups: Vec<u8> },
+    /// The database holds another vault identifier than the header.
+    #[error("vault.header_database_mismatch")]
+    HeaderDatabaseMismatch,
+    /// The database was upgraded by a later version of the app.
+    #[error("vault.database_too_new")]
+    DatabaseTooNew,
+    /// An upgrade was refused because its backup could not be taken.
+    #[error("vault.upgrade_needs_backup")]
+    UpgradeNeedsBackup,
+    /// Another program holds the vault.
+    #[error("vault.in_use")]
+    InUse,
+    /// A development build was asked to open a real vault.
+    #[error("vault.real_vault_in_dev_build")]
+    RealVaultInDevBuild,
+    /// An interrupted swap left a state the repair cannot decide on.
+    #[error("vault.repair_unclear")]
+    RepairUnclear,
+    #[error("vault.reauth_required")]
+    ReauthRequired,
+    #[error("vault.reauth_expired")]
+    ReauthExpired,
+    #[error("settings.out_of_range key={key}")]
+    SettingOutOfRange { key: &'static str },
+    #[error("document.too_large")]
+    DocumentTooLarge,
+    #[error("document.not_found")]
+    DocumentNotFound,
+    #[error("document.corrupt")]
+    DocumentCorrupt,
+    #[error("backup.invalid reason={reason}")]
+    BackupInvalid { reason: &'static str },
+    #[error("backup.already_exists")]
+    BackupExists,
+    #[error("backup.other_vault")]
+    BackupOtherVault,
+    /// The operating system's randomness failed.
+    #[error("system.random_unavailable")]
+    Random,
+    /// SQLite's extended result code, or -1 "not from SQLite", -2 "a setting differs",
+    /// -3 "integrity check".
+    #[error("database.failed code={code}")]
+    Database { code: i32 },
+    /// A file operation failed; `op` names it, `kind` prints as its Rust name.
+    #[error("io.failed op={op} kind={kind:?}")]
+    Io {
+        op: &'static str,
+        kind: std::io::ErrorKind,
+    },
+    /// A failure point armed by a test (debug builds only).
+    #[error("test.injected_fault point={point}")]
+    InjectedFault { point: &'static str },
+}
+
+impl Error {
+    /// The stable code, e.g. `"vault.wrong_passphrase"`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::PassphraseTooWeak => "vault.passphrase_too_weak",
+            Error::KdfOutOfRange { .. } => "vault.kdf_out_of_range",
+            Error::KdfFailed => "vault.kdf_failed",
+            Error::NotFound => "vault.not_found",
+            Error::AlreadyExists => "vault.already_exists",
+            Error::FolderNotEmpty => "vault.folder_not_empty",
+            Error::HeaderCorrupt { .. } => "vault.header_corrupt",
+            Error::UnsupportedFormat => "vault.unsupported_format",
+            Error::HeaderTampered => "vault.header_tampered",
+            Error::WrongPassphrase => "vault.wrong_passphrase",
+            Error::WrongRecoveryKey => "vault.wrong_recovery_key",
+            Error::RecoveryKeyLength => "vault.recovery_key_length",
+            Error::RecoveryKeyGroups { .. } => "vault.recovery_key_groups",
+            Error::HeaderDatabaseMismatch => "vault.header_database_mismatch",
+            Error::DatabaseTooNew => "vault.database_too_new",
+            Error::UpgradeNeedsBackup => "vault.upgrade_needs_backup",
+            Error::InUse => "vault.in_use",
+            Error::RealVaultInDevBuild => "vault.real_vault_in_dev_build",
+            Error::RepairUnclear => "vault.repair_unclear",
+            Error::ReauthRequired => "vault.reauth_required",
+            Error::ReauthExpired => "vault.reauth_expired",
+            Error::SettingOutOfRange { .. } => "settings.out_of_range",
+            Error::DocumentTooLarge => "document.too_large",
+            Error::DocumentNotFound => "document.not_found",
+            Error::DocumentCorrupt => "document.corrupt",
+            Error::BackupInvalid { .. } => "backup.invalid",
+            Error::BackupExists => "backup.already_exists",
+            Error::BackupOtherVault => "backup.other_vault",
+            Error::Random => "system.random_unavailable",
+            Error::Database { .. } => "database.failed",
+            Error::Io { .. } => "io.failed",
+            Error::InjectedFault { .. } => "test.injected_fault",
+        }
+    }
+}
+
+/// `[3, 7]` prints as `3,7`.
+fn join_numbers(numbers: &[u8]) -> String {
+    numbers
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn display_is_code_and_field_names_only() {
+        assert_eq!(Error::WrongPassphrase.to_string(), "vault.wrong_passphrase");
+        assert_eq!(
+            Error::KdfOutOfRange {
+                field: "memory_kib"
+            }
+            .to_string(),
+            "vault.kdf_out_of_range field=memory_kib"
+        );
+        assert_eq!(
+            Error::RecoveryKeyGroups { groups: vec![3, 7] }.to_string(),
+            "vault.recovery_key_groups groups=3,7"
+        );
+        assert_eq!(
+            Error::Database { code: 26 }.to_string(),
+            "database.failed code=26"
+        );
+        let io = Error::Io {
+            op: "rename",
+            kind: std::io::ErrorKind::NotFound,
+        };
+        assert_eq!(
+            (io.code(), io.to_string()),
+            ("io.failed", "io.failed op=rename kind=NotFound".to_string())
+        );
+    }
+
+    /// One value of every variant.
+    fn every_variant() -> Vec<Error> {
+        vec![
+            Error::PassphraseTooWeak,
+            Error::KdfOutOfRange {
+                field: "memory_kib",
+            },
+            Error::KdfFailed,
+            Error::NotFound,
+            Error::AlreadyExists,
+            Error::FolderNotEmpty,
+            Error::HeaderCorrupt { field: "format" },
+            Error::UnsupportedFormat,
+            Error::HeaderTampered,
+            Error::WrongPassphrase,
+            Error::WrongRecoveryKey,
+            Error::RecoveryKeyLength,
+            Error::RecoveryKeyGroups { groups: vec![1] },
+            Error::HeaderDatabaseMismatch,
+            Error::DatabaseTooNew,
+            Error::UpgradeNeedsBackup,
+            Error::InUse,
+            Error::RealVaultInDevBuild,
+            Error::RepairUnclear,
+            Error::ReauthRequired,
+            Error::ReauthExpired,
+            Error::SettingOutOfRange {
+                key: "idle_lock_minutes",
+            },
+            Error::DocumentTooLarge,
+            Error::DocumentNotFound,
+            Error::DocumentCorrupt,
+            Error::BackupInvalid { reason: "manifest" },
+            Error::BackupExists,
+            Error::BackupOtherVault,
+            Error::Random,
+            Error::Database { code: -1 },
+            Error::Io {
+                op: "rename",
+                kind: std::io::ErrorKind::NotFound,
+            },
+            Error::InjectedFault {
+                point: "header.before_rename",
+            },
+        ]
+    }
+
+    #[test]
+    fn codes_are_unique() {
+        let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
+        assert_eq!(codes.len(), 32);
+    }
+
+    #[test]
+    fn display_starts_with_the_code() {
+        for e in every_variant() {
+            let text = e.to_string();
+            let rest = text.strip_prefix(e.code()).unwrap();
+            assert!(rest.is_empty() || rest.starts_with(' '), "{text}");
+        }
+    }
+}

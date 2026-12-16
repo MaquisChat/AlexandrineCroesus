@@ -1,0 +1,79 @@
+# 0011 — Stage 1 dependencies and licences
+
+- **Date:** 2026-12-16
+- **Stage and task:** 1.1a; every later stage 1 task that adds a crate adds its row
+- **Status:** decided
+
+## What was decided
+
+- **2026-12-16, task 1.1a. Versions live in `[workspace.dependencies]`.** New
+  against plan section 4: `hmac`, `serde_json`, `libc`, each chosen under the
+  14-day rule; every crate of the stage is listed in the note with its
+  publication time.
+
+## Crates
+
+Publication times as the crates.io index gave them on the day of the task
+(`just lock-report`).
+
+| Crate | Exact version | Published | Why | Task |
+|---|---|---|---|---|
+| `thiserror` | 2.0.21 | 2026-09-23T20:24:07Z | The error type of section 5.3 | 1.1a |
+| `zeroize` (feature `derive`) | 1.9.2 | 2026-11-17T14:47:39Z | Wiping secrets | 1.1a |
+| `rand` | 0.10.4 | 2026-11-15T13:54:26Z | `rand::rngs::SysRng`, the operating system's randomness | 1.1a |
+| `unicode-normalization` | 0.1.26 | 2026-10-16T23:28:29Z | NFC | 1.1a |
+| `zxcvbn` | 3.1.1 | 2026-04-24T16:38:30Z | Strength floor for typed passphrases | 1.1a |
+
+`sha2` 0.11.1 (stage 0, note 0007) is now also a dependency of
+`croesus-core`, for the word-list check of task 1.1b.
+
+## Why
+
+The versions are the ones `docs/plans/stage-1-vault.md` names. On
+2026-12-16 each was older than 14 days. Newer versions seen that day:
+`rand` 0.10.5 (2026-12-09, too young); `zxcvbn` 3.1.2
+(2026-11-29T12:29:41Z, older than 14 days). `zxcvbn` stays at 3.1.1 although
+plan section 4 says to take the newest version old enough: the stage plan
+pins 3.1.1 and its test scores were measured with it, and 3.1.2 asks for
+newer `fancy-regex` and `itertools` series. Moving to 3.1.2 is a separate
+change with its own note.
+
+## Task 1.1a: what the lock gained
+
+`Cargo.lock` went from 409 packages to 428 (19 new). `cargo fetch` chose
+nothing younger than 14 days: `just guards` printed no `try:` line and no
+version was moved back.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| bit-set | 0.8.0 | 2024-07-16 | Apache-2.0 OR MIT |
+| bit-vec | 0.8.0 | 2024-07-16 | Apache-2.0 OR MIT |
+| chacha20 | 0.10.2 | 2026-08-27 | MIT OR Apache-2.0 |
+| darling, darling_core, darling_macro | 0.20.11 | 2025-03-28 | MIT |
+| derive_builder, derive_builder_core, derive_builder_macro | 0.20.2 | 2024-10-08 | MIT OR Apache-2.0 |
+| either | 1.19.0 | 2026-10-06 | MIT OR Apache-2.0 |
+| fancy-regex | 0.18.0 | 2026-04-24 | MIT |
+| itertools | 0.14.0 | 2024-12-31 | MIT OR Apache-2.0 |
+| lazy_static | 1.5.1 | 2026-10-01 | MIT OR Apache-2.0 |
+| rand | 0.10.4 | 2026-11-15 | MIT OR Apache-2.0 |
+| rand_core | 0.10.1 | 2026-04-13 | MIT OR Apache-2.0 |
+| unicode-normalization | 0.1.26 | 2026-10-16 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| zeroize | 1.9.2 | 2026-11-17 | Apache-2.0 OR MIT |
+| zeroize_derive | 1.5.0 | 2026-06-12 | Apache-2.0 OR MIT |
+| zxcvbn | 3.1.1 | 2026-04-24 | MIT |
+
+Already in the lock and now also used by the core: `getrandom` 0.4.3 (under
+`SysRng`), `regex` 1.13.2 and `time` 0.3.55 (under `zxcvbn`), `tinyvec`
+1.13.3, `thiserror` 2.0.21.
+
+`just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed one warning, not silenced:
+`chrono` 0.4.45 is unmaintained (RUSTSEC-2026-0543), as in stage 0. No
+licence was added to `deny.toml`.
+
+## Keys and network
+
+All five crates are used by the vault code: `rand` reaches the operating
+system's randomness through `getrandom`; `zeroize` wipes key material;
+`unicode-normalization` and `zxcvbn` see the passphrase (note 0010 says what
+`zxcvbn` keeps). None opens a connection.

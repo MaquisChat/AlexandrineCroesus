@@ -187,12 +187,12 @@ Nothing in this table has been run on a Mac yet.
 | `argon2` | =0.6.0 | 2026-08-27 | Ran here: 64 MiB, 3 passes, 4 lanes took about 0.15 s |
 | `chacha20poly1305` | =0.11.0 | 2026-06-28 | Ran here: XChaCha20-Poly1305 with associated data |
 | `hkdf` / `sha2` | =0.13.0 / =0.11.1 | 2026-03-30 / 2026-10-12 | Ran here |
-| `rand` | =0.10.4 | 2026-11-15 | Compiled here |
+| `rand` | =0.10.4 | 2026-11-15 | Locked and ran 2026-12-16 (task 1.1a, note 0011): `rand::rngs::SysRng`. Do not take 0.10.5 (2026-12-09) before 2026-12-23. |
 | `age` | =0.12.1 | 2026-07-14 | Ran here: encrypt to an X25519 recipient and decrypt |
-| `zeroize` | 1.9.2 | 2026-11-17 | Compiled here |
-| `zxcvbn` | 3.1.1 | 2026-04-24 | Looked up only |
-| `unicode-normalization` | 0.1.26 | 2026-10-16 | Looked up only |
-| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | 1.0.228 / 2.0.21 / 4.6.10 / 7.5.5 / 3.27.0 | all before 2026-11-25 | Looked up only |
+| `zeroize` | =1.9.2, feature `derive` | 2026-11-17 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
+| `zxcvbn` | =3.1.1 | 2026-04-24 | Locked and ran 2026-12-16 (task 1.1a, note 0011). 3.1.2 (2026-11-29) is old enough but not taken: the stage 1 plan's scores were measured with 3.1.1. |
+| `unicode-normalization` | =0.1.26 | 2026-10-16 | Locked and ran 2026-12-16 (task 1.1a, note 0011) |
+| `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | 1.0.228 / 2.0.21 / 4.6.10 / 7.5.5 / 3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); the others looked up only |
 | `time` | 0.3.55 | 2026-08-01 | Looked up only |
 | `csv` / `encoding_rs` / `quick-xml` / `toml` / `tar` | 1.4.0 / 0.8.44 / 0.42.0 / 0.9.8 / 0.4.46 | all before 2026-11-01 | Looked up only |
 | `cargo-deny` / `cargo-audit` | 0.22.0 / 0.23.0 | 2026-11-19 / 2026-11-10 | Prebuilt Linux binaries downloaded from each project's GitHub releases; the advisory database is reachable |

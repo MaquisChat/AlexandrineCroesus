@@ -194,7 +194,7 @@ BackupExists "backup.already_exists"                     BackupOtherVault "backu
 Random "system.random_unavailable"                       Database { code: i32 } "database.failed"
 Io { op: &'static str, kind: std::io::ErrorKind } "io.failed"    InjectedFault { point: &'static str } "test.injected_fault"
 ```
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 ```rust
 // secret.rs
 #[test] fn secret_types_are_wiped_on_drop() { fn wiped<T: zeroize::ZeroizeOnDrop>() {} wiped::<SecretBytes<32>>(); wiped::<crate::vault::passphrase::Passphrase>(); }
@@ -221,11 +221,11 @@ Io { op: &'static str, kind: std::io::ErrorKind } "io.failed"    InjectedFault {
     assert_eq!((io.code(), io.to_string()), ("io.failed", "io.failed op=rename kind=NotFound".to_string())); }
 #[test] fn codes_are_unique() { /* build one value of every variant above; collect code() into a set; assert the set has 32 entries */ }
 ```
-- [ ] **Step 2: Run it and see it fail** — `cargo test -p croesus-core` does not compile: `cannot find type `SecretBytes` in this scope` (E0412), and the same kind of error for `Passphrase`, `Error` and the functions.
-- [ ] **Step 3: Implement the Produces list** in `error.rs`, `secret.rs`, `passphrase.rs` and `testkit.rs`. `Error` variants carry only static names, numbers and `ErrorKind`: never a path, an operating-system message or SQL text. There is no `From<std::io::Error>` and no `From<rusqlite::Error>`: each call site maps the error itself and names its `op`. Scores seen with `zxcvbn` 3.1.1: `"olive kettle dragon"` 13.12, `"Tr0ub4dor&3"` 11.00, `"hunter2hunter2"` 4.21, `P1` 19.27.
+- [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core` does not compile: `cannot find type `SecretBytes` in this scope` (E0425 on Rust 1.97), and the same kind of error for `Passphrase`, `Error` and the functions.
+- [x] **Step 3: Implement the Produces list** in `error.rs`, `secret.rs`, `passphrase.rs` and `testkit.rs`. `Error` variants carry only static names, numbers and `ErrorKind`: never a path, an operating-system message or SQL text. There is no `From<std::io::Error>` and no `From<rusqlite::Error>`: each call site maps the error itself and names its `op`. Scores seen with `zxcvbn` 3.1.1: `"olive kettle dragon"` 13.12, `"Tr0ub4dor&3"` 11.00, `"hunter2hunter2"` 4.21, `P1` 19.27.
   Create the two decision notes in the format of `docs/decisions/README.md`: `0010` with the decisions tagged `[0010, 1.1a]`, `0011` with a table (crate, exact version, published, why) holding this task's five crates.
-- [ ] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault:: && cargo test -p croesus-core error::`
-- [ ] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add the error type, secret types, passphrase normalisation and strength floor"`
+- [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-core vault:: && cargo test -p croesus-core error::`
+- [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md` then `git commit -m "Add the error type, secret types, passphrase normalisation and strength floor"`
 
 ### Task 1.1b: Six-word passphrase generator
 **Files:**
