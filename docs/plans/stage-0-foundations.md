@@ -568,7 +568,7 @@ fresh_repo; rm -rf "$repo/.git"; git -C "$repo" init -q; git_q add -A; git_q com
     assert_eq!(canary(&mut r), "CANARY-I8O1STZS");
 }
 // accounts.rs
-#[test] fn account_numbers_are_impossible_ones() {
+#[test] fn account_numbers_are_harmless_ones() {
     assert_eq!(US_ROUTING_NUMBER, "000000000");
     assert_eq!(us_account_number(&mut SplitMix64::new(0)), "8409131729");
     assert_eq!(fr_iban(&mut SplitMix64::new(0)), "FR0084091317293755754728869");
@@ -677,7 +677,7 @@ Everything in this folder is invented. No file here came from a real bank, card 
 - `croesus-fixturegen` writes every file here from a fixed seed (`just fixtures`). Do not edit a file by hand: `just fixtures-check` regenerates the folder and fails on any difference.
 - `manifest.json` lists every file with its SHA-256 and where it came from.
 - People, banks and merchants come from made-up name tables. Any resemblance to a real person or business is a coincidence.
-- Account numbers are impossible on purpose: US routing number `000000000`, IBANs starting `FR00`, card endings `0000` to `0009`.
+- Account numbers are harmless on purpose: every IBAN starts `FR00`, check digits no real IBAN can have (they run from 02 to 98); the US routing number is always `000000000` and the account numbers behind it are random digits; card endings run only from `0000` to `0009`.
 - Strings that start `CANARY-` are markers. Tests search disks, logs and error messages for them to prove that nothing leaks in plain form.
 ```
 One more test sits in `tree.rs`: `readme_ends_with_exactly_one_line_feed` (the README's bytes end with `plain form.` and a single line feed). `write_tree` overwrites and never deletes; a stale file in `fixtures/` is caught by `just fixtures-check` and by the manifest check.

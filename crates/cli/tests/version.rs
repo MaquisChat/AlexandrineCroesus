@@ -44,3 +44,16 @@ fn unknown_argument_exits_2_with_usage_on_stderr() {
         "usage: croesus --version\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn argument_that_is_not_text_exits_2_without_echoing_it() {
+    use std::os::unix::ffi::OsStringExt;
+    let out = Command::new(env!("CARGO_BIN_EXE_croesus"))
+        .arg(std::ffi::OsString::from_vec(vec![b'-', b'-', 0xff, b'x']))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"usage: croesus --version\n");
+}

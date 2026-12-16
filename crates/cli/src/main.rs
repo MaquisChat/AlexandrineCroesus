@@ -2,7 +2,8 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // args_os: an argument that is not text is a usage error, not a crash, and is never echoed.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [flag] if flag == "--version" => {
             let info = croesus_core::build_info();

@@ -61,3 +61,11 @@ than 14 days, so each was moved back to the release before it with
 
 None of these is vault or network code: the generator only runs on the build
 side.
+
+## 2026-12-16: "impossible" was too strong
+
+The stage 0 review pointed out that only the IBANs are impossible: IBAN
+check digits run from 02 to 98, so `FR00` never passes. The routing number
+`000000000` and the card endings `0000` to `0009` are harmless rather than
+impossible. The generated README, the plans and the test name now say
+"harmless"; the generated values did not change.

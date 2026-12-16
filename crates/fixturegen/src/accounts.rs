@@ -13,7 +13,7 @@ pub fn card_ending(rng: &mut SplitMix64) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn account_numbers_are_impossible_ones() {
+    fn account_numbers_are_harmless_ones() {
         assert_eq!(US_ROUTING_NUMBER, "000000000");
         assert_eq!(us_account_number(&mut SplitMix64::new(0)), "8409131729");
         assert_eq!(

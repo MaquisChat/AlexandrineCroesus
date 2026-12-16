@@ -44,3 +44,31 @@ fn wrong_arguments_exit_2() {
         Some(2)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn argument_that_is_not_text_exits_2_without_echoing_it() {
+    use std::os::unix::ffi::OsStringExt;
+    let out = Command::new(env!("CARGO_BIN_EXE_croesus-fixturegen"))
+        .arg(std::ffi::OsString::from_vec(vec![b'-', b'-', 0xff, b'x']))
+        .arg("folder")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stderr, b"usage: croesus-fixturegen --out <folder>\n");
+}
+
+#[test]
+fn empty_out_folder_exits_2_and_writes_nothing() {
+    let here = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fixtures-empty-out");
+    let _ = fs::remove_dir_all(&here);
+    fs::create_dir_all(&here).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_croesus-fixturegen"))
+        .args(["--out", ""])
+        .current_dir(&here)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stderr, b"usage: croesus-fixturegen --out <folder>\n");
+    assert_eq!(fs::read_dir(&here).unwrap().count(), 0);
+}

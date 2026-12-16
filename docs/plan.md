@@ -358,8 +358,9 @@ identifier from a built-in table.
 - `croesus-fixturegen` writes every file under `fixtures/` from a fixed seed
   using its own small generator, so output never changes with a library version.
 - People, banks and merchants come from invented name tables. Account numbers
-  use impossible values (US routing number `000000000`; IBANs starting
-  `FR00`; card endings `0000` to `0009`).
+  are harmless: IBANs start `FR00`, check digits no real IBAN can have; the
+  US routing number is always `000000000`; card endings run from `0000` to
+  `0009`.
 - Marker strings for leak tests start `CANARY-` followed by eight capitals or
   digits. Every fixture set contains some in descriptions and merchant names.
 - `fixtures/manifest.json` lists every file with its SHA-256 and where it came
