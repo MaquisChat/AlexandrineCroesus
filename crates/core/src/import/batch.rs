@@ -825,13 +825,15 @@ pub struct UndoReport {
 /// 15), in this order:
 /// 1. no such batch: `import.batch_not_found`; one already undone: `import.already_undone`;
 /// 2. a later batch, not undone, with a change row for a transaction this batch created or
-///    changed: `import.undo_blocked`, naming the earliest such batch;
+///    changed, or holding since a fingerprint and ordinal step 4 would put back (found while
+///    putting back, before step 3 asks): `import.undo_blocked`, naming the earliest such batch;
 /// 3. rows this batch created whose `updated_at` differs from their `created_at` were changed
 ///    since, by the owner (new splits included) or by a link made later, and each of the batch's
 ///    questions answered `Merged` changed a row outside it: unless `confirm_edited`,
 ///    `import.undo_needs_confirmation` with their number, since the undo throws those away;
-/// 4. the batch's change rows put back (`put_back`); a row outside the batch still linked to one
-///    of its rows is unlinked, or deleted with it when it is a card counter-entry;
+/// 4. the batch's change rows put back (`put_back`), an `updated_at` written since by something
+///    else than this batch kept; a row outside the batch still linked to one of its rows is
+///    unlinked, or deleted with it when it is a card counter-entry;
 /// 5. the batch's review items, raw records, transactions (with those counter-entries, in one
 ///    statement) and change rows deleted;
 /// 6. `undone_at` set on the batch row, which stays; `check_invariants` must find nothing
@@ -893,11 +895,13 @@ fn undo_batch(
             |r| r.get(0),
         )
         .map_err(from_sqlite)?;
+
+    // Putting back can still find a later batch to wait for (`restore_ordinal`); that refusal
+    // comes before the question, and either leaves everything as it was.
+    let (restored, counter_entries) = put_back(tx, batch, at)?;
     if edited > 0 && !confirm_edited {
         return Err(Error::UndoNeedsConfirmation { edited });
     }
-
-    let (restored, counter_entries) = put_back(tx, batch, at)?;
 
     let removed: u32 = tx
         .query_row(
@@ -950,7 +954,15 @@ struct Change {
 /// after this batch) changed the same field of the same row later, the row keeps its value and
 /// that later change row takes this one's old value, so that undoing that batch in turn puts back
 /// the value from before both. Each row's values go back in one statement, its amount and splits
-/// together (`restore_splits`).
+/// together (`restore_splits`); a fingerprint whose old pair a later batch holds since refuses
+/// the undo (`restore_ordinal`).
+///
+/// `updated_at` follows the same walk, but an old value is replaced, in the row or in that later
+/// change row, only when it is an instant at which this batch wrote the row's `updated_at`
+/// (`instants_written`). Any other value was written since by something else, the owner's new
+/// splits or a link, and stays: putting this batch's old value over it would hide that edit, and
+/// a later undo of the row's own batch would then throw it away without asking (2026-12-17,
+/// re-check, note 0018).
 ///
 /// Then a row outside the batch that is still the transfer partner of one of its rows is, when
 /// it is a card counter-entry (source `manual`, a `source_id` beginning `settlement:`, task
@@ -990,6 +1002,8 @@ fn put_back(
     // The rows in the order of their newest change, and what goes back into each.
     let mut order: Vec<TransactionId> = Vec::new();
     let mut values: BTreeMap<TransactionId, BTreeMap<String, Option<String>>> = BTreeMap::new();
+    // For each row, the instants at which this batch wrote its `updated_at`.
+    let mut written: BTreeMap<TransactionId, BTreeSet<String>> = BTreeMap::new();
     for change in &changes {
         match change.field.as_str() {
             "matched" => {}
@@ -998,29 +1012,53 @@ fn put_back(
                 if created.contains(&change.transaction) {
                     continue;
                 }
-                let later: Option<i64> = tx
+                let stamp = field == "updated_at";
+                if stamp && !written.contains_key(&change.transaction) {
+                    let instants = instants_written(tx, batch, change.transaction)?;
+                    written.insert(change.transaction, instants);
+                }
+                // An `updated_at` that is not an instant this batch wrote was written by
+                // something else since (the owner's new splits, a link): it stays.
+                let ours = |value: &Option<String>| {
+                    !stamp
+                        || value.as_ref().is_some_and(|value| {
+                            written
+                                .get(&change.transaction)
+                                .is_some_and(|instants| instants.contains(value))
+                        })
+                };
+                let later: Option<(i64, Option<String>)> = tx
                     .query_row(
-                        "SELECT id FROM import_changes WHERE transaction_id = ?1 AND field = ?2 \
-                         AND batch_id != ?3 AND id > ?4 ORDER BY id LIMIT 1",
+                        "SELECT id, old_value FROM import_changes WHERE transaction_id = ?1 \
+                         AND field = ?2 AND batch_id != ?3 AND id > ?4 ORDER BY id LIMIT 1",
                         params![change.transaction, field, batch, change.id],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()
                     .map_err(from_sqlite)?;
-                if let Some(later) = later {
-                    tx.execute(
-                        "UPDATE import_changes SET old_value = ?2 WHERE id = ?1",
-                        params![later, change.old],
-                    )
-                    .map_err(from_sqlite)?;
+                if let Some((later, later_old)) = later {
+                    if ours(&later_old) {
+                        tx.execute(
+                            "UPDATE import_changes SET old_value = ?2 WHERE id = ?1",
+                            params![later, change.old],
+                        )
+                        .map_err(from_sqlite)?;
+                    }
                 } else {
                     if !values.contains_key(&change.transaction) {
                         order.push(change.transaction);
                     }
-                    values
-                        .entry(change.transaction)
-                        .or_default()
-                        .insert(field.to_string(), change.old.clone());
+                    let fields = values.entry(change.transaction).or_default();
+                    let now = match fields.get(field) {
+                        Some(value) => value.clone(),
+                        None if stamp => Some(updated_at_of(tx, change.transaction)?),
+                        None => None,
+                    };
+                    if !stamp || ours(&now) {
+                        fields.insert(field.to_string(), change.old.clone());
+                    } else {
+                        fields.insert(field.to_string(), now);
+                    }
                 }
             }
         }
@@ -1028,7 +1066,7 @@ fn put_back(
     let mut touched: BTreeSet<TransactionId> = BTreeSet::new();
     for id in order {
         if let Some(fields) = values.get(&id) {
-            restore_row(tx, id, fields)?;
+            restore_row(tx, batch, id, fields)?;
             touched.insert(id);
         }
     }
@@ -1068,20 +1106,54 @@ fn put_back(
     Ok((count_of(touched.len()), counter_entries))
 }
 
-/// Puts `fields`, each change row's field and old value, back into row `id`: the plain columns in
-/// one statement, then the amount and the splits together. A splits change with no amount change
-/// keeps the row's amount; an amount change with no splits change cannot be put back alone
-/// (`ledger.split_sum`). A fingerprint goes back with its old ordinal, or, when another row of the
-/// account holds that pair since, with the lowest ordinal free of it (`restore_ordinal`). An old
-/// value that does not read as its column's kind is `database.failed code=-1`.
+/// The instants at which `batch` wrote the `updated_at` of row `id`: its import's (a merge of
+/// the file) and those of its questions answered `Merged` into the row (decision 32). Task 2.10
+/// adds the instants of the links it makes under a batch.
+fn instants_written(
+    tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
+    id: TransactionId,
+) -> Result<BTreeSet<String>> {
+    tx.prepare(
+        "SELECT created_at FROM import_batches WHERE id = ?1 \
+         UNION SELECT resolved_at FROM review_items WHERE batch_id = ?1 \
+           AND resolution = 'merged' AND candidate_id = ?2 AND resolved_at IS NOT NULL",
+    )
+    .map_err(from_sqlite)?
+    .query_map(params![batch, id], |r| r.get(0))
+    .map_err(from_sqlite)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(from_sqlite)
+}
+
+/// The `updated_at` of row `id`; `ledger.transaction_not_found` when there is none.
+fn updated_at_of(tx: &rusqlite::Transaction<'_>, id: TransactionId) -> Result<String> {
+    tx.query_row(
+        "SELECT updated_at FROM transactions WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(from_sqlite)?
+    .ok_or(Error::TransactionNotFound)
+}
+
+/// Puts `fields`, each change row's field and old value, back into row `id` for the undo of
+/// `batch`: the plain columns in one statement, then the amount and the splits together. A splits
+/// change with no amount change keeps the row's amount; an amount change with no splits change
+/// cannot be put back alone (`ledger.split_sum`). A fingerprint goes back with its old ordinal;
+/// when another row holds that pair since, the undo waits for the later batch that made the hold,
+/// or the row takes the lowest ordinal free (`restore_ordinal`). An old value that does not read
+/// as its column's kind is `database.failed code=-1`.
 fn restore_row(
     tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
     id: TransactionId,
     fields: &BTreeMap<String, Option<String>>,
 ) -> Result<()> {
     let mut fields = fields.clone();
     if fields.contains_key("fingerprint") || fields.contains_key("fingerprint_ordinal") {
-        let ordinal = restore_ordinal(tx, id, &fields)?;
+        let ordinal = restore_ordinal(tx, batch, id, &fields)?;
         fields.insert("fingerprint_ordinal".to_string(), Some(ordinal.to_string()));
     }
     let fields = &fields;
@@ -1139,13 +1211,20 @@ fn restore_row(
     }
 }
 
-/// The ordinal row `id` takes when an undo puts back its fingerprint or ordinal from `fields`:
-/// the old one (or the row's own, when only the fingerprint changed), unless another row of the
-/// account holds that fingerprint with it since (a row entered again, or a later file's row that
-/// did not match); then the lowest ordinal free of that fingerprint (stage 2 plan, decision 14),
-/// so that the undo goes through. The ordinal only tells twins apart.
+/// The ordinal row `id` takes when the undo of `batch` puts back its fingerprint or ordinal from
+/// `fields`: the old one (or the row's own, when only the fingerprint changed), unless another
+/// row of the account holds that pair since, as its own or as what one of its raw records was
+/// read as (decision 36; a raw record of `batch` is not counted, as step 5 deletes it). When a
+/// later batch made that hold (it created the row, its change row moved the row there last, or
+/// the raw record is its own), the undo is refused naming the earliest such batch,
+/// `import.undo_blocked` as in step 2: undoing that batch first frees the pair, so that this undo
+/// then puts it back exactly and the next file reading the pair finds one row, not two. Otherwise
+/// (the owner entered the purchase again, or an earlier batch's row holds it) the row takes the
+/// lowest ordinal free of that fingerprint (stage 2 plan, decision 14), so that the undo goes
+/// through. The ordinal only tells twins apart.
 fn restore_ordinal(
     tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
     id: TransactionId,
     fields: &BTreeMap<String, Option<String>>,
 ) -> Result<u32> {
@@ -1167,18 +1246,64 @@ fn restore_ordinal(
             .map_err(|_| not_readable())?,
         None => ordinal,
     };
-    let taken: bool = tx
+    // The row holding the pair as its own (the unique index allows one) and the batch that
+    // created it.
+    let holder: Option<(TransactionId, Option<BatchId>)> = tx
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 AND fingerprint = ?2 \
-             AND fingerprint_ordinal = ?3 AND id != ?4)",
+            "SELECT id, import_batch_id FROM transactions WHERE account_id = ?1 \
+             AND fingerprint = ?2 AND fingerprint_ordinal = ?3 AND id != ?4",
             params![account, print, ordinal, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    // The batches of the raw records of other rows read as the pair, other than their own pair.
+    let mut holds: Vec<BatchId> = tx
+        .prepare(
+            "SELECT r.batch_id FROM raw_records r JOIN transactions t ON t.id = r.transaction_id \
+             WHERE t.account_id = ?1 AND r.fingerprint = ?2 AND r.fingerprint_ordinal = ?3 \
+               AND t.id != ?4 AND r.batch_id != ?5 \
+               AND NOT (t.fingerprint = ?2 AND t.fingerprint_ordinal = ?3)",
+        )
+        .map_err(from_sqlite)?
+        .query_map(params![account, print, ordinal, id, batch], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    let Some((holder, created_by)) = holder else {
+        if holds.is_empty() {
+            return Ok(ordinal);
+        }
+        return held_since(tx, batch, account, &print, id, holds);
+    };
+    holds.extend(created_by);
+    // A row once manual or pending that a merge or an answer moved onto the pair.
+    let moved_by: Option<BatchId> = tx
+        .query_row(
+            "SELECT batch_id FROM import_changes WHERE transaction_id = ?1 \
+             AND field IN ('fingerprint', 'fingerprint_ordinal') ORDER BY id DESC LIMIT 1",
+            [holder],
             |r| r.get(0),
         )
+        .optional()
         .map_err(from_sqlite)?;
-    if taken {
-        lowest_free_ordinal(tx, account, &print, Some(id))
-    } else {
-        Ok(ordinal)
+    holds.extend(moved_by);
+    held_since(tx, batch, account, &print, id, holds)
+}
+
+/// The end of `restore_ordinal` for a pair held since by `holds`, the batches that made the
+/// holds (an undone batch leaves none: its rows, raw records and change rows are deleted).
+fn held_since(
+    tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
+    account: AccountId,
+    print: &str,
+    id: TransactionId,
+    holds: Vec<BatchId>,
+) -> Result<u32> {
+    match holds.into_iter().filter(|by| *by > batch).min() {
+        Some(by) => Err(Error::UndoBlocked { by }),
+        None => lowest_free_ordinal(tx, account, print, Some(id)),
     }
 }
 

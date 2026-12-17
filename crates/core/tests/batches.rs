@@ -1608,3 +1608,391 @@ fn undo_asks_when_a_rows_splits_were_changed_since() {
         1
     );
 }
+
+// Added for the re-check of tasks 2.8 to 2.9b (2026-12-17, notes 0016 and 0018).
+
+/// The fingerprint row `id` holds.
+fn print_of(s: &VaultSession, id: TransactionId) -> String {
+    s.conn()
+        .query_row(
+            "SELECT fingerprint FROM transactions WHERE id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The row of `id` as `dump` writes it.
+fn row_of(s: &VaultSession, id: TransactionId) -> String {
+    dump(s.conn())["transactions"]
+        .iter()
+        .find(|row| row.split('\u{1f}').next() == Some(id.0.to_string().as_str()))
+        .unwrap()
+        .clone()
+}
+
+/// Saves a mapping for `us-checking`'s columns in another order (Date, Amount, Description,
+/// Balance): a third format of the same account.
+fn save_reordered_mapping(s: &VaultSession) {
+    let id = format!(
+        "mapping-{}",
+        &heading_fingerprint(&["Date", "Amount", "Description", "Balance"])[..12]
+    );
+    let toml = include_str!("../../../data/import-profiles/inv-us-checking.toml")
+        .replace("inv-us-checking", &id)
+        .replace("\"Description\", \"Amount\"", "\"Amount\", \"Description\"")
+        .replace("columns = [1]", "columns = [2]")
+        .replace("column = 2", "column = 1");
+    save_mapping(s.conn(), &toml).unwrap();
+}
+
+/// A file in the layout of `save_reordered_mapping`, holding `rows` as `file_of` does.
+fn reordered_file(rows: &[(u8, &str, &str)]) -> Vec<u8> {
+    let mut text = String::from("Date,Amount,Description,Balance\n");
+    for (day, amount, description) in rows {
+        text.push_str(&format!("09/{day:02}/2026,{amount},{description},100.00\n"));
+    }
+    text.into_bytes()
+}
+
+/// A file merges into a manual entry, which leaves its fingerprint and ordinal; a later file
+/// then takes that pair, with a new row of its own or by moving another manual entry onto it.
+/// Undoing the first file is refused naming the later one and changes nothing; undone in the
+/// order the refusal gives, every table is as it was (a different ordinal before: note 0018).
+#[test]
+fn undo_waits_for_a_later_file_that_took_the_old_fingerprint() {
+    // A new row of the later file.
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 14),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    let first = import(s.conn_mut(), a, &coffee(false, 15));
+    assert_eq!((first.created, first.merged, first.review), (0, 1, 0));
+    let later = import(
+        s.conn_mut(),
+        a,
+        &file_of(true, &[(14, "-4.50", "BRASSFERN COFFEE")]),
+    );
+    assert_eq!((later.created, later.merged, later.review), (1, 0, 1));
+    let held = dump(s.conn());
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, true)
+            .unwrap_err()
+            .to_string(),
+        format!("import.undo_blocked by={}", later.batch.0)
+    );
+    assert_eq!(dump(s.conn()), held);
+    undo(s.conn_mut(), later.batch, false).unwrap();
+    undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(dump_without_batches(s.conn()), before);
+
+    // Another manual entry, eight days before, that the later file moved onto the pair.
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    let entry = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 14),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let other = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 7),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    let old_print = print_of(&s, entry);
+    let first = import(s.conn_mut(), a, &coffee(false, 15));
+    assert_eq!((first.created, first.merged, first.review), (0, 1, 0));
+    let later = import(
+        s.conn_mut(),
+        a,
+        &file_of(false, &[(14, "-4.50", "BRASSFERN COFFEE")]),
+    );
+    assert_eq!((later.created, later.merged, later.review), (0, 1, 0));
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id = {} AND fingerprint = '{old_print}' \
+                 AND fingerprint_ordinal = 0",
+                other.0
+            )
+        ),
+        1
+    );
+    let held = dump(s.conn());
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false)
+            .unwrap_err()
+            .to_string(),
+        format!("import.undo_blocked by={}", later.batch.0)
+    );
+    assert_eq!(dump(s.conn()), held);
+    undo(s.conn_mut(), later.batch, false).unwrap();
+    undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(dump_without_batches(s.conn()), before);
+}
+
+/// The pair a file moved a pending row off is later held only by what a third format's row was
+/// read as, now on another row (a `Merged` answer). Undoing the first file is refused naming the
+/// batch of that raw record: put back, the pending row and the other would both answer to the
+/// pair, and the next file of that format would stand one bank row on two transactions.
+#[test]
+fn undo_waits_for_a_later_raw_record_read_as_the_old_fingerprint() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    save_reordered_mapping(&s);
+    let pending = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 13),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    let entry_before = row_of(&s, pending);
+    let old_print = print_of(&s, pending);
+    let csv = import(s.conn_mut(), a, &coffee(false, 14));
+    assert_eq!((csv.created, csv.merged, csv.review), (0, 1, 0));
+    let mapped = import(
+        s.conn_mut(),
+        a,
+        &reordered_file(&[(13, "-4.50", "BRASSFERN COFFEE SHOP")]),
+    );
+    assert_eq!((mapped.created, mapped.review), (1, 1));
+    let first = open_items(s.conn()).unwrap().remove(0);
+    resolve(s.conn_mut(), first.id, Resolution::KeptBoth).unwrap();
+    let mapped_row = first.transaction.unwrap();
+    let qif = import(
+        s.conn_mut(),
+        a,
+        &file_of(true, &[(13, "-4.50", "BRASSFERN COFFEE")]),
+    );
+    assert_eq!((qif.created, qif.review), (1, 1));
+    let second = open_items(s.conn()).unwrap().remove(0);
+    assert_eq!(
+        (second.candidate, second.reason.as_str()),
+        (Some(mapped_row), "match.several_candidates")
+    );
+    resolve(s.conn_mut(), second.id, Resolution::Merged).unwrap();
+    let held = dump(s.conn());
+    assert_eq!(
+        undo(s.conn_mut(), csv.batch, false)
+            .unwrap_err()
+            .to_string(),
+        format!("import.undo_blocked by={}", qif.batch.0)
+    );
+    assert_eq!(dump(s.conn()), held);
+    // The QIF's next file finds its row by what it was read as: one bank row, one transaction.
+    let again = import(
+        s.conn_mut(),
+        a,
+        &file_of(
+            true,
+            &[
+                (13, "-4.50", "BRASSFERN COFFEE"),
+                (20, "-12.00", "WRENFIELD BOOKS"),
+            ],
+        ),
+    );
+    assert_eq!((again.created, again.merged, again.review), (1, 1, 0));
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(DISTINCT r.transaction_id) FROM raw_records r \
+                 JOIN import_batches b ON b.id = r.batch_id \
+                 WHERE b.profile_id = 'qif' AND r.fingerprint = '{old_print}' \
+                   AND r.fingerprint_ordinal = 0"
+            )
+        ),
+        1
+    );
+    // Undone in the order the refusals give, every table is as it was.
+    undo(s.conn_mut(), again.batch, false).unwrap();
+    undo(s.conn_mut(), qif.batch, true).unwrap();
+    undo(s.conn_mut(), csv.batch, false).unwrap();
+    assert_eq!(row_of(&s, pending), entry_before);
+    undo(s.conn_mut(), mapped.batch, false).unwrap();
+    assert_eq!(dump_without_batches(s.conn()), before);
+}
+
+/// The owner re-splits a row after a later file merged into it. Undoing that later file puts
+/// back what it changed but keeps the row's `updated_at` from the owner's edit, so undoing the
+/// row's own file still asks before it deletes the owner's splits.
+#[test]
+fn undoing_a_later_file_keeps_an_owners_edit_visible() {
+    let (_dir, mut s, acc) = setup();
+    let card = acc["us-card"];
+    let own = import(
+        s.conn_mut(),
+        card,
+        b"!Type:Bank\nD09/13/2026\nT-4.50\nPBRASSFERN COFFEE CO\n^\n",
+    );
+    let row = TransactionId(count(s.conn(), "SELECT max(id) FROM transactions"));
+    // The card's own layout reads the same row and fills its transaction date.
+    let later = import(
+        s.conn_mut(),
+        card,
+        b"Transaction Date,Posted Date,Description,Amount\n09/12/2026,09/13/2026,BRASSFERN COFFEE CO,4.50\n",
+    );
+    assert_eq!((later.created, later.merged), (0, 1));
+    let tx = s.conn_mut().transaction().unwrap();
+    let edited_at = now_utc_text();
+    set_splits(&tx, row, &[split(-300), split(-150)], &edited_at).unwrap();
+    tx.commit().unwrap();
+    let undone = undo(s.conn_mut(), later.batch, false).unwrap();
+    assert_eq!((undone.restored, undone.edited_since), (1, 0));
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id = {} AND transaction_date IS NULL \
+                 AND updated_at = '{edited_at}'",
+                row.0
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        undo(s.conn_mut(), own.batch, false)
+            .unwrap_err()
+            .to_string(),
+        "import.undo_needs_confirmation edited=1"
+    );
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM splits"), 2);
+}
+
+/// One file's 4.50 newspaper and 4.50 coffee on the 13th, beside another format's coffees of
+/// the 13th and the 16th: the newspaper is asked about the 13th's coffee (too few shared
+/// words), and so is the coffee, never about the 16th's. Answered truthfully, the 13th's coffee
+/// is counted once, and the next file of each format asks nothing.
+#[test]
+fn an_unrelated_question_never_sends_a_duplicate_to_a_farther_row() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    let qif = [
+        (13, "-4.50", "BRASSFERN COFFEE CO"),
+        (16, "-4.50", "BRASSFERN COFFEE CO"),
+    ];
+    assert_eq!(import(s.conn_mut(), a, &file_of(true, &qif)).created, 2);
+    let thirteenth = TransactionId(count(s.conn(), "SELECT min(id) FROM transactions"));
+    let csv = [
+        (13, "-4.50", "PINDLEWICK NEWS"),
+        (13, "-4.50", "BRASSFERN COFFEE CO PDX"),
+    ];
+    assert_eq!(import(s.conn_mut(), a, &file_of(false, &csv)).review, 2);
+    let items = open_items(s.conn()).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.candidate, i.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Some(thirteenth), "match.different_wording"),
+            (Some(thirteenth), "match.several_candidates")
+        ]
+    );
+    resolve(s.conn_mut(), items[0].id, Resolution::KeptBoth).unwrap();
+    resolve(s.conn_mut(), items[1].id, Resolution::Merged).unwrap();
+    let coffees_of_the_13th = |s: &VaultSession| {
+        count(
+            s.conn(),
+            "SELECT count(*) FROM transactions WHERE posted_date = '2026-09-13' \
+             AND cleaned_description LIKE 'BRASSFERN%'",
+        )
+    };
+    assert_eq!(coffees_of_the_13th(&s), 1);
+    for (is_qif, rows, new) in [
+        (true, &qif, (20, "-12.00", "WRENFIELD BOOKS")),
+        (false, &csv, (21, "-9.00", "OKALOO RIDESHARE")),
+    ] {
+        let mut next = rows.to_vec();
+        next.push(new);
+        let report = import(s.conn_mut(), a, &file_of(is_qif, &next));
+        assert_eq!((report.created, report.merged, report.review), (1, 2, 0));
+    }
+    assert_eq!(coffees_of_the_13th(&s), 1);
+    assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+
+/// The same, when an earlier file's question is answered `Merged` into the row after the owner's
+/// edit: undoing the later file hands the answer's change row the owner's instant, not the
+/// row's first one, so after both undos the row's own file still asks.
+#[test]
+fn an_answer_recorded_after_an_owners_edit_keeps_it_visible_through_both_undos() {
+    let (_dir, mut s, acc) = setup();
+    let card = acc["us-card"];
+    let own = import(
+        s.conn_mut(),
+        card,
+        b"!Type:Bank\nD09/13/2026\nT-4.50\nPBRASSFERN COFFEE CO\n^\n",
+    );
+    let row = TransactionId(count(s.conn(), "SELECT max(id) FROM transactions"));
+    // A web-connect file worded otherwise: a question naming the row.
+    let asked = import(
+        s.conn_mut(),
+        card,
+        b"OFXHEADER:100\nENCODING:USASCII\nCHARSET:1252\n\n<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS>\
+          <CCSTMTRS><CURDEF>USD<CCACCTFROM><ACCTID>0000</CCACCTFROM><BANKTRANLIST>\
+          <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260913<DTUSER>20260912<TRNAMT>-4.50\
+          <FITID>INV20260913901<NAME>BRASSFERN CAFE ROASTERY PORTLAND</STMTTRN>\
+          </BANKTRANLIST></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>",
+    );
+    assert_eq!((asked.created, asked.review), (1, 1));
+    let item = open_items(s.conn()).unwrap().remove(0);
+    assert_eq!(
+        (item.candidate, item.reason.as_str()),
+        (Some(row), "match.different_wording")
+    );
+    // The card's own layout merges into the row and fills its transaction date.
+    let later = import(
+        s.conn_mut(),
+        card,
+        b"Transaction Date,Posted Date,Description,Amount\n09/12/2026,09/13/2026,BRASSFERN COFFEE CO,4.50\n",
+    );
+    assert_eq!((later.created, later.merged), (0, 1));
+    let tx = s.conn_mut().transaction().unwrap();
+    let edited_at = now_utc_text();
+    set_splits(&tx, row, &[split(-300), split(-150)], &edited_at).unwrap();
+    tx.commit().unwrap();
+    // The answer fills the row's identifier, under the web-connect file's batch.
+    resolve(s.conn_mut(), item.id, Resolution::Merged).unwrap();
+    undo(s.conn_mut(), later.batch, false).unwrap();
+    assert_eq!(
+        undo(s.conn_mut(), asked.batch, true).unwrap().edited_since,
+        1
+    );
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id = {} AND transaction_date IS NULL \
+                 AND source_id IS NULL AND updated_at = '{edited_at}'",
+                row.0
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        undo(s.conn_mut(), own.batch, false)
+            .unwrap_err()
+            .to_string(),
+        "import.undo_needs_confirmation edited=1"
+    );
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM splits"), 2);
+}

@@ -111,6 +111,28 @@
   - Cost: two formats of one bank that date a purchase one or two days apart
     now raise a question for each such row instead of merging it. A question
     is safe; a wrong merge lost a purchase.
+- **2026-12-17, re-check of tasks 2.8 to 2.9b. Questions spread only over
+  rows equally near.** A question still names a row no earlier question of
+  the file named, but only among the rows the fewest days away; a farther row
+  is never named while a nearer one is allowed (`nearest_unnamed`; the stage
+  plan's task 2.8 step 3 item 4 and decision 31 have dated lines). Found by
+  the re-check: another format held coffees of 4.50 on the 13th and the 16th,
+  and a file held a 4.50 newspaper of the 13th, then the 13th's coffee in
+  other words. The newspaper was asked about the 13th's coffee (too few
+  shared words), so the real duplicate was asked about the 16th's coffee.
+  Both answered truthfully ("kept both" twice), the 13th's coffee stayed
+  counted twice and no file asked again. Twins lie on one day, so they still
+  spread and can both be merged. The test
+  `questions_of_one_file_spread_over_equally_near_candidates` had asked for
+  the opposite, a farther row for the second question; its last case now
+  expects the nearer row twice. Tests added:
+  `an_earlier_question_never_sends_a_later_row_to_a_farther_candidate`
+  (inline in `matcher.rs`) and
+  `an_unrelated_question_never_sends_a_duplicate_to_a_farther_row` (in
+  `crates/core/tests/batches.rs`). Cost: two questions of one file can still
+  name one row when it is the only nearest; a second `Merged` on it is then
+  refused (note 0017) and the owner keeps both or undoes the file, as before
+  this note's previous change.
 
 ## Why
 
@@ -141,3 +163,7 @@ and the vault module is untouched. The owner sees nothing yet; task 2.9a calls
 2026-12-17, review of tasks 2.8 to 2.9b: `crates/core/src/import/matcher.rs`
 (`Stored`, `decide`, its tests) and the stage plan changed; no dependency
 changed and the vault module is untouched.
+
+2026-12-17, re-check of tasks 2.8 to 2.9b: `crates/core/src/import/matcher.rs`
+(`nearest_unnamed`, its tests), `crates/core/tests/batches.rs` and the stage
+plan changed; no dependency changed and the vault module is untouched.

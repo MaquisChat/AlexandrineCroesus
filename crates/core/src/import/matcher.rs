@@ -87,7 +87,7 @@ pub enum Decision {
 /// 2. a row still undecided merges into the unclaimed stored row with the same fingerprint and
 ///    ordinal, its own or one of its `aliases` (the lowest id if several);
 /// 3. a row still undecided goes through the loose layer (`loose`). A question names its
-///    candidate without claiming it; among candidates equally fit, it names one no earlier
+///    candidate without claiming it; among candidates equally near, it names one no earlier
 ///    question of the file named, if there is one, so that twins read twice can each be merged.
 ///
 /// Rows of `incoming` are never compared with each other.
@@ -187,8 +187,9 @@ pub fn decide(
 /// - a row that is not `same_source`, with the same amount, within the days and with too few
 ///   shared words, `match.different_wording`.
 ///
-/// Otherwise the row is new. "Nearest" is the fewest days from the row, then the lowest id, among
-/// the rows not in `named` when there are any (`nearest_unnamed`).
+/// Otherwise the row is new. "Nearest" is the fewest days from the row, then the lowest id, with
+/// the rows of those fewest days not in `named` taken first when there are any
+/// (`nearest_unnamed`).
 fn loose(
     row: &Incoming,
     stored: &[(&Stored, BTreeSet<&str>)],
@@ -283,20 +284,27 @@ fn from_elsewhere(s: &Stored) -> bool {
     s.status == Status::Posted && !s.same_source && s.source_kind != SourceKind::Manual
 }
 
-/// The id of the row of `rows` nearest `date` (the fewest days away, then the lowest id), taken
-/// among those not in `named` when there are any. Twins read twice are then asked about one stored
-/// twin each, and each answer can be `Merged` (stage 2 plan, decision 31).
+/// The id of a row of `rows` nearest `date`: among the rows the fewest days away, the lowest id
+/// not in `named` when there is one, and the lowest id otherwise. Twins read twice are then asked
+/// about one stored twin each, and each answer can be `Merged` (stage 2 plan, decision 31); a
+/// farther row is never named while a nearer one is in `rows`, so an earlier question about
+/// another purchase cannot send a row's question away from the row it repeats (2026-12-17,
+/// re-check, note 0016).
 fn nearest_unnamed(
     date: ::time::Date,
     rows: &[&Stored],
     named: &HashSet<TransactionId>,
 ) -> Option<TransactionId> {
-    let key = |s: &&&Stored| (days_apart(date, s.posted_date), s.id);
-    rows.iter()
-        .filter(|s| !named.contains(&s.id))
-        .min_by_key(key)
-        .or_else(|| rows.iter().min_by_key(key))
-        .map(|s| s.id)
+    let fewest = rows.iter().map(|s| days_apart(date, s.posted_date)).min()?;
+    let nearest = || {
+        rows.iter()
+            .filter(move |s| days_apart(date, s.posted_date) == fewest)
+            .map(|s| s.id)
+    };
+    nearest()
+        .filter(|id| !named.contains(id))
+        .min()
+        .or_else(|| nearest().min())
 }
 
 /// The id of the row with the lowest id, if any.
@@ -828,8 +836,8 @@ mod tests {
                 ask(2, "match.different_wording")
             ]
         );
-        // The nearest row is named first; the next question takes a row not yet named, even a
-        // farther one, so that each can be answered `Merged`.
+        // Only rows equally near count as one: a farther row is never named while a nearer one
+        // is a candidate, named before or not (2026-12-17, re-check, note 0016).
         let near_and_far = [
             elsewhere(1, &inc(24, -450, "BRASSFERN")),
             elsewhere(2, &inc(20, -450, "BRASSFERN")),
@@ -838,7 +846,43 @@ mod tests {
             run(&worded, &near_and_far),
             [
                 ask(1, "match.different_wording"),
-                ask(2, "match.different_wording")
+                ask(1, "match.different_wording")
+            ]
+        );
+    }
+
+    // Test added for the re-check of tasks 2.8 to 2.9b (2026-12-17, note 0016).
+
+    #[test]
+    fn an_earlier_question_never_sends_a_later_row_to_a_farther_candidate() {
+        // Another format's coffees of the 13th and the 16th; this file's 4.50 newspaper of the
+        // 13th, then its coffee of the 13th in other words.
+        let coffees = [
+            elsewhere(1, &inc(13, -450, "BRASSFERN COFFEE CO")),
+            elsewhere(2, &inc(16, -450, "BRASSFERN COFFEE CO")),
+        ];
+        let file = numbered(vec![
+            inc(13, -450, "PINDLEWICK NEWS"),
+            inc(13, -450, "BRASSFERN COFFEE CO PDX"),
+        ]);
+        assert_eq!(
+            run(&file, &coffees),
+            [
+                ask(1, "match.different_wording"),
+                ask(1, "match.several_candidates")
+            ]
+        );
+        // Among rows equally near, an unnamed one is still preferred.
+        let twins = [
+            elsewhere(1, &inc(13, -450, "BRASSFERN COFFEE CO")),
+            elsewhere(2, &inc(13, -450, "BRASSFERN COFFEE CO")),
+            elsewhere(3, &inc(16, -450, "BRASSFERN COFFEE CO")),
+        ];
+        assert_eq!(
+            run(&file, &twins),
+            [
+                ask(1, "match.different_wording"),
+                ask(2, "match.several_candidates")
             ]
         );
     }

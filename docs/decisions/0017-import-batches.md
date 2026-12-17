@@ -110,6 +110,11 @@
   - `transactions::lowest_free_ordinal` counts those ordinals as used, leaving
     out the raw records of the row it is asked for, so a new row never takes
     a pair a raw record already answers to.
+  - 2026-12-17, re-check of tasks 2.8 to 2.9b: an undo that puts a
+    fingerprint back now counts those aliases as holding the pair too, and
+    waits for the later batch whose raw record holds it (note 0018); putting
+    a row back beside an alias had let the next file merge one bank row into
+    two transactions.
 - **2026-12-17, review of task 2.9a. A `Merged` answer hands other questions
   its candidate.** Before the row is deleted, every other open item that
   named it as its candidate names the candidate instead, unless that item is
