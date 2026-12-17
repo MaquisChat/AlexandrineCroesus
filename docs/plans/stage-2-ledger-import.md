@@ -397,7 +397,7 @@ The file name of an import is deliberately not a column. `payee_id` and `item_id
 - Consumes: stage 0's generator as built: `rng::stream(label: &str) -> SplitMix64` with `below(n)`, `pick(&[T])`, `digits(count)`; `rng::canary(&mut SplitMix64) -> String`; `names::{Country, people, banks, merchants}`; `accounts::{us_account_number, fr_iban, card_ending}`; `tree::{GeneratedFile, generate}`; the `time` dependency it already has (note 0012), for dates and weekdays. No new dependency. The tests below look only at returned bytes.
 - Produces: `pub fn bank_files() -> Vec<(String, Vec<u8>)>` (path under `fixtures/`, bytes; sorted by path) and `pub fn rate_file() -> (String, Vec<u8>)`. Later tasks read the files and `fixtures/bank/expected.json`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 ```rust
 fn file(name: &str) -> Vec<u8> { bank_files().into_iter().find(|(path, _)| path == name).unwrap().1 }
 #[test] fn same_bytes_every_run_and_every_family_has_two_files_with_markers() {
@@ -413,8 +413,8 @@ fn file(name: &str) -> Vec<u8> { bank_files().into_iter().find(|(path, _)| path 
     assert!(file("bank/us-ofx2-bank-1.ofx").starts_with(b"<?xml")); assert!(file("bank/us-qif-1.qif").starts_with(b"!Type:Bank"));
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-fixturegen bank::` does not compile: `bank_files` is not defined.
-- [ ] **Step 3: Implement `bank_files()` and `rate_file()`.** Each of the nine families is one invented account; file 1 covers 2026-09-01 to 2026-09-30 and file 2 covers 2026-09-21 to 2026-10-20 (ten shared days). One scenario, drawn once per family from the seeded stream, feeds both files:
+- [x] **Step 2: Run and see them fail.** With `mod bank;` declared in `main.rs` and `bank/mod.rs` holding only these tests (under `use super::*;` and `use crate::rates::rate_file;`), `cargo test --locked -p croesus-fixturegen bank::` does not compile: `cannot find function bank_files in this scope`, and `unresolved import crate::rates` while `rates.rs` does not exist (Rust 1.97; corrected 2026-12-17, note 0014).
+- [x] **Step 3: Implement `bank_files()` and `rate_file()`.** Each of the nine families is one invented account; file 1 covers 2026-09-01 to 2026-09-30 and file 2 covers 2026-09-21 to 2026-10-20 (ten shared days). One scenario, drawn once per family from the seeded stream, feeds both files:
   - one purchase on every odd day from 2026-09-01 to 2026-10-19 (merchant from the country's name table; amount 1.00 to 199.99, in `fr-ofx-card` 1.00 to 49.99; no two rows of a family share an amount except the two cases below); in the French families the row dated 09-03 begins `ÉPICERIE`;
   - twins: two identical purchases on 2026-09-24; the weekly case: the same merchant and amount on 2026-09-28 and on 2026-10-02;
   - one income row of 2,400.00 on 2026-09-26, except in the three card families;
@@ -459,8 +459,8 @@ us-qif        !Type:Bank  then per row the lines  D09/03/2026  T-4.50  PBRASSFER
  "settlement": {"main": "fr-checking", "card": "fr-ofx-card", "date": "2026-09-30"}}
 ```
   `rate_file()` returns `rates/ecb-history-invented.csv`: first line `Date,USD,JPY,GBP,` (with the trailing comma), then one line per weekday from 2026-10-20 back to 2026-09-01, newest first, such as `2026-09-15,1.0850,161.20,0.8410,`; the USD value is exactly `1.0850` on 2026-09-15, within 1.0700 to 1.1000 elsewhere, and `N/A` on 2026-09-22. Add both functions' output to `tree::generate()`, which `write_tree` writes and the manifest lists. `GeneratedFile::path` becomes a `String` (it is `&'static str` today): `generate()` sorts with `sort_by(|a, b| a.path.cmp(&b.path))`, `manifest::generator_entries` takes `f.path.clone()`, `write_tree` joins `&f.path`, `generate()`'s two entries and `manifest.rs`'s tests build `path: "b.txt".into()`, and `tree.rs`'s tests compare `f.path.as_str()`. Dates come from `time::Date` (2026-09-01 is a Tuesday; `weekday()` confirms it).
-- [ ] **Step 4: Run and see them pass, then generate.** `cargo test --locked -p croesus-fixturegen bank::`, then `just fixtures` and `just fixtures-check` (prints nothing and exits 0).
-- [ ] **Step 5: Commit.** `git add crates/fixturegen fixtures docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Generate invented bank files in every format"`
+- [x] **Step 4: Run and see them pass, then generate.** `cargo test --locked -p croesus-fixturegen bank::`, then `just fixtures` and `just fixtures-check` (prints nothing and exits 0).
+- [x] **Step 5: Commit.** `git add crates/fixturegen fixtures docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Generate invented bank files in every format"`
 
 ### Task 2.4: CSV reader and profiles
 **Files:**

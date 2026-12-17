@@ -69,3 +69,67 @@ check digits run from 02 to 98, so `FR00` never passes. The routing number
 `000000000` and the card endings `0000` to `0009` are harmless rather than
 impossible. The generated README, the plans and the test name now say
 "harmless"; the generated values did not change.
+
+## 2026-12-17: invented bank files and the rate file (task 2.3)
+
+The generator also writes `bank/` (nine invented accounts with two files
+each, `expected.json` and seventeen broken files) and
+`rates/ecb-history-invented.csv`, as task 2.3 of
+`docs/plans/stage-2-ledger-import.md` describes. Choices the plan left open:
+
+- **Streams.** A family's two files are written from one scenario, so its
+  stream is per family, labelled `bank/<family>` (`bank/us-checking`, …),
+  not per file. The broken files and `expected.json` are built from the good
+  files and draw nothing; the rate file draws from a stream labelled with its
+  path. Adding a file or a family still changes no other family's bytes.
+- **Accounts.** `us-ofx2-bank` is a savings account (`ACCTTYPE` `SAVINGS`,
+  `"type": "savings"`), because `us-checking`'s transfer to it reads
+  `TRANSFER TO SAVINGS`. `fr-checking`'s `last4` comes from the IBAN in its
+  preamble, the one place that file carries an account number. The opening
+  balance of 10,000.00 also starts `us-checking`'s `Balance` column.
+- **The 09-03 row.** "Begins `ÉPICERIE`" is read as the French merchant
+  `Épicerie Vauclos` on 09-03 in the four French families; in `fr-checking`
+  the description starts with the card wording, as the plan's own example
+  line does (`CARTE X0004 02/09 ÉPICERIE VAUCLOS`).
+- **Wording.** `us-checking`: `POS DEBIT <MERCHANT> <8-digit reference>`.
+  `us-card`, OFX and QFX `NAME`, QIF `P`: the merchant in capitals, full
+  stops dropped (`BRASSFERN COFFEE CO`, as in the plan).
+  `fr-checking`: `CARTE X<card> <dd/mm of the purchase> <MERCHANT>`;
+  `fr-ofx-bank` adds `MEMO` `CARTE X<card>`. Income reads
+  `DIRECT DEPOSIT PAYROLL` in the US and `VIREMENT SALAIRE` in France. A
+  purchase's own date (`us-card`'s `Transaction Date`, OFX `DTUSER`, the
+  `dd/mm` in `fr-checking`) is the day before its posted date. `TRNTYPE` is
+  `DEBIT` for a purchase, `CREDIT` for French income, `DIRECTDEP` for US
+  income and `XFER` for the transfers, the wire and the settlement. QIF
+  purchases carry `MCARD <card>`, a four-digit `N` and an `L` category fixed
+  per US merchant; income carries `LSalary`.
+- **Markers.** A canary goes at the end of the row's `MEMO` where the row has
+  one (QIF purchases, `fr-ofx-bank`), otherwise at the end of its
+  description.
+- **OFX text.** `&` in a merchant name is written `&amp;` in both forms, so
+  the XML file is well formed and both forms carry the same text (task 2.5's
+  tokenizer replaces it). The QFX file's `ORG` is the first word of its drawn
+  bank, as `Larkmoor` is in the plan's example; the bank drawn is another
+  one from the same table.
+- **Amounts.** A purchase is drawn in whole cents in the plan's range and
+  drawn again when it repeats any amount of its family, the fixed rows
+  included. For `fr-checking` the card's running total after each of its
+  rows, from 09-01 and from 09-26, is also refused: that includes the plan's
+  day-by-day totals.
+- **Broken files.** `ofx-too-deep.ofx` counts `<OFX>`: 33 aggregates
+  (`<OFX>` and 32 `<NESTED>`) open before one leaf, one more than task 2.5's
+  `MAX_DEPTH`. `ofx-oversized-field.ofx` has 65,537 bytes in its first
+  `MEMO`, one more than `MAX_FIELD_BYTES`. `csv-extra-preamble.csv` adds
+  `Devise : EUR` and `Edité le : 01/10/2026` after the account line;
+  `csv-extra-footer.csv` adds `Fin du relevé`; `csv-unknown.csv` holds
+  `us-checking-1`'s rows as date, description and amount; `csv-other-currency.csv`
+  puts `USD` on the 09-03 row; the two QIF date files keep the first five
+  records of `us-qif-1` with new dates; `ofx-truncated.ofx` stops inside the
+  fifth row's `NAME`; the missing and the copied `FITID` are the second
+  row's.
+- **Rates.** On 2026-09-22 only the `USD` cell is `N/A`; `JPY` (155.00 to
+  165.00) and `GBP` (0.8300 to 0.8500) have values on every line.
+- **Line endings.** No `.gitattributes` is added. Nothing in this repository
+  or its setup scripts turns on line-ending conversion, so git keeps the
+  bytes as written (CRLF in `fr-checking` included); the manifest hashes and
+  `just fixtures-check` would show any conversion.

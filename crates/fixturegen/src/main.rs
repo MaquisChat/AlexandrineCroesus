@@ -1,6 +1,8 @@
 mod accounts;
+mod bank;
 mod manifest;
 mod names;
+mod rates;
 mod rng;
 mod tree;
 mod vault_fixture;

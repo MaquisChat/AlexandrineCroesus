@@ -77,6 +77,21 @@
   leaves nothing; the error codes that are not the triggers'; an overflowing
   split sum, a pair across two accounts and an upper-case `SETTLEMENT:`
   prefix in the invariant check.
+- **2026-12-17, task 2.3. The stage plan's expected failure text is
+  corrected** (task 2.3, step 2): with `mod bank;` declared and
+  `bank/mod.rs` holding only the tests under `use super::*;` and
+  `use crate::rates::rate_file;`, Rust 1.97 reports `cannot find function
+  bank_files in this scope` and `unresolved import crate::rates`, not only
+  that `bank_files` is not defined. Step 5's `git add` gains
+  `docs/decisions`, which holds this line and the generator's. The vault
+  module does not change and no dependency changed; the generator's own
+  choices for the bank files and the rate file are in note 0007. Tests added
+  beside the plan's: the Windows-1252 encoder and the amount forms; every
+  family keeps the scenario rules (unique ids, amounts shared only by the
+  twins and the weekly pair, the markers' days, the épicerie, income, the
+  settlement and the running totals it avoids); each file holds the rows the
+  scenario gives its period, as `expected.json` counts them; the rate file's
+  weekdays, its fixed day and its gap.
 
 ## Crates
 
@@ -184,3 +199,7 @@ Task 2.2: `crates/core/src/vault/db.rs` (the list of migrations), the new
 `crates/core/tests/vault_versions.rs`. A vault opened by this build is
 upgraded to database version 2, after the snapshot stage 1 takes before
 every upgrade. No dependency changed.
+
+Task 2.3: nothing here changes. The generator writes `fixtures/bank/` and
+`fixtures/rates/` (note 0007); `fixtures/manifest.json` lists them. No
+dependency changed.

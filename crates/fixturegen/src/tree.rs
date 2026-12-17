@@ -1,13 +1,15 @@
 use crate::accounts::{US_ROUTING_NUMBER, card_ending, fr_iban, us_account_number};
+use crate::bank::bank_files;
 use crate::manifest::{Entry, generator_entries, render_entries, sha256_hex};
 use crate::names::{Country, banks, merchants, people};
+use crate::rates::rate_file;
 use crate::rng::{canary, stream};
 use crate::vault_fixture::PASSPHRASE;
 use std::io;
 use std::path::Path;
 
 pub struct GeneratedFile {
-    pub path: &'static str,
+    pub path: String,
     pub bytes: Vec<u8>,
 }
 const README: &str = include_str!("readme.md");
@@ -51,15 +53,22 @@ fn sample_text() -> String {
 pub fn generate() -> Vec<GeneratedFile> {
     let mut files = vec![
         GeneratedFile {
-            path: "README.md",
+            path: "README.md".into(),
             bytes: readme().into_bytes(),
         },
         GeneratedFile {
-            path: "names/sample.txt",
+            path: "names/sample.txt".into(),
             bytes: sample_text().into_bytes(),
         },
     ];
-    files.sort_by_key(|f| f.path);
+    let (rates_path, rates_bytes) = rate_file();
+    files.extend(
+        bank_files()
+            .into_iter()
+            .chain([(rates_path, rates_bytes)])
+            .map(|(path, bytes)| GeneratedFile { path, bytes }),
+    );
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
 /// Every regular file at or under a `KEPT` path in `out`: its path below `out` with "/", the
@@ -117,7 +126,7 @@ fn collect_kept(out: &Path, below: String, entries: &mut Vec<Entry>) -> io::Resu
 pub fn write_tree(out: &Path) -> io::Result<()> {
     let files = generate();
     for f in &files {
-        let full = out.join(f.path);
+        let full = out.join(&f.path);
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -172,10 +181,24 @@ mod tests {
     }
     #[test]
     fn generated_files_are_in_path_order() {
+        let files = generate();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let mut sorted = paths.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(paths, sorted);
         assert_eq!(
-            generate().iter().map(|f| f.path).collect::<Vec<_>>(),
-            ["README.md", "names/sample.txt"]
+            paths
+                .iter()
+                .filter(|p| !p.starts_with("bank/"))
+                .collect::<Vec<_>>(),
+            [
+                &"README.md",
+                &"names/sample.txt",
+                &"rates/ecb-history-invented.csv"
+            ]
         );
+        assert_eq!(paths.iter().filter(|p| p.starts_with("bank/")).count(), 36);
     }
     /// The paths `manifest.json` lists, in its order.
     fn listed_paths(manifest: &str) -> Vec<&str> {
@@ -191,6 +214,7 @@ mod tests {
             KEPT.iter()
                 .all(|k| f.path != *k && !f.path.starts_with(&format!("{k}/")))
         }));
+        let generated: Vec<String> = generate().into_iter().map(|f| f.path).collect();
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path();
         std::fs::create_dir_all(out.join("vault-v1/vault")).unwrap();
@@ -200,16 +224,14 @@ mod tests {
         write_tree(out).unwrap();
         let manifest = std::fs::read_to_string(out.join("manifest.json")).unwrap();
         let paths = listed_paths(&manifest);
-        assert_eq!(
-            paths,
-            [
-                "README.md",
-                "names/sample.txt",
-                "vault-v1.recovery-key.txt",
-                "vault-v1/vault.json",
-                "vault-v1/vault/x.age"
-            ]
-        );
+        let mut expected: Vec<&str> = generated.iter().map(String::as_str).collect();
+        expected.extend([
+            "vault-v1.recovery-key.txt",
+            "vault-v1/vault.json",
+            "vault-v1/vault/x.age",
+        ]);
+        expected.sort_unstable();
+        assert_eq!(paths, expected);
         assert!(manifest.contains("    {\"path\": \"vault-v1/vault.json\", \"sha256\": \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", \"source\": \"vault-fixture\"},\n"));
         assert!(manifest.contains("    {\"path\": \"vault-v1/vault/x.age\", \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"source\": \"vault-fixture\"}\n"));
         assert_eq!(
@@ -232,10 +254,7 @@ mod tests {
         let bare = tempfile::tempdir().unwrap();
         write_tree(bare.path()).unwrap();
         let bare_manifest = std::fs::read_to_string(bare.path().join("manifest.json")).unwrap();
-        assert_eq!(
-            listed_paths(&bare_manifest),
-            ["README.md", "names/sample.txt"]
-        );
+        assert_eq!(listed_paths(&bare_manifest), generated);
     }
     #[test]
     fn readme_ends_with_exactly_one_line_feed() {

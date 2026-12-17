@@ -40,7 +40,7 @@ pub fn generator_entries(files: &[GeneratedFile]) -> Vec<Entry> {
     files
         .iter()
         .map(|f| Entry {
-            path: f.path.to_string(),
+            path: f.path.clone(),
             sha256: sha256_hex(&f.bytes),
             source: "generator",
         })
@@ -60,11 +60,11 @@ mod tests {
     fn manifest_lists_files_in_path_order_one_per_line() {
         let files = [
             GeneratedFile {
-                path: "b.txt",
+                path: "b.txt".into(),
                 bytes: b"abc".to_vec(),
             },
             GeneratedFile {
-                path: "a/x.txt",
+                path: "a/x.txt".into(),
                 bytes: Vec::new(),
             },
         ];
