@@ -307,7 +307,7 @@ fn build_database(
         Err(Error::UpgradeNeedsBackup)
     })?;
     db::write_identity(&conn, id, 1)?;
-    let document_key = documents::new_document_key();
+    let document_key = documents::new_document_key()?;
     conn.execute(
         "INSERT INTO secrets (name, value, updated_at) VALUES (?1, ?2, ?3)",
         (

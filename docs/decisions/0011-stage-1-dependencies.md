@@ -40,7 +40,8 @@
   `just audit` refuses; with it `p521` 0.14.1, a security fix younger than
   14 days. Documents stay X25519 files: `Identity::generate` is marked
   deprecated in favour of `age::pq`, and the one call carries
-  `#[allow(deprecated)]`.
+  `#[allow(deprecated)]`. (Since the stage 1 security review, finding F4,
+  nothing calls it: the core draws the key and writes its text; note 0010.)
 - **2026-12-16, task 1.11b. `just db-source-check`** compares the bundled
   database source with the upstream tag `v4.20.0` (commit
   `355d4db92d3404e71faa8088d071a71d767807f4`); result on the day it is run.

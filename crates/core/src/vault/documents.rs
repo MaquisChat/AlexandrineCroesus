@@ -15,7 +15,6 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::str::FromStr;
 
-use age::secrecy::ExposeSecret;
 use rusqlite::OptionalExtension;
 use rusqlite::types::ValueRef;
 use sha2::{Digest, Sha256};
@@ -25,7 +24,7 @@ use zeroize::Zeroizing;
 use super::db::{self, map_sqlite};
 use super::fault;
 use super::fsutil::{sync_dir, write_private_file};
-use super::secret::{random_array, to_hex};
+use super::secret::{SecretBytes, random_array, to_hex};
 use super::session::VaultSession;
 use crate::error::{Error, Result};
 use crate::settings::time_text;
@@ -380,15 +379,78 @@ pub(crate) fn open_document(
 }
 
 /// A new random document key: an `age` X25519 identity in its text form, 74 characters
-/// starting `AGE-SECRET-KEY-`. The text is copied from `age`'s wiped buffer into a wiped buffer
-/// of its exact size; the identity itself is wiped when it is dropped.
-// age 0.13.0 marks x25519::Identity::generate as deprecated in favour of age::pq; X25519 is
-// the format decided for this stage (docs/plans/stage-1-vault.md, decision 19).
-#[allow(deprecated)]
-pub(crate) fn new_document_key() -> Zeroizing<String> {
-    let identity = age::x25519::Identity::generate();
-    let text = identity.to_string();
-    Zeroizing::new(text.expose_secret().to_owned())
+/// starting `AGE-SECRET-KEY-`. Its 32 bytes are drawn by the core (`SecretBytes::random`), so a
+/// failing draw is `Error::Random`; `age`'s own `Identity::generate` panics instead (stage 1
+/// security review, finding F4).
+pub(crate) fn new_document_key() -> Result<Zeroizing<String>> {
+    Ok(document_key_text(&SecretBytes::<32>::random()?))
+}
+
+/// Bech32's human-readable part of an `age` X25519 identity, as the checksum covers it.
+const AGE_SECRET_KEY_HRP: &[u8] = b"age-secret-key-";
+/// What `age` writes before the key: that part in upper case, then the separator `1`.
+const AGE_SECRET_KEY_PREFIX: &str = "AGE-SECRET-KEY-1";
+/// Bech32's 32 characters (BIP 173), in upper case.
+const BECH32_UPPER: &[u8; 32] = b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
+/// The length of the text: the prefix, 52 characters of key, 6 of checksum.
+const DOCUMENT_KEY_LEN: usize = AGE_SECRET_KEY_PREFIX.len() + 52 + 6;
+
+/// `key` as `age` 0.13.0 writes an X25519 identity: Bech32 (BIP 173, without its length limit,
+/// as `age-core` has it) of the 32 bytes with the human-readable part `age-secret-key-`, all in
+/// upper case. Written straight into a wiped buffer of its final size, so it never moves; the
+/// 5-bit values are kept in a wiped buffer too.
+fn document_key_text(key: &SecretBytes<32>) -> Zeroizing<String> {
+    let key = key.expose();
+    // 256 bits, then four zero bits, as 52 values of 5 bits.
+    let mut values = Zeroizing::new([0u8; 52]);
+    for bit in 0..256 {
+        values[bit / 5] |= (key[bit / 8] >> (7 - bit % 8) & 1) << (4 - bit % 5);
+    }
+    let mut checksum = 1;
+    for &c in AGE_SECRET_KEY_HRP {
+        checksum = bech32_step(checksum, c >> 5);
+    }
+    checksum = bech32_step(checksum, 0);
+    for &c in AGE_SECRET_KEY_HRP {
+        checksum = bech32_step(checksum, c & 31);
+    }
+    for &v in values.iter() {
+        checksum = bech32_step(checksum, v);
+    }
+    for _ in 0..6 {
+        checksum = bech32_step(checksum, 0);
+    }
+    checksum ^= 1;
+    let mut text = Zeroizing::new(String::with_capacity(DOCUMENT_KEY_LEN));
+    text.push_str(AGE_SECRET_KEY_PREFIX);
+    for &v in values.iter() {
+        text.push(char::from(BECH32_UPPER[usize::from(v)]));
+    }
+    for i in (0..6).rev() {
+        text.push(char::from(
+            BECH32_UPPER[(checksum >> (5 * i) & 31) as usize],
+        ));
+    }
+    text
+}
+
+/// One step of Bech32's checksum (BIP 173, `bech32_polymod`) over the 5-bit value `v`.
+fn bech32_step(checksum: u32, v: u8) -> u32 {
+    const GENERATOR: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+    let top = checksum >> 25;
+    let mut next = (checksum & 0x01ff_ffff) << 5 ^ u32::from(v);
+    for (i, g) in GENERATOR.iter().enumerate() {
+        if top >> i & 1 == 1 {
+            next ^= g;
+        }
+    }
+    next
 }
 
 #[cfg(test)]
@@ -396,6 +458,8 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
+
+    use age::secrecy::ExposeSecret;
 
     use crate::error::Error;
     use crate::vault::secret::to_hex;
@@ -405,11 +469,36 @@ mod tests {
     // Not in the plan's list: pins the form the plan records ("seen with age 0.13.0").
     #[test]
     fn document_key_is_an_age_identity() {
-        let key = new_document_key();
+        let key = new_document_key().unwrap();
         assert_eq!(key.len(), 74);
         assert!(key.starts_with("AGE-SECRET-KEY-"));
-        assert!(age::x25519::Identity::from_str(&key).is_ok());
-        assert_ne!(*key, *new_document_key());
+        // age reads it and writes it back unchanged.
+        let identity = age::x25519::Identity::from_str(&key).unwrap();
+        assert_eq!(identity.to_string().expose_secret(), key.as_str());
+        assert_ne!(*key, *new_document_key().unwrap());
+    }
+
+    /// The document key is drawn by the core (so a failing draw is `Error::Random`, not a panic
+    /// inside `age`) and written as `age` writes an X25519 identity. Known answers from the
+    /// reference code of BIP 173, run on 2026-12-17 (stage 1 security review, finding F4).
+    #[test]
+    fn document_key_text_is_bech32_as_age_writes_it() {
+        for (first, text) in [
+            (
+                0x00,
+                "AGE-SECRET-KEY-1QQQSYQCYQ5RQWZQFPG9SCRGWPUGPZYSNZS23V9CCRYDPK8QARC0SWRYDWG",
+            ),
+            (
+                0xc0,
+                "AGE-SECRET-KEY-1CRQU9S7YCHRV0JXFET9UENWWELGDR5KN6N2AD47CM8DDHHXAMM0S2L2P3P",
+            ),
+        ] {
+            let key = document_key_text(&SecretBytes::from_array(seq::<32>(first)));
+            assert_eq!(key.as_str(), text);
+            assert_eq!(key.capacity(), 74);
+            let identity = age::x25519::Identity::from_str(&key).unwrap();
+            assert_eq!(identity.to_string().expose_secret(), text);
+        }
     }
 
     /// `root` of the test conventions (a path inside a new temporary folder that does not

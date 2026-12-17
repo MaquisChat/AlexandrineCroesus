@@ -613,7 +613,11 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   from the operating system through `UnwrapErr(SysRng)`, which panics if
   the randomness fails, where the core's own draws return
   `system.random_unavailable`; the plan's signature returns no `Result`, so
-  this is left for the review. Not run on a Mac: nothing new beyond the
+  this is left for the review. (Corrected by the stage 1 security review,
+  findings F4 and F12: `new_document_key` no longer calls `age` and returns
+  a `Result`, so neither the panic nor the `bech32` residue of this line
+  remains; see the dated line for F4 and F12.) Not run on a Mac: nothing
+  new beyond the
   locks and folder flushes of task 1.6a, which create and unlock now use.
 - 2026-12-16, task 1.6c: the plan's Step 2 named E0425 for all four missing
   names. Rust 1.97 gives E0425 for `recover_at` and `test_recovery_key`, "no
@@ -842,7 +846,8 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `UnwrapErr(SysRng)`, which panics if the operating system's randomness
   fails, so `put` can panic where the core's own draws return
   `system.random_unavailable` (as recorded for `Identity::generate` in
-  1.6b). The review decides.
+  1.6b). The review decides. (The stage 1 security review, finding F12:
+  this stays; see the dated line for F4 and F12.)
 - 2026-12-16, task 1.8a: the plan's Step 2 is right once the tests name the
   vault items they use. With `use crate::vault::*`, as the earlier test
   modules have it, `create` resolves to the vault's own `create` (E0061,
@@ -1791,3 +1796,35 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   them (for example by deriving the keys on a thread of their own whose
   stack is wiped before it ends) or has the owner accept them in plain
   words.
+- 2026-12-17, stage 1 security review, findings F4 and F12 (item 0;
+  minor): `age` draws randomness through `UnwrapErr(SysRng)`, which panics
+  if the operating system's randomness fails, where the core's own draws
+  return `system.random_unavailable`. Fixed where the core can do the
+  drawing: `new_document_key` now returns `Result`, draws the 32 bytes with
+  `SecretBytes::random` (at `create` and `rotate`, before anything is
+  staged) and writes them itself as `age` 0.13.0 writes an X25519 identity:
+  Bech32 (BIP 173, without its length limit, as `age-core` 0.13.0 has it in
+  `src/primitives.rs`) with the part `age-secret-key-`, in upper case, 74
+  characters, straight into a `Zeroizing<String>` of that size; `age` reads
+  that text when a document is sealed or opened, as before. With
+  `Identity::generate` go `Identity::to_string`, the growing buffer of
+  `bech32`'s `encode_lower` (the residue the line for 1.6b lists) and the
+  workspace's one `#[allow(deprecated)]` (plan item 10 now expects none).
+  New test `document_key_text_is_bech32_as_age_writes_it` (`documents.rs`):
+  known answers for `seq(0x00)` and `seq(0xc0)` from the reference code of
+  BIP 173 (run in Python that day), and `age` reads each and writes it back
+  unchanged, which `document_key_is_an_age_identity` now also checks of a
+  new key. Both failed to compile before: `new_document_key` returned no
+  `Result` (E0599, "no method named `unwrap` found for struct
+  `Zeroizing<std::string::String>`") and `document_key_text` did not exist
+  (E0425). What stays (F12): sealing a document draws the file key (`age`
+  0.13.0 `src/keys.rs` line 21), the nonce (`src/protocol.rs` line 32) and
+  the ephemeral key (`src/native/x25519.rs` line 234) the same way, and
+  `age::Encryptor` takes no source of randomness, so only `age` can change
+  it. `put` and the re-sealing in `rotate` can therefore still panic where
+  the core would return `system.random_unavailable`. Nothing is lost: `put`
+  seals before it writes a file or a row, and its transaction is rolled
+  back; a rotation cut short leaves `<root>.rotating`, which the repair
+  removes; `croesus`'s panic hook prints only a code location. It stays for
+  stage 1; task 3.2 in `docs/plan.md` decides how the app answers a panic
+  inside the core.

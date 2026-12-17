@@ -174,7 +174,7 @@ fn rebuild(
     next.kdf_salt = random_array()?;
     next.recovery_salt = random_array()?;
     let recovery_key = RecoveryKey::generate()?;
-    let document_key = documents::new_document_key();
+    let document_key = documents::new_document_key()?;
 
     create_private_dir(staged.root())?;
     create_private_dir(&staged.documents())?;
