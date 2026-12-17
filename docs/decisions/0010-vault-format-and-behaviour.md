@@ -1690,3 +1690,17 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   warning as the last line (they failed before: no such line);
   `restore_with_a_recovery_key_then_recover` (`backup.rs`) now shows the
   snapshot and the backup still opening with the key typed.
+- 2026-12-17, stage 1 security review, finding F23 (minor): when the
+  recovery that `croesus vault restore --recovery-key` runs after the
+  restore failed (another program took the vault, the restored database
+  could not be upgraded), the tool printed `vault restored` and then only
+  `error: <code>`, although the key typed still opened the restored vault
+  and `croesus vault recover` had still to be run. It now prints the line
+  `recovery not finished: …` (it ends `run croesus vault recover`) before
+  the error, and still exits 1. The core is unchanged: `RestoreReport`
+  already says `needs_recover`, and task 3.12 in `docs/plan.md` now asks
+  the app to say the same. New test
+  `a_recovery_that_fails_after_a_restore_says_it_is_not_finished`
+  (`vault_cli.rs`), which makes the recovery fail with a backup whose
+  database says no migration was applied; it failed before (only
+  `vault restored` on standard output).

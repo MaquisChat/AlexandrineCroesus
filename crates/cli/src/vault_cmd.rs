@@ -255,6 +255,11 @@ fn say(parts: &[&str]) -> Result<(), CliError> {
         })
 }
 
+/// What `restore --recovery-key` prints when the recovery that follows the restore fails: the
+/// key typed still opens the restored vault until `croesus vault recover` has run (added by the
+/// stage 1 security review, finding F23).
+const RECOVERY_NOT_FINISHED: &str = "recovery not finished: the vault is restored, but the recovery key you typed still opens it and its passphrase is the backup's; to set a new passphrase and recovery key, run croesus vault recover";
+
 /// "recovery key: <77 characters>".
 fn say_recovery_key(key: &RecoveryKey) -> Result<(), CliError> {
     let display = Zeroizing::new(key.to_display());
@@ -570,7 +575,8 @@ fn write_backup(common: &Common, to: &Path) -> Result<(), CliError> {
 /// so that the key typed opens nothing in the vault folder afterwards (docs/design.md section
 /// 9.2); the backup restored and the copy of the vault that was there still open with it, which
 /// `RECOVERY_WARNING` says (security review, findings F1 and F35). If it fails, the vault is
-/// restored and `croesus vault recover` finishes the change.
+/// restored, `RECOVERY_NOT_FINISHED` is printed before the error (added by the stage 1 security
+/// review, finding F23), and `croesus vault recover` finishes the change.
 fn restore(
     common: &Common,
     from: &Path,
@@ -604,8 +610,11 @@ fn restore(
             OffsetDateTime::now_utc(),
         )?;
         say_restored(&report)?;
-        if report.needs_recover {
-            finish_recovery(&paths, &key, &new)?;
+        if report.needs_recover
+            && let Err(e) = finish_recovery(&paths, &key, &new)
+        {
+            say(&[RECOVERY_NOT_FINISHED])?;
+            return Err(e);
         }
         Ok(())
     } else {

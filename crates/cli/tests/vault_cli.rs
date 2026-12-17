@@ -872,6 +872,65 @@ fn restore_with_the_recovery_key_recovers() {
     assert!(!d3.exists());
 }
 
+// Added by the stage 1 security review (finding F23): when the recovery after a restore with
+// the recovery key failed, only the error was printed, although the key typed still opened the
+// restored vault and `croesus vault recover` had still to be run.
+#[test]
+fn a_recovery_that_fails_after_a_restore_says_it_is_not_finished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("v");
+    let d2 = tmp.path().join("d2");
+    let key = new_vault(&dir);
+    // A backup whose database says no migration has been applied, over tables that exist: the
+    // restore accepts it, and the upgrade inside `recover` then fails.
+    let written = {
+        let _starting = no_program_starting();
+        let now = OffsetDateTime::now_utc();
+        let session = vault::unlock_at(&VaultPaths::new(&dir), &Passphrase::new(P1), now).unwrap();
+        session
+            .conn()
+            .execute_batch("PRAGMA user_version = 0")
+            .unwrap();
+        let info = backup::create(&session, &tmp.path().join("b"), now).unwrap();
+        session.lock();
+        info.path
+    };
+    let r = run(
+        &[
+            "vault",
+            "restore",
+            "--dir",
+            s(&d2),
+            "--from",
+            s(&written),
+            "--recovery-key",
+            "--passphrase-stdin",
+        ],
+        &[&key, P2],
+    );
+    assert_eq!(r.code, 1, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "vault restored");
+    assert!(
+        lines[1].starts_with("recovery not finished: ")
+            && lines[1].ends_with("run croesus vault recover"),
+        "{lines:?}"
+    );
+    assert!(r.err.starts_with("error: "), "{}", r.err);
+    let t = run(
+        &[
+            "vault",
+            "test-recovery",
+            "--passphrase-stdin",
+            "--dir",
+            s(&d2),
+        ],
+        &[&key],
+    );
+    assert!(t.out.starts_with("recovery key ok"), "{}", t.err);
+}
+
 #[test]
 fn relative_dir_works() {
     let tmp = tempfile::tempdir().unwrap();
