@@ -768,4 +768,81 @@ mod tests {
             Err(Error::HeaderDatabaseMismatch)
         ));
     }
+
+    /// What SQLite reads back for a word the header records (read in the bundled source,
+    /// `sqlcipher-src` 420.0.0 `sqlcipher/sqlcipher.c`, on 2026-12-17: `getSafetyLevel` and
+    /// `getTempStore`; `secure_delete`, `foreign_keys` and `cipher_memory_security` read back
+    /// 0 or 1). A word not listed here fails the test, so a new one comes with its number.
+    fn as_read_back(field: &str, word: &str) -> String {
+        let number = match (field, word) {
+            ("journal_mode", mode) => return mode.to_ascii_lowercase(),
+            ("synchronous", "OFF") | ("temp_store", "DEFAULT") => 0,
+            ("synchronous", "NORMAL") | ("temp_store", "FILE") => 1,
+            ("synchronous", "FULL") | ("temp_store", "MEMORY") => 2,
+            ("synchronous", "EXTRA") => 3,
+            ("secure_delete" | "foreign_keys" | "cipher_memory_security", "OFF") => 0,
+            ("secure_delete" | "foreign_keys" | "cipher_memory_security", "ON") => 1,
+            (
+                "synchronous"
+                | "temp_store"
+                | "secure_delete"
+                | "foreign_keys"
+                | "cipher_memory_security",
+                other,
+            ) => panic!("database.{field}: no number for {other}"),
+            (_, text) => return text.to_owned(),
+        };
+        number.to_string()
+    }
+
+    /// Settings `open` reads back that the header does not record: the level of SQLCipher's
+    /// messages is not a property of the file, and `cipher_use_hmac` is fixed by SQLCipher 4's
+    /// format (note 0010).
+    const NOT_RECORDED: &[&str] = &["cipher_log_level", "cipher_use_hmac"];
+
+    /// Every field of a new vault's `database` block is what its database reads back, and every
+    /// setting `open` reads back is in that block or in `NOT_RECORDED`. The header and `open`
+    /// keep separate lists; this ties them (stage 1 security review, finding F8).
+    #[test]
+    fn the_header_records_the_settings_the_database_reads_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("v");
+        let (s, _rk) = crate::vault::testkit::new_vault(&root);
+        let file: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(crate::vault::VaultPaths::new(&root).header()).unwrap(),
+        )
+        .unwrap();
+        let read = |name: &str| match s
+            .conn()
+            .query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, Value>(0))
+            .unwrap()
+        {
+            Value::Integer(n) => n.to_string(),
+            Value::Text(t) => t,
+            other => panic!("PRAGMA {name}: {other:?}"),
+        };
+        let block = file["database"].as_object().unwrap();
+        for (field, value) in block {
+            let recorded = match value {
+                serde_json::Value::String(t) => t.clone(),
+                serde_json::Value::Number(n) => n.to_string(),
+                other => panic!("database.{field}: {other}"),
+            };
+            assert_eq!(
+                read(field),
+                as_read_back(field, &recorded),
+                "database.{field}"
+            );
+        }
+        let read_back = TEXT_SETTINGS
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(INTEGER_SETTINGS.iter().map(|(name, _)| *name));
+        for name in read_back {
+            assert!(
+                block.contains_key(name) || NOT_RECORDED.contains(&name),
+                "{name} is read back by open but not recorded in the header"
+            );
+        }
+    }
 }

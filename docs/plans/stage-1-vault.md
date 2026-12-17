@@ -666,6 +666,10 @@ fn wrong_key_prints_nothing_to_standard_error() { /* make a database with key(7)
                 text("cipher_memory_security"), text("cipher_use_hmac"), text("journal_mode")], ["NONE", "4096", "HMAC_SHA512", "PBKDF2_HMAC_SHA512", "0", "1", "1", "delete"]);
     assert_eq!([int("temp_store"), int("secure_delete"), int("foreign_keys"), int("synchronous")], [2, 1, 1, 2]); verify_settings(&conn).unwrap();
     /* after PRAGMA synchronous = OFF on the same connection: verify_settings is Err(Error::Database { code: SETTING_DIFFERS }) */ }
+// Added by the security review, finding F8: the header's own constants and open's settings are separate lists, tied only here.
+#[test] fn the_header_records_the_settings_the_database_reads_back() { /* new_vault: each field of vault.json's "database" block equals PRAGMA <field> read back on s.conn()
+       (the words ON/OFF, FULL, MEMORY and the like turned into SQLite's numbers, journal_mode in lower case); every name in TEXT_SETTINGS and INTEGER_SETTINGS is in that block
+       or in NOT_RECORDED (cipher_log_level, and the settings SQLCipher 4's format fixes) */ }
 #[test] fn migration_0001_creates_exactly_five_tables() { /* after migrate(.., &MIGRATIONS[..1], ..): the names in sqlite_master where type='table' and name not like
        'sqlite_%', sorted, are ["documents","log","secrets","settings","vault_meta"]; an INSERT into log with rows '{"a":1}' fails */ }
 #[test] fn every_migration_file_is_listed_in_order() { /* the file names in crates/core/migrations/ (env!("CARGO_MANIFEST_DIR")), sorted, are

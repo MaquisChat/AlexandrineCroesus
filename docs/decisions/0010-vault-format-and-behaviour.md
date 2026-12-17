@@ -1828,3 +1828,20 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   removes; `croesus`'s panic hook prints only a code location. It stays for
   stage 1; task 3.2 in `docs/plan.md` decides how the app answers a panic
   inside the core.
+- 2026-12-17, stage 1 security review, finding F8 (item 6; minor; a test
+  gap, no wrong result): the header writes its `database` block from its
+  own constants (`header.rs`), and `db::open` sets and reads back its own
+  (`AFTER_KEY`, `TEXT_SETTINGS`, `INTEGER_SETTINGS`); no test compared the
+  two, so a setting changed in `db.rs` alone would have left every new
+  header recording the old value. New test
+  `the_header_records_the_settings_the_database_reads_back` (`db.rs`):
+  each field of a new vault's `database` block equals what its database
+  reads back (the words `ON`, `FULL`, `MEMORY` and the like turned into
+  SQLite's numbers, as read in the bundled source that day), and every
+  setting `open` reads back is in that block or in a list of those kept out
+  of it on purpose (`cipher_log_level`, which is about SQLCipher's messages,
+  not the file, and `cipher_use_hmac`). Checked against the finding's
+  mutation (`synchronous` set to `EXTRA` in `db.rs` and in its test, the
+  header left at `FULL`): the new test failed (`database.synchronous`,
+  left `"3"`, right `"2"`) and every other test passed. The code is
+  unchanged.
