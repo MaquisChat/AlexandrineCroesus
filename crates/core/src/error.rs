@@ -139,6 +139,16 @@ pub enum Error {
     AccountNotFound,
     #[error("ledger.transaction_not_found")]
     TransactionNotFound,
+    /// A file was to be imported into an account that is closed.
+    #[error("ledger.account_closed")]
+    AccountClosed,
+    /// No open review item has that id: there is none, or it has been answered.
+    #[error("review.not_found")]
+    ReviewNotFound,
+    /// The answer does not fit the review item: its kind does not take it, or the rows it names
+    /// no longer allow it.
+    #[error("review.resolution_not_allowed")]
+    ResolutionNotAllowed,
     /// The ledger rules do not hold; the report names the transactions by id only.
     #[error("ledger.invariant")]
     InvariantBroken(crate::ledger::InvariantReport),
@@ -216,6 +226,9 @@ impl Error {
             Error::DeferredCard => "ledger.deferred_card",
             Error::AccountNotFound => "ledger.account_not_found",
             Error::TransactionNotFound => "ledger.transaction_not_found",
+            Error::AccountClosed => "ledger.account_closed",
+            Error::ReviewNotFound => "review.not_found",
+            Error::ResolutionNotAllowed => "review.resolution_not_allowed",
             Error::InvariantBroken(_) => "ledger.invariant",
             Error::ProfileInvalid { .. } => "import.profile_invalid",
             Error::ImportFailed(failure) => failure.code,
@@ -372,6 +385,9 @@ mod tests {
             Error::DeferredCard,
             Error::AccountNotFound,
             Error::TransactionNotFound,
+            Error::AccountClosed,
+            Error::ReviewNotFound,
+            Error::ResolutionNotAllowed,
             Error::InvariantBroken(crate::ledger::InvariantReport::default()),
             Error::ProfileInvalid { field: "toml" },
             Error::ImportFailed(Box::new(crate::import::ImportFailure {
@@ -396,7 +412,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 51);
+        assert_eq!(codes.len(), 54);
     }
 
     #[test]

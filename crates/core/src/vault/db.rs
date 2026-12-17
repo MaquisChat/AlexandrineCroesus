@@ -47,6 +47,13 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "ledger",
         sql: include_str!("../../migrations/0002_ledger.sql"),
     },
+    // Stage 2, task 2.9a: raw records, the change rows undo reads, the review queue and saved
+    // mappings.
+    Migration {
+        number: 3,
+        name: "import",
+        sql: include_str!("../../migrations/0003_import.sql"),
+    },
 ];
 
 // `Error::Database` codes that SQLite does not give.

@@ -20,6 +20,8 @@ pub enum LogCode {
     KeysRotated,
     BackupWritten,
     DatabaseUpgraded,
+    /// A bank file was imported as one batch (stage 2, task 2.9a); the row is the batch's id.
+    ImportCommitted,
 }
 
 impl LogCode {
@@ -33,6 +35,7 @@ impl LogCode {
             LogCode::KeysRotated => "vault.keys_rotated",
             LogCode::BackupWritten => "backup.written",
             LogCode::DatabaseUpgraded => "database.upgraded",
+            LogCode::ImportCommitted => "import.committed",
         }
     }
 }
@@ -101,6 +104,7 @@ mod tests {
             LogCode::KeysRotated,
             LogCode::BackupWritten,
             LogCode::DatabaseUpgraded,
+            LogCode::ImportCommitted,
         ];
         assert_eq!(
             all.map(|c| c.as_str()),
@@ -112,6 +116,7 @@ mod tests {
                 "vault.keys_rotated",
                 "backup.written",
                 "database.upgraded",
+                "import.committed",
             ]
         );
     }

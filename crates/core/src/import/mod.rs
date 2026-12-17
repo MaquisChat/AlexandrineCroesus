@@ -5,6 +5,7 @@
 //! `ImportFailure`, which names the stage, the code, the profile, the row and the shape of each
 //! cell, and never a value from the file (docs/design.md section 9.9).
 
+pub mod batch;
 pub mod csv;
 pub mod detect;
 pub mod headings;

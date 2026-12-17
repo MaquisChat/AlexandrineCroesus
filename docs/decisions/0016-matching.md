@@ -29,7 +29,8 @@
     file (design 11.1 says they never merge). Task 2.9a's `resolve` is the
     place to refuse that answer, for example when the candidate already
     carries a raw record of the question's batch; its plan does not say so
-    yet, and is left to that task.
+    yet, and is left to that task. 2026-12-17, task 2.9a: done, for a raw
+    record of any one batch pointing at both rows (note 0017).
   - "Nearest" is the fewest days between posted dates, in either direction,
     then the lowest id; "within `loose_match_days`" includes the last day (7
     days apart is in, 8 is out). Where an exact layer finds several rows, the

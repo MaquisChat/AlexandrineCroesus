@@ -112,6 +112,17 @@
   the same refusal, not worked around. No answer from the owner yet, so the
   fallback above applies and the three stay in use; if one turns out to be
   archived, it is reconsidered with a note before stage 2 closes.
+- **2026-12-17, task 2.9a. The vault module changes in one place again**:
+  `crates/core/src/vault/db.rs` lists `Migration { number: 3, name:
+  "import" }` after `0002` in `MIGRATIONS`, and nothing else in `vault/`
+  changes. `crates/core/migrations/0003_import.sql` is the stage plan's
+  text, byte for byte (raw records, import change rows, the review queue
+  and saved mappings). The database version pinned in
+  `crates/core/tests/vault_versions.rs` is now 3. Stage 1's migration,
+  backup and rotation tests and `fixtures/vault-v1`'s upgrade run the new
+  file unchanged and pass. No library is added; the import code uses
+  `serde_json` (stage 1) to write raw records' fields. The builder's
+  choices for the batches and the review queue are in note 0017.
 
 ## Crates
 

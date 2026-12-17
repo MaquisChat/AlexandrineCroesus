@@ -2,6 +2,7 @@
 //! is `data/import-profiles/inv-fr-checking.toml`); the built-in ones are embedded at build
 //! time, and an owner-made mapping is stored in the vault in the same form (task 2.9a).
 
+use rusqlite::params;
 use serde::Deserialize;
 
 use super::detect::TextEncoding;
@@ -9,8 +10,9 @@ use super::numbers::{DecimalMark, GroupMark, NegativeStyle, NumberFormat};
 use super::sha256_hex;
 use crate::error::{Error, Result};
 use crate::ledger::Country;
+use crate::ledger::transactions::from_sqlite;
 use crate::money::Currency;
-use crate::time::DateFormat;
+use crate::time::{DateFormat, now_utc_text};
 
 /// How a profile recognises its heading row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +109,49 @@ pub fn built_in() -> Vec<Profile> {
         .collect();
     profiles.sort_by(|a, b| a.id.cmp(&b.id));
     profiles
+}
+
+/// How many hex characters of the heading fingerprint a mapping's id carries.
+const MAPPING_ID_HEX: usize = 12;
+
+/// Stores an owner-made mapping, a profile in the TOML form, so that the next file with its
+/// heading is read by it (stage 2 plan, decision 17). The text must read as a profile
+/// (`Profile::from_toml`); its id must be `mapping-` and the first 12 hex characters of its
+/// heading fingerprint (`import.profile_invalid` field `id`), so the id that diagnostics show is
+/// never text the owner typed; and the heading must not be a built-in profile's (field
+/// `heading`). The text is stored as given; a mapping for a heading already mapped replaces it.
+pub fn save_mapping(conn: &rusqlite::Connection, profile_toml: &str) -> Result<()> {
+    let profile = Profile::from_toml(profile_toml)?;
+    let fingerprint = profile.heading_fingerprint();
+    if profile.id != format!("mapping-{}", &fingerprint[..MAPPING_ID_HEX]) {
+        return Err(invalid("id"));
+    }
+    if built_in()
+        .iter()
+        .any(|built| built.heading_fingerprint() == fingerprint)
+    {
+        return Err(invalid("heading"));
+    }
+    conn.execute(
+        "INSERT INTO import_mappings (heading_fingerprint, profile_toml, created_at) \
+         VALUES (?1, ?2, ?3) \
+         ON CONFLICT (heading_fingerprint) DO UPDATE SET profile_toml = excluded.profile_toml",
+        params![fingerprint, profile_toml, now_utc_text()],
+    )
+    .map_err(from_sqlite)?;
+    Ok(())
+}
+
+/// Every stored mapping, in the order they were first saved.
+pub fn saved_mappings(conn: &rusqlite::Connection) -> Result<Vec<Profile>> {
+    let texts: Vec<String> = conn
+        .prepare("SELECT profile_toml FROM import_mappings ORDER BY id")
+        .map_err(from_sqlite)?
+        .query_map([], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    texts.iter().map(|text| Profile::from_toml(text)).collect()
 }
 
 /// The TOML form, as written. Every table refuses a key it does not know.

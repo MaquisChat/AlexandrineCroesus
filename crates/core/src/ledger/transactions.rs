@@ -1,11 +1,14 @@
 //! The only writer of transactions and splits (stage 2 plan, task 2.2).
 //!
 //! Every transaction has at least one split, and its splits add up to its amount (docs/design.md
-//! section 12). `insert` and `set_splits` check both before they write anything, and write
-//! inside a savepoint of the caller's database transaction, so a write that fails part way
-//! leaves that transaction as it was.
+//! section 12). `insert`, `set_splits` and `set_amount` check both before they write anything,
+//! and every write here happens inside a savepoint of the caller's database transaction, so a
+//! write that fails part way leaves that transaction as it was. The original description is
+//! never written after `insert` (the database refuses it too).
 
-use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeSet;
+
+use rusqlite::{OptionalExtension, ToSql, params};
 
 use super::{
     AccountId, BatchId, CategoryId, SourceKind, SplitId, Status, SystemCategory, TransactionId,
@@ -13,7 +16,7 @@ use super::{
 use crate::error::{Error, Result};
 use crate::money::checked_sum;
 use crate::time::date_to_text;
-use crate::vault::db::map_sqlite;
+use crate::vault::db::{NOT_SQLITE, map_sqlite};
 
 /// A transaction to write. `at` is the instant written as both `created_at` and `updated_at`,
 /// in the form of `time::now_utc_text`.
@@ -99,21 +102,136 @@ pub fn set_splits(
         .map_err(from_sqlite)?
         .ok_or(Error::TransactionNotFound)?;
     check_splits(amount, splits)?;
+    all_or_nothing(tx, || replace_splits(tx, id, splits))
+}
+
+/// Gives transaction `id` a new amount and, in the same step, `splits` in place of its own, as
+/// `set_splits` replaces them: the new splits get new ids, so an undo can put the old ones back
+/// by theirs (stage 2 plan, task 2.9b). Used when a pending row takes its posted version's
+/// amount (task 2.9a). A transaction that does not exist is `ledger.transaction_not_found`; the
+/// checks of `insert` apply against `amount_minor`, before anything is written.
+pub fn set_amount(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    amount_minor: i64,
+    splits: &[NewSplit],
+) -> Result<()> {
+    check_splits(amount_minor, splits)?;
     all_or_nothing(tx, || {
-        let old: Vec<SplitId> = tx
-            .prepare("SELECT id FROM splits WHERE transaction_id = ?1 ORDER BY id")
-            .map_err(from_sqlite)?
-            .query_map([id], |r| r.get(0))
-            .map_err(from_sqlite)?
-            .collect::<rusqlite::Result<_>>()
+        let changed = tx
+            .execute(
+                "UPDATE transactions SET amount_minor = ?2 WHERE id = ?1",
+                params![id, amount_minor],
+            )
             .map_err(from_sqlite)?;
-        insert_splits(tx, id, splits)?;
-        for split in old {
-            tx.execute("DELETE FROM splits WHERE id = ?1", [split])
-                .map_err(from_sqlite)?;
+        if changed == 0 {
+            return Err(Error::TransactionNotFound);
         }
-        Ok(())
+        replace_splits(tx, id, splits)
     })
+}
+
+/// A column of `transactions` that an import may write over a stored row when it merges into it
+/// (stage 2 plan, task 2.9a, step 6). Each is named as in the table and in
+/// `import_changes.field`. The original description, the amount (`set_amount`) and the splits
+/// are not among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Status,
+    PostedDate,
+    TransactionDate,
+    CleanedDescription,
+    SourceKind,
+    SourceId,
+    Fingerprint,
+    FingerprintOrdinal,
+    UpdatedAt,
+}
+
+impl Column {
+    /// The column's name in the table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Column::Status => "status",
+            Column::PostedDate => "posted_date",
+            Column::TransactionDate => "transaction_date",
+            Column::CleanedDescription => "cleaned_description",
+            Column::SourceKind => "source_kind",
+            Column::SourceId => "source_id",
+            Column::Fingerprint => "fingerprint",
+            Column::FingerprintOrdinal => "fingerprint_ordinal",
+            Column::UpdatedAt => "updated_at",
+        }
+    }
+}
+
+/// Writes each value into its column of transaction `id`, all in one statement, so a fingerprint
+/// and its ordinal change together under the table's unique index. No column: nothing is
+/// written. A transaction that does not exist is `ledger.transaction_not_found`; a value the
+/// table refuses is `database.failed`, and nothing is written.
+pub fn set_columns(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    values: &[(Column, &dyn ToSql)],
+) -> Result<()> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let assignments: Vec<String> = values
+        .iter()
+        .enumerate()
+        .map(|(i, (column, _))| format!("{} = ?{}", column.name(), i + 2))
+        .collect();
+    let sql = format!(
+        "UPDATE transactions SET {} WHERE id = ?1",
+        assignments.join(", ")
+    );
+    let mut bound: Vec<&dyn ToSql> = Vec::with_capacity(values.len() + 1);
+    bound.push(&id);
+    bound.extend(values.iter().map(|(_, value)| *value));
+    let changed = tx.execute(&sql, bound.as_slice()).map_err(from_sqlite)?;
+    if changed == 0 {
+        return Err(Error::TransactionNotFound);
+    }
+    Ok(())
+}
+
+/// Deletes transaction `id`; its splits go with it. A transaction that does not exist is
+/// `ledger.transaction_not_found`; one that is still another's transfer partner is refused by
+/// the database (`database.failed`).
+pub fn delete(tx: &rusqlite::Transaction<'_>, id: TransactionId) -> Result<()> {
+    let changed = tx
+        .execute("DELETE FROM transactions WHERE id = ?1", [id])
+        .map_err(from_sqlite)?;
+    if changed == 0 {
+        return Err(Error::TransactionNotFound);
+    }
+    Ok(())
+}
+
+/// The lowest fingerprint ordinal that no transaction of `account` with `fingerprint` uses,
+/// leaving `except` out: the ordinal a new row of that fingerprint is stored with, and the one a
+/// row that takes the fingerprint moves to (stage 2 plan, decision 14).
+pub fn lowest_free_ordinal(
+    conn: &rusqlite::Connection,
+    account: AccountId,
+    fingerprint: &str,
+    except: Option<TransactionId>,
+) -> Result<u32> {
+    let used: BTreeSet<u32> = conn
+        .prepare_cached(
+            "SELECT fingerprint_ordinal FROM transactions \
+             WHERE account_id = ?1 AND fingerprint = ?2 AND id IS NOT ?3",
+        )
+        .map_err(from_sqlite)?
+        .query_map(params![account, fingerprint, except], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    // Every ordinal taken would need more rows than a database holds; it is not from SQLite.
+    (0..=u32::MAX)
+        .find(|ordinal| !used.contains(ordinal))
+        .ok_or(Error::Database { code: NOT_SQLITE })
 }
 
 /// The id of a system category, found by its `system_key`.
@@ -152,6 +270,27 @@ fn check_splits(amount_minor: i64, splits: &[NewSplit]) -> Result<()> {
     }
     if checked_sum(splits.iter().map(|s| s.amount_minor))? != amount_minor {
         return Err(Error::SplitSum);
+    }
+    Ok(())
+}
+
+/// Writes `splits` for transaction `id`, then deletes the splits it had before.
+fn replace_splits(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    splits: &[NewSplit],
+) -> Result<()> {
+    let old: Vec<SplitId> = tx
+        .prepare("SELECT id FROM splits WHERE transaction_id = ?1 ORDER BY id")
+        .map_err(from_sqlite)?
+        .query_map([id], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    insert_splits(tx, id, splits)?;
+    for split in old {
+        tx.execute("DELETE FROM splits WHERE id = ?1", [split])
+            .map_err(from_sqlite)?;
     }
     Ok(())
 }
@@ -345,6 +484,116 @@ mod tests {
             "money.overflow"
         );
         assert_eq!(count(&tx, "SELECT count(*) FROM transactions"), 0);
+    }
+
+    // Added for task 2.9a: what a merge writes. A fingerprint and its ordinal change in one
+    // statement under the unique index; a new amount replaces the splits, which get new ids; a
+    // row that does not exist is named; a deleted row takes its splits with it.
+    #[test]
+    fn columns_amounts_ordinals_and_deletion() {
+        let (_dir, mut conn) = up_to_date_conn();
+        let a = with_account(&conn);
+        let tx = conn.transaction().unwrap();
+        let t1 = insert(&tx, &new(a, -1234, "f1"), &[split(1, -1234)]).unwrap();
+        let t2 = insert(&tx, &new(a, -500, "f2"), &[split(1, -500)]).unwrap();
+        assert_eq!(lowest_free_ordinal(&tx, a, "f1", None).unwrap(), 1);
+        assert_eq!(lowest_free_ordinal(&tx, a, "f1", Some(t1)).unwrap(), 0);
+        assert_eq!(lowest_free_ordinal(&tx, a, "f9", None).unwrap(), 0);
+
+        // f1 with ordinal 0 is taken: the two columns must move together.
+        let (print, ordinal, status) = ("f1".to_string(), 1i64, Status::Pending);
+        set_columns(
+            &tx,
+            t2,
+            &[
+                (Column::Fingerprint, &print),
+                (Column::FingerprintOrdinal, &ordinal),
+                (Column::Status, &status),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            count(
+                &tx,
+                "SELECT count(*) FROM transactions WHERE fingerprint = 'f1' AND fingerprint_ordinal = 1 AND status = 'pending'"
+            ),
+            1
+        );
+        assert_eq!(lowest_free_ordinal(&tx, a, "f1", None).unwrap(), 2);
+        set_columns(&tx, t2, &[]).unwrap();
+        assert_eq!(
+            set_columns(&tx, TransactionId(42), &[(Column::Status, &status)])
+                .unwrap_err()
+                .code(),
+            "ledger.transaction_not_found"
+        );
+
+        let old_split = count(&tx, "SELECT id FROM splits WHERE transaction_id = 2");
+        assert_eq!(
+            set_amount(&tx, t2, -450, &[split(1, -500)])
+                .unwrap_err()
+                .code(),
+            "ledger.split_sum"
+        );
+        assert_eq!(
+            set_amount(&tx, TransactionId(42), -450, &[split(1, -450)])
+                .unwrap_err()
+                .code(),
+            "ledger.transaction_not_found"
+        );
+        assert_eq!(
+            count(&tx, "SELECT amount_minor FROM transactions WHERE id = 2"),
+            -500
+        );
+        set_amount(&tx, t2, -450, &[split(1, -450)]).unwrap();
+        assert_eq!(
+            count(&tx, "SELECT amount_minor FROM transactions WHERE id = 2"),
+            -450
+        );
+        assert_eq!(
+            count(
+                &tx,
+                &format!(
+                    "SELECT count(*) FROM splits WHERE transaction_id = 2 AND amount_minor = -450 AND id != {old_split}"
+                )
+            ),
+            1
+        );
+
+        delete(&tx, t1).unwrap();
+        assert_eq!(
+            count(&tx, "SELECT count(*) FROM splits WHERE transaction_id = 1"),
+            0
+        );
+        assert_eq!(
+            delete(&tx, t1).unwrap_err().code(),
+            "ledger.transaction_not_found"
+        );
+        assert_eq!(
+            [
+                Column::Status,
+                Column::PostedDate,
+                Column::TransactionDate,
+                Column::CleanedDescription,
+                Column::SourceKind,
+                Column::SourceId,
+                Column::Fingerprint,
+                Column::FingerprintOrdinal,
+                Column::UpdatedAt
+            ]
+            .map(Column::name),
+            [
+                "status",
+                "posted_date",
+                "transaction_date",
+                "cleaned_description",
+                "source_kind",
+                "source_id",
+                "fingerprint",
+                "fingerprint_ordinal",
+                "updated_at"
+            ]
+        );
     }
 
     #[test]

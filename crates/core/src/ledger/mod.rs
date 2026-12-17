@@ -1,9 +1,10 @@
 //! The ledger: institutions, accounts, transactions and their splits, and the rules between
 //! them (docs/design.md section 12; docs/plan.md section 5.5; stage 2 plan, task 2.2).
 //!
-//! `transactions` is the only code that writes transactions and splits. The database refuses
-//! three changes itself (its triggers, migration `0002`): a changed original description, a
-//! split moved to another transaction, and the deletion of a transaction's last split.
+//! `transactions` is the only code that writes transactions and splits; `review` holds the review
+//! queue (task 2.9a). The database refuses three changes itself (its triggers, migration
+//! `0002`): a changed original description, a split moved to another transaction, and the
+//! deletion of a transaction's last split.
 //! `check_invariants` looks for what the database cannot refuse alone. Every `rusqlite` error in
 //! the ledger goes through `transactions::from_sqlite`.
 
@@ -78,19 +79,26 @@ macro_rules! stored_text {
             }
         }
 
-        impl ToSql for $name {
-            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-                Ok(ToSqlOutput::from(self.as_str()))
+        // Full paths, so that a child module (`review`) can use the macro with no imports.
+        impl ::rusqlite::types::ToSql for $name {
+            fn to_sql(&self) -> ::rusqlite::Result<::rusqlite::types::ToSqlOutput<'_>> {
+                Ok(::rusqlite::types::ToSqlOutput::from(self.as_str()))
             }
         }
 
-        impl FromSql for $name {
-            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-                $name::from_stored(value.as_str()?).ok_or(FromSqlError::InvalidType)
+        impl ::rusqlite::types::FromSql for $name {
+            fn column_result(
+                value: ::rusqlite::types::ValueRef<'_>,
+            ) -> ::rusqlite::types::FromSqlResult<Self> {
+                $name::from_stored(value.as_str()?)
+                    .ok_or(::rusqlite::types::FromSqlError::InvalidType)
             }
         }
     };
 }
+
+// Declared after `stored_text!`, which it uses.
+pub mod review;
 
 /// A currency is stored as its ISO 4217 code, `"USD"` or `"EUR"`; any other text reads as
 /// `FromSqlError::InvalidType`.
