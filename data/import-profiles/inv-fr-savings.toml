@@ -1,0 +1,25 @@
+# The form is explained in inv-fr-checking.toml; column numbers start at 0.
+id = "inv-fr-savings"
+name = "Invented French savings account"
+country = "FR"
+encoding = "auto"
+separator = ";"
+quote = "\""
+heading = ["Date", "Référence", "Libellé", "Montant", "Devise"]
+skip_above = 0
+skip_below = 0
+stable_ids = true
+source_id_column = 1
+[date]
+column = 0
+format = "DD/MM/YYYY"
+[description]
+columns = [2]
+[amount]
+kind = "signed"
+column = 3
+decimal_mark = ","
+grouping = ["space", "nbsp", "narrow-nbsp"]
+negative = ["leading-minus"]
+[currency]
+column = 4

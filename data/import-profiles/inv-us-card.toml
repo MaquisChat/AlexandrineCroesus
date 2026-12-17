@@ -1,0 +1,25 @@
+# The form is explained in inv-fr-checking.toml; column numbers start at 0.
+id = "inv-us-card"
+name = "Invented US credit card"
+country = "US"
+encoding = "utf-8"
+separator = ","
+quote = "\""
+heading = ["Transaction Date", "Posted Date", "Description", "Amount"]
+skip_above = 0
+skip_below = 0
+stable_ids = false
+[date]
+column = 1
+format = "MM/DD/YYYY"
+transaction_column = 0
+[description]
+columns = [2]
+[amount]
+kind = "inverted"
+column = 3
+decimal_mark = "."
+grouping = [","]
+negative = ["leading-minus"]
+[currency]
+fixed = "USD"

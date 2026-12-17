@@ -142,6 +142,14 @@ pub enum Error {
     /// The ledger rules do not hold; the report names the transactions by id only.
     #[error("ledger.invariant")]
     InvariantBroken(crate::ledger::InvariantReport),
+    /// An import profile that cannot be used; `field` names the first bad field, `toml` when
+    /// the text itself is refused. The library's message is dropped: it may quote the text.
+    #[error("import.profile_invalid field={field}")]
+    ProfileInvalid { field: &'static str },
+    /// A bank file that is refused as a whole. The failure carries its code, the stage, the
+    /// profile's id, the row number and the shape of each cell: never a value from the file.
+    #[error("{code} stage={stage}", code = .0.code, stage = .0.stage)]
+    ImportFailed(Box<crate::import::ImportFailure>),
     /// The operating system's randomness failed.
     #[error("system.random_unavailable")]
     Random,
@@ -209,10 +217,23 @@ impl Error {
             Error::AccountNotFound => "ledger.account_not_found",
             Error::TransactionNotFound => "ledger.transaction_not_found",
             Error::InvariantBroken(_) => "ledger.invariant",
+            Error::ProfileInvalid { .. } => "import.profile_invalid",
+            Error::ImportFailed(failure) => failure.code,
             Error::Random => "system.random_unavailable",
             Error::Database { .. } => "database.failed",
             Error::Io { .. } => "io.failed",
             Error::InjectedFault { .. } => "test.injected_fault",
+        }
+    }
+}
+
+impl Error {
+    /// What an import failure says about the file, for the safe diagnostic; `None` for any
+    /// other error.
+    pub fn import_failure(&self) -> Option<&crate::import::ImportFailure> {
+        match self {
+            Error::ImportFailed(failure) => Some(failure),
+            _ => None,
         }
     }
 }
@@ -234,6 +255,35 @@ mod tests {
     #[test]
     fn display_is_code_and_field_names_only() {
         assert_eq!(Error::WrongPassphrase.to_string(), "vault.wrong_passphrase");
+        // Stage 2, task 2.4: an import failure prints its code and stage, never the profile,
+        // the row or the shapes it carries.
+        let import = Error::ImportFailed(Box::new(crate::import::ImportFailure {
+            stage: "csv.rows",
+            code: "import.csv.date",
+            profile_id: Some("inv-us-checking".to_string()),
+            row: Some(7),
+            fields: vec![crate::import::FieldShape {
+                index: 0,
+                kind: crate::import::FieldKind::Date,
+                shape: "dd/dd/dddd".to_string(),
+            }],
+        }));
+        assert_eq!(
+            (import.code(), import.to_string()),
+            (
+                "import.csv.date",
+                "import.csv.date stage=csv.rows".to_string()
+            )
+        );
+        assert_eq!(import.import_failure().unwrap().row, Some(7));
+        assert!(Error::WrongPassphrase.import_failure().is_none());
+        assert_eq!(
+            Error::ProfileInvalid {
+                field: "amount.kind"
+            }
+            .to_string(),
+            "import.profile_invalid field=amount.kind"
+        );
         // Added by the stage 1 security review (finding F18, reopened): no field, so that no
         // name of the owner's files can reach the text.
         assert_eq!(
@@ -323,6 +373,14 @@ mod tests {
             Error::AccountNotFound,
             Error::TransactionNotFound,
             Error::InvariantBroken(crate::ledger::InvariantReport::default()),
+            Error::ProfileInvalid { field: "toml" },
+            Error::ImportFailed(Box::new(crate::import::ImportFailure {
+                stage: "file.size",
+                code: "import.too_large",
+                profile_id: None,
+                row: None,
+                fields: Vec::new(),
+            })),
             Error::Random,
             Error::Database { code: -1 },
             Error::Io {
@@ -338,7 +396,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 49);
+        assert_eq!(codes.len(), 51);
     }
 
     #[test]

@@ -1,0 +1,27 @@
+id = "inv-fr-checking"                # lower-case letters, digits and dashes
+name = "Invented French current account"
+country = "FR"                        # "US" | "FR"
+encoding = "windows-1252"             # "auto" | "utf-8" | "windows-1252"
+separator = ";"                       # "auto" | "," | ";" | "\t" | "|"
+quote = "\""
+heading = ["Date", "Libellé", "Débit", "Crédit"]   # or heading_fingerprint = "<64 hex characters>"; exactly one of the two
+skip_above = 3                        # lines the layout has above the heading row; default 0
+skip_below = 1                        # footer lines after the last row; default 0
+stable_ids = false                    # default false
+# source_id_column = 1                # optional
+# balance_column = 3                  # optional
+[date]
+column = 0
+format = "DD/MM/YYYY"                 # a DateFormat name from task 2.1
+# transaction_column = 1              # optional
+[description]
+columns = [1]                         # joined with one space
+[amount]
+kind = "debit_credit"                 # "signed" | "inverted" | "debit_credit"
+debit_column = 2                      # debit_credit only; "signed" and "inverted" take column = N instead
+credit_column = 3
+decimal_mark = ","                    # "." | ","
+grouping = ["space", "nbsp", "narrow-nbsp"]   # any of "space", "nbsp", "narrow-nbsp", "apostrophe", ".", ","
+negative = ["leading-minus"]          # any of "leading-minus", "unicode-minus", "trailing-minus", "parentheses"
+[currency]
+fixed = "EUR"                         # or column = N

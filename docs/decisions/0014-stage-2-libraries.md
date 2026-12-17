@@ -106,6 +106,12 @@
   as a dated line; an archived repository means its crate is reconsidered,
   with a note, before task 2.4 (`csv`, `encoding_rs`, `toml`) or task 2.13
   (`tar`) relies on it.
+- **2026-12-17, task 2.4. The archived check is still open as task 2.4
+  starts to rely on `csv`, `encoding_rs` and `toml`.** Asked once more
+  through GitHub's interface for programs for the first three repositories:
+  the same refusal, not worked around. No answer from the owner yet, so the
+  fallback above applies and the three stay in use; if one turns out to be
+  archived, it is reconsidered with a note before stage 2 closes.
 
 ## Crates
 

@@ -1,0 +1,25 @@
+# The form is explained in inv-fr-checking.toml; column numbers start at 0.
+id = "inv-us-checking"
+name = "Invented US checking account"
+country = "US"
+encoding = "utf-8"
+separator = ","
+quote = "\""
+heading = ["Date", "Description", "Amount", "Balance"]
+skip_above = 0
+skip_below = 0
+stable_ids = false
+balance_column = 3
+[date]
+column = 0
+format = "MM/DD/YYYY"
+[description]
+columns = [1]
+[amount]
+kind = "signed"
+column = 2
+decimal_mark = "."
+grouping = [","]
+negative = ["leading-minus"]
+[currency]
+fixed = "USD"

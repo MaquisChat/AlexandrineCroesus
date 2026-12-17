@@ -141,3 +141,29 @@ pub fn bare_transaction(conn: &rusqlite::Connection, account: AccountId) -> Tran
     .unwrap();
     TransactionId(conn.last_insert_rowid())
 }
+
+/// The bytes of `<repository>/fixtures/<relative>`.
+pub fn fixture(relative: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(relative);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {relative}: {e}"))
+}
+
+/// `fixtures/bank/expected.json`, as the generator wrote it.
+pub fn expected() -> serde_json::Value {
+    serde_json::from_slice(&fixture("bank/expected.json")).unwrap()
+}
+
+/// The number of rows `expected.json` gives the bank file `file` (a name under `fixtures/bank/`),
+/// from the account whose `files` lists it and the `rows` beside them.
+pub fn expected_rows(file: &str) -> usize {
+    let expected = expected();
+    for account in expected["accounts"].as_array().unwrap() {
+        let files = account["files"].as_array().unwrap();
+        if let Some(i) = files.iter().position(|name| name == file) {
+            return usize::try_from(account["rows"][i].as_u64().unwrap()).unwrap();
+        }
+    }
+    panic!("{file} is not in expected.json")
+}

@@ -1,0 +1,187 @@
+//! The file readers (docs/plans/stage-2-ledger-import.md, tasks 2.4 to 2.6), on the invented
+//! bank files under `fixtures/bank/`.
+
+mod support;
+use support::*;
+
+use croesus_core::error::Result;
+use croesus_core::import::csv::{CsvOutcome, read_csv};
+use croesus_core::import::headings::Role;
+use croesus_core::import::profile::built_in;
+use croesus_core::import::{ParsedRow, ReadFile, RowReading};
+use croesus_core::money::Currency;
+
+fn read(file: &str, currency: Currency) -> Result<CsvOutcome> {
+    read_csv(&fixture(file), &built_in(), currency)
+}
+
+fn rows(file: &str, currency: Currency) -> ReadFile {
+    match read(file, currency).unwrap() {
+        CsvOutcome::Read(r) => r,
+        CsvOutcome::NeedsMapping(_) => panic!("no profile matched {file}"),
+    }
+}
+
+fn parsed(r: &ReadFile) -> Vec<&ParsedRow> {
+    r.rows
+        .iter()
+        .filter_map(|row| match row {
+            RowReading::Parsed(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn four_invented_layouts_read_every_row_with_the_profiles_signs() {
+    for (file, profile, currency) in [
+        ("bank/us-checking-1.csv", "inv-us-checking", Currency::Usd),
+        ("bank/us-card-1.csv", "inv-us-card", Currency::Usd),
+        ("bank/fr-checking-1.csv", "inv-fr-checking", Currency::Eur),
+        ("bank/fr-savings-1.csv", "inv-fr-savings", Currency::Eur),
+    ] {
+        let r = rows(file, currency);
+        assert_eq!(r.profile_id, profile);
+        assert_eq!(r.raw.len(), r.rows.len());
+        assert_eq!(
+            parsed(&r).len(),
+            expected_rows(file.trim_start_matches("bank/"))
+        );
+    }
+    let fr = rows("bank/fr-checking-1.csv", Currency::Eur);
+    // Crédit column.
+    assert!(
+        parsed(&fr)
+            .iter()
+            .any(|p| p.posted_date == ymd(2026, 9, 17) && p.amount_minor == 100000)
+    );
+    // Débit column.
+    assert!(
+        parsed(&fr)
+            .iter()
+            .filter(|p| p.posted_date == ymd(2026, 9, 3))
+            .all(|p| p.amount_minor < 0)
+    );
+    // Inverted column.
+    assert!(
+        parsed(&rows("bank/us-card-1.csv", Currency::Usd))
+            .iter()
+            .filter(|p| p.posted_date == ymd(2026, 9, 24))
+            .all(|p| p.amount_minor < 0)
+    );
+    // "-1,085.00" in quotes.
+    assert!(
+        parsed(&rows("bank/us-checking-1.csv", Currency::Usd))
+            .iter()
+            .any(|p| p.posted_date == ymd(2026, 9, 15) && p.amount_minor == -108500)
+    );
+}
+
+#[test]
+fn byte_order_mark_is_skipped() {
+    let r = rows("bank/fr-savings-1.csv", Currency::Eur);
+    assert_eq!(r.raw[0].fields[0].0, "Date");
+    assert!(r.stable_ids);
+    assert!(parsed(&r).iter().all(|p| p.source_id.is_some()));
+    assert!(parsed(&r).iter().any(|p| p.amount_minor == 240000));
+}
+
+#[test]
+fn utf8_file_for_a_1252_profile_gets_a_mapping_proposal() {
+    assert!(matches!(
+        read("bank/broken/csv-utf8-not-1252.csv", Currency::Eur).unwrap(),
+        CsvOutcome::NeedsMapping(_)
+    ));
+}
+
+#[test]
+fn reordered_columns_get_a_mapping_proposal_with_roles() {
+    let CsvOutcome::NeedsMapping(p) =
+        read("bank/broken/csv-columns-reordered.csv", Currency::Usd).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((p.heading_row, p.separator), (Some(1), Some(',')));
+    assert_eq!(
+        p.columns.iter().map(|c| c.role).collect::<Vec<_>>(),
+        [Role::Date, Role::Amount, Role::Description, Role::Balance]
+    );
+    assert!(p.columns.iter().all(|c| c.evidence == "heading"));
+}
+
+#[test]
+fn headingless_file_gets_a_proposal_from_shapes() {
+    let CsvOutcome::NeedsMapping(p) = read("bank/broken/csv-unknown.csv", Currency::Usd).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((p.heading_row, p.separator), (None, Some('\t')));
+    assert_eq!(
+        p.columns.iter().map(|c| c.role).collect::<Vec<_>>(),
+        [Role::Date, Role::Description, Role::Amount]
+    );
+    assert!(
+        p.columns
+            .iter()
+            .all(|c| c.evidence == "shape" && c.heading.is_none())
+    );
+}
+
+#[test]
+fn extra_preamble_lines_still_find_the_heading() {
+    assert_eq!(
+        parsed(&rows("bank/broken/csv-extra-preamble.csv", Currency::Eur)).len(),
+        expected_rows("fr-checking-1.csv")
+    );
+}
+
+#[test]
+fn extra_footer_line_fails_the_whole_file() {
+    let err = read("bank/broken/csv-extra-footer.csv", Currency::Eur)
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), "import.csv.column_count");
+    let failure = err.import_failure().unwrap();
+    assert_eq!(
+        (failure.stage, failure.profile_id.as_deref()),
+        ("csv.rows", Some("inv-fr-checking"))
+    );
+    assert!(failure.row.is_some());
+}
+
+#[test]
+fn day_first_dates_under_a_month_first_profile_fail_the_whole_file() {
+    assert_eq!(
+        read("bank/broken/csv-day-first.csv", Currency::Usd)
+            .err()
+            .unwrap()
+            .code(),
+        "import.csv.date"
+    );
+}
+
+#[test]
+fn amount_in_another_currency_goes_to_review() {
+    let r = rows("bank/broken/csv-other-currency.csv", Currency::Eur);
+    assert_eq!(
+        r.rows
+            .iter()
+            .filter(|row| matches!(
+                row,
+                RowReading::NeedsReview {
+                    reason: "amount.other_currency",
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    // A fixed currency is judged once, for the whole file.
+    assert_eq!(
+        read("bank/us-checking-1.csv", Currency::Eur)
+            .err()
+            .unwrap()
+            .code(),
+        "import.csv.currency"
+    );
+}
