@@ -293,8 +293,9 @@ const VAULT_FILES: [&str; 9] = [
     FINDER_FILE,
 ];
 
-/// The file the Mac's Finder leaves in a folder it has shown (one of `IGNORED`).
-const FINDER_FILE: &str = ".DS_Store";
+/// The file the Mac's Finder leaves in a folder it has shown (one of `IGNORED`). A backup may
+/// hold it too (`backup::holds_only_listed`).
+pub(crate) const FINDER_FILE: &str = ".DS_Store";
 
 /// Whether `folder` holds nothing but what a vault folder, a staged folder, a backup or a whole
 /// copy holds: the regular files `VAULT_FILES`, and a folder `vault` holding only regular files

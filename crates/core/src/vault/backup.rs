@@ -655,8 +655,9 @@ fn build_staged(backup: &Path, manifest: &Manifest, paths: &VaultPaths) -> Resul
 /// (`BackupInvalid { reason: "name" }`); it must be a folder (a link is not followed;
 /// `"manifest"`). Then, for a `CopyKind::Backup`: its `manifest.json` is a regular file that
 /// passes `Manifest::from_json` (`"manifest"`) and names this session's vault
-/// (`BackupOtherVault`); it may hold nothing but `manifest.json`, the folder `vault` and regular
-/// files the manifest lists (`"extra_file"`); it is removed `manifest.json` last. For any other
+/// (`BackupOtherVault`); it may hold nothing but `manifest.json`, the folder `vault`, regular
+/// files the manifest lists and the Finder's `.DS_Store` (`holds_only_listed`; `"extra_file"`);
+/// it is removed `manifest.json` last. For any other
 /// kind (added by the stage 1 security review, findings F15 and F28): its header loads
 /// (`header::load`; `"header"`) and names this session's vault (`BackupOtherVault`); it may
 /// hold nothing but what a vault folder holds (`swap::holds_only_vault_files`: the regular files
@@ -902,7 +903,8 @@ fn copy_regular_files(from: &Path, to: &Path, except: Option<&str>) -> Result<()
 ///    (`"hmac"`);
 /// 4. every file the manifest lists is a regular file (`"missing_file"`) of that size
 ///    (`"size"`) and SHA-256 (`"hash"`); the folder and its `vault/` hold nothing else except
-///    `manifest.json` and the folder `vault` (`"extra_file"`);
+///    `manifest.json`, the folder `vault` and the Finder's `.DS_Store` (`"extra_file"`;
+///    `holds_only_listed`);
 /// 5. `croesus.db` opens with `db::open` under the database sub-key, and
 ///    `cipher_integrity_check` and `integrity_check` find nothing (`"database"`);
 /// 6. `db::check_identity` passes and every `documents` row has a manifest entry
@@ -975,23 +977,28 @@ fn check_files(backup: &Path, manifest: &Manifest) -> Result<()> {
     holds_only_listed(backup, manifest)
 }
 
-/// The folder `backup` and its `vault/` hold nothing but `manifest.json`, the folder `vault` and
-/// regular files the manifest lists (`"extra_file"`). Links are not followed.
+/// The folder `backup` and its `vault/` hold nothing but `manifest.json`, the folder `vault`,
+/// regular files the manifest lists, and in each folder the regular file `.DS_Store` the Mac's
+/// Finder leaves in a folder it has shown (`swap::FINDER_FILE`; `"extra_file"`). That file was
+/// added by the stage 1 security review (finding F27): a backup the owner had looked at in the
+/// Finder could be neither restored nor deleted. `restore` never copies it (only listed files
+/// are), and `delete` removes it with the rest. Links are not followed.
 fn holds_only_listed(backup: &Path, manifest: &Manifest) -> Result<()> {
     for entry in fs::read_dir(backup).map_err(io_error("read_dir"))? {
         let entry = entry.map_err(io_error("read_dir"))?;
         let kind = entry.file_type().map_err(io_error("file_type"))?;
         let name = entry.file_name();
         match name.to_str() {
-            Some(MANIFEST_FILE) if kind.is_file() => {}
+            Some(MANIFEST_FILE | swap::FINDER_FILE) if kind.is_file() => {}
             Some(DOCUMENTS_FOLDER) if kind.is_dir() => {
                 for inner in fs::read_dir(entry.path()).map_err(io_error("read_dir"))? {
                     let inner = inner.map_err(io_error("read_dir"))?;
                     let listed = inner.file_type().map_err(io_error("file_type"))?.is_file()
                         && inner.file_name().to_str().is_some_and(|inner_name| {
-                            manifest
-                                .entry(&format!("{DOCUMENTS_FOLDER}/{inner_name}"))
-                                .is_some()
+                            inner_name == swap::FINDER_FILE
+                                || manifest
+                                    .entry(&format!("{DOCUMENTS_FOLDER}/{inner_name}"))
+                                    .is_some()
                         });
                     if !listed {
                         return Err(invalid("extra_file"));
@@ -2660,6 +2667,41 @@ mod tests {
         std::fs::remove_file(backup.join("croesus.db")).unwrap();
         delete(&s, &r, &backup, t0()).unwrap();
         assert_eq!(names_in(dest.path()), ["Croesus-backup-20261202T000000Z"]);
+    }
+
+    // Added by the stage 1 security review (finding F27): the Mac's Finder leaves `.DS_Store` in
+    // a folder it has shown, so a backup the owner looked at on an external drive could be
+    // neither restored nor deleted (`extra_file`).
+    #[test]
+    fn a_backup_the_finder_has_shown_restores_and_deletes() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        s.documents().put(ONE, t0()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        let backup_vault = backup.join("vault");
+        for folder in [&backup, &backup_vault] {
+            std::fs::write(folder.join(".DS_Store"), b"invented finder file").unwrap();
+        }
+        verify(&s, &backup).unwrap();
+        s.lock();
+
+        let (_other_tmp, other) = fresh();
+        restore(
+            &backup,
+            &other,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0(),
+        )
+        .unwrap();
+        assert!(!other.root().join(".DS_Store").exists());
+        assert!(!other.documents().join(".DS_Store").exists());
+        let r = unlock_at(&other, &Passphrase::new(P1), t0()).unwrap();
+        r.verify().unwrap();
+
+        let reauth = r.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        delete(&r, &reauth, &backup, t0()).unwrap();
+        assert!(!backup.exists());
     }
 
     // Not in the plan's list: pins the rule for `BackupExists` in the hook before an upgrade. A

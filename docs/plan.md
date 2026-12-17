@@ -656,6 +656,7 @@ From design section 15. Do each before the task shown.
 | 15 | Contribution limits and regulated rates | Builder, official sources | 9.6 |
 | 16 | No personal tier at the business aggregators; any new service for individuals | Builder | 4.1 |
 | 17 | GitHub's Mac build allowance for a private repository | Builder | 0.8, if the repository is made private |
+| 18 | Which hidden files the Mac writes into a backup folder it has shown on a drive formatted FAT or exFAT (AppleDouble `._` files). Restore and delete accept `.DS_Store` but refuse any other file the manifest does not list (stage 1 security review, finding F27) | Owner, on the Mac | 3.12 |
 
 ## 9. Where each part of the design is built
 

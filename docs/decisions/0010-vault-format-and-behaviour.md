@@ -1606,3 +1606,17 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   (`vault_cmd.rs`); it failed before (`ok` for `Open`).
   `each_rule_for_a_real_vault_holds_whatever_the_terminals` now checks
   both builds.
+- 2026-12-17, stage 1 security review, finding F27 (major): the Mac's
+  Finder leaves `.DS_Store` in a folder it has shown, and a backup holding
+  one, in its root or in `vault/`, was refused as `extra_file` by verify,
+  restore and delete, so a backup the owner had looked at on an external
+  drive could be neither restored nor deleted. `holds_only_listed`
+  (`backup.rs`) now accepts the regular file `.DS_Store`
+  (`swap::FINDER_FILE`) in both folders. Restore copies only the files
+  the manifest lists, so it never reaches the vault; delete removes it
+  with the rest. AppleDouble `._` files, which the finding thought a Mac
+  probably writes on a drive formatted FAT or exFAT, are still refused:
+  which names appear there has not been seen on a Mac, so the owner checks
+  it before task 3.12 (`docs/plan.md` section 8, check 18). New test
+  `a_backup_the_finder_has_shown_restores_and_deletes` (`backup.rs`); it
+  failed before (`BackupInvalid { reason: "extra_file" }` from `verify`).
