@@ -693,6 +693,55 @@ fn rotate_through_a_link_is_refused() {
     assert!(v.out.contains("key generation: 1"), "{}", v.out);
 }
 
+/// `--dir .` run inside the vault's folder is refused before anything is read or changed.
+/// Before, the swap's names were made inside the vault (`..swap.lock`, `..rotating`,
+/// `..snapshots`), and rotate and restore failed with `io.failed op=rename kind=ResourceBusy`
+/// (security review, findings F25 and F30).
+#[test]
+fn a_folder_given_as_dot_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("v");
+    new_vault(&dir);
+    let from = backup_of(&dir, &tmp.path().join("b"));
+    let names = || {
+        let mut found: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        found.sort();
+        found
+    };
+    let before = names();
+    let commands: [&[&str]; 3] = [
+        &["vault", "verify", "--passphrase-stdin", "--dir", "."],
+        &["vault", "rotate", "--passphrase-stdin", "--dir", "."],
+        &[
+            "vault",
+            "restore",
+            "--passphrase-stdin",
+            "--dir",
+            ".",
+            "--from",
+            s(&from),
+        ],
+    ];
+    for args in commands {
+        let r = run_with(
+            |c| {
+                c.current_dir(&dir);
+            },
+            args,
+            &[P1],
+        );
+        assert_eq!(
+            (r.code, r.err.trim(), r.out.as_str()),
+            (1, "error: vault.folder_unusable reason=name", ""),
+            "{args:?}"
+        );
+        assert_eq!(names(), before, "{args:?}");
+    }
+}
+
 #[test]
 fn backup_then_restore_round_trip() {
     let tmp = tempfile::tempdir().unwrap();

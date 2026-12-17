@@ -1512,3 +1512,20 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   before with `Io { op: "remove_dir", kind: NotADirectory }`) and
   `rotate_through_a_link_is_refused` in `vault_cli.rs` (it failed before
   with `error: io.failed op=remove_dir kind=NotADirectory`).
+- 2026-12-17, stage 1 security review, findings F25 and F30 (minor): a
+  root given as `.` (`croesus vault … --dir .` inside the vault's folder)
+  or ending in `..`. `VaultPaths` keeps such a last part, and every name
+  the swap makes beside the root is the root with a suffix, so they lay
+  inside the vault: `..swap.lock` after a `verify`, a whole re-keyed
+  `..rotating` after a `rotate` that then failed with `io.failed op=rename
+  kind=ResourceBusy`, and `..snapshots` after a `restore`. `swap::refuse_links`
+  is renamed `swap::refuse_unusable` and first refuses a root whose
+  `file_name()` is `None` (`.`, `..`, `/`, an empty path) with
+  `vault.folder_unusable reason=name`, before anything is read; the same
+  seven functions call it first. Refused, not made absolute: a path ending
+  in `..` cannot be shortened without reading links, and the app passes a
+  folder it chose. New tests
+  `a_root_without_a_name_is_refused_before_anything_is_touched` in
+  `swap.rs` (it failed before: unlock through `<root>/sub/..` succeeded)
+  and `a_folder_given_as_dot_is_refused` in `vault_cli.rs` (it failed
+  before: `verify --dir .` printed `vault ok` and left `..swap.lock`).

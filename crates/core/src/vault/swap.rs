@@ -72,13 +72,21 @@ pub(crate) fn is_empty_or_absent(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// `FolderUnusable { reason: "link" }` when R, O, N or T is a symbolic link; otherwise
-/// `Ok(())` (an entry that cannot be read is left to the step that uses it). The swap renames
-/// these names themselves, so a linked root would be renamed as a link and the folder it points
-/// to emptied once the old folder is deleted (security review, findings F19 and F26). It reads
-/// only the four entries, takes no lock and writes nothing; every function that takes a vault's
-/// root calls it first.
-pub(crate) fn refuse_links(paths: &VaultPaths) -> Result<()> {
+/// `FolderUnusable` when the swap cannot use the root's name, otherwise `Ok(())`. Every
+/// function that takes a vault's root calls it first. In order:
+/// - `reason: "name"`: the root's last part is not a name (`.`, `..`, `/` or nothing), so that
+///   `<root>.rotating` and the other names would lie inside the vault, and a rename of the root
+///   through it fails (security review, findings F25 and F30). Only the path is read;
+/// - `reason: "link"`: R, O, N or T is a symbolic link. The swap renames these names
+///   themselves, so a linked root would be renamed as a link and the folder it points to
+///   emptied once the old folder is deleted (security review, findings F19 and F26). An entry
+///   that cannot be read is left to the step that uses it.
+///
+/// It reads only the four entries, takes no lock and writes nothing.
+pub(crate) fn refuse_unusable(paths: &VaultPaths) -> Result<()> {
+    if paths.root().file_name().is_none() {
+        return Err(Error::FolderUnusable { reason: "name" });
+    }
     let names = [
         paths.root().to_path_buf(),
         paths.sibling(OLD),
@@ -244,15 +252,15 @@ pub(crate) fn repair_in_root(paths: &VaultPaths, _held: &VaultLock) -> Result<Re
     Ok(result)
 }
 
-/// Finishes or undoes a swap that was interrupted, as far as the files show it. In order: no
-/// link among the swap's names (`refuse_links`); a debug build refuses a real vault
+/// Finishes or undoes a swap that was interrupted, as far as the files show it. In order: a
+/// root the swap can use (`refuse_unusable`); a debug build refuses a real vault
 /// (`refuse_real_in_debug`); the swap lock (busy: `InUse`);
 /// the repair beside the root; and, if the root holds a vault, its own lock (busy: `InUse`) and
 /// the repair inside it. Returns the first of the two results that is not `Nothing`. Files
 /// inside a vault are changed only under that vault's lock, so a program that is told
 /// `vault.in_use` has changed nothing in it.
 pub fn repair_interrupted(paths: &VaultPaths) -> Result<Repair> {
-    refuse_links(paths)?;
+    refuse_unusable(paths)?;
     refuse_real_in_debug(paths)?;
     let swap_lock = SwapLock::acquire(paths)?;
     let outside = repair_siblings(paths, &swap_lock)?;
@@ -627,6 +635,62 @@ mod tests {
                     .is_symlink()
             );
         }
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<std::ffi::OsString> {
+        let mut found: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        found.sort();
+        found
+    }
+
+    // Added by the stage 1 security review (findings F25 and F30): a root whose last part is
+    // not a name (`.`, `..`) gave the swap's names inside the vault itself (`..rotating`,
+    // `..swap.lock`, `..snapshots`), where a rename through it then failed.
+    #[test]
+    fn a_root_without_a_name_is_refused_before_anything_is_touched() {
+        use crate::vault::backup::{self, Credential};
+        use crate::vault::testkit::{P1, P2, new_vault, t0};
+        use crate::vault::{Passphrase, peek, recover_at, test_recovery_key, unlock_at};
+
+        let (tmp, paths) = fresh();
+        let (s, rk) = new_vault(paths.root());
+        let from = backup::create(&s, &tmp.path().join("b"), t0())
+            .unwrap()
+            .path;
+        s.lock();
+        let sub = paths.root().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let before = (names(paths.root()), names(&sub), names(tmp.path()));
+        // The vault's own folder, named through a folder inside it.
+        let unnamed = VaultPaths::new(sub.join(".."));
+        assert_eq!(unnamed.root().file_name(), None);
+        let refused = |result: crate::error::Result<()>| {
+            matches!(result, Err(Error::FolderUnusable { reason: "name" }))
+        };
+        let p1 = Passphrase::new(P1);
+        assert!(refused(unlock_at(&unnamed, &p1, t0()).map(drop)), "unlock");
+        assert!(
+            refused(recover_at(&unnamed, &rk, &Passphrase::new(P2), t0()).map(drop)),
+            "recover"
+        );
+        assert!(
+            refused(test_recovery_key(&unnamed, &rk)),
+            "test_recovery_key"
+        );
+        assert!(refused(peek(&unnamed).map(drop)), "peek");
+        assert!(
+            refused(backup::restore(&from, &unnamed, Credential::Passphrase(&p1), t0()).map(drop)),
+            "restore"
+        );
+        assert!(refused(repair_interrupted(&unnamed).map(drop)), "repair");
+        assert_eq!(
+            (names(paths.root()), names(&sub), names(tmp.path())),
+            before
+        );
     }
 
     #[cfg(debug_assertions)]

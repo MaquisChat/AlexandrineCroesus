@@ -31,7 +31,8 @@ pub enum Error {
     #[error("vault.folder_not_empty")]
     FolderNotEmpty,
     /// The vault's folder cannot be used as named: `link`, it or a folder the swap names beside
-    /// it is a symbolic link (added by the stage 1 security review, findings F19 and F26).
+    /// it is a symbolic link (added by the stage 1 security review, findings F19 and F26);
+    /// `name`, its last part is not a name, such as `.` (findings F25 and F30).
     #[error("vault.folder_unusable reason={reason}")]
     FolderUnusable { reason: &'static str },
     /// The header file cannot be read; `field` names the first bad field.
