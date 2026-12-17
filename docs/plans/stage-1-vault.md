@@ -585,6 +585,8 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
 #[test] fn swapped_neighbours_and_swapped_groups_are_caught() {
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replacen("C1GPG", "1CGPG", 1)), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![1]));
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replacen("C1GPG-4RV4N", "4RV4N-C1GPG", 1)), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![1, 2])); }
+// Added by the security review, finding F11:
+#[test] fn debug_prints_nothing_of_the_key() { assert_eq!(format!("{:?}", RecoveryKey::from_bytes(seq(0x60))), "RecoveryKey(..)"); }
 #[test] fn other_bad_input() { assert!(matches!(RecoveryKey::parse("C1GPG-4RV4N"), Err(Error::RecoveryKeyLength)));
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replacen('C', "U", 1)), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![1]));
     assert!(matches!(RecoveryKey::parse(&K_TEXT.replace("FSZGQ", "FSZHN")), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![13]));   // H = 17: a padding bit is set
@@ -951,6 +953,9 @@ When the root was absent, the rename of the staged folder into place is itself t
 `lock` closes the connection (an error from closing is ignored: dropping the connection closes it again), then wipes the data key, then frees `vault.lock`. `VaultSession`'s `Debug` prints the vault id, kind, key generation and header source, never a key.
 - [x] **Step 1: Write the failing test**
 ```rust
+// Added by the security review, finding F11 (in session.rs):
+#[test] fn debug_prints_no_key() { /* new_vault: format!("{s:?}") is exactly "VaultSession { vault_id: <s.vault_id() as Debug>, kind: Invented, key_generation: 1, header_source: Current, .. }",
+       and holds neither the hex nor the Debug form of the data key or the database sub-key */ }
 #[test] fn create_then_unlock_round_trip() { let (s, _rk) = new_vault(&root);
     assert_eq!((s.kind(), s.key_generation(), s.header_source()), (VaultKind::Invented, 1, HeaderSource::Current)); s.lock(); assert_private(&root);
     let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
@@ -1510,6 +1515,9 @@ Where the plan was silent (note 0010, task 1.9):
 #[test] fn rotation_lists_older_backups() { /* backup::create into dest at t0; settings::set_backup_destination(dest); rotate; backup::create at t0 + 1 hour */
     assert_eq!(report.stale_backups.len(), 1);
     assert_eq!((report.stale_backups[0].key_generation, &report.stale_backups[0].path), (1, &dest.join("Croesus-backup-20261201T000000Z"))); }
+// Added by the security review, finding F11:
+#[test] fn debug_of_a_rotation_prints_no_key() { /* after rotate(s, P1): format!("{rotated:?}") is exactly "Rotated { session: <its Debug>, recovery_key: RecoveryKey(..), report: <its Debug> }",
+       and holds neither the new recovery key's display form nor the hex or Debug form of the new data key */ }
 #[test] fn rotation_with_the_wrong_passphrase_changes_nothing() { let failed = rotate(s, &Passphrase::new(P2), t0()).err().unwrap();
     assert!(matches!(failed.error, Error::WrongPassphrase)); assert_eq!(format!("{failed:?}"), "RotateFailed(vault.wrong_passphrase)");
     let s = failed.session.unwrap(); assert_eq!(s.key_generation(), 1); s.verify().unwrap(); }   // the session came back: a typing mistake does not lock the vault

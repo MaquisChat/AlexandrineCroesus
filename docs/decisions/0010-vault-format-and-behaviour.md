@@ -1873,3 +1873,17 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   the check). The mask is not changed in a test, since it would change it
   for every test running at the same time. The test of finding F8 names
   the four as kept out of the header on purpose.
+- 2026-12-17, stage 1 security review, finding F11 (item 7; minor; a test
+  gap, no wrong result): only `SecretBytes`, `Passphrase` and `RotateFailed`
+  had a test of what `Debug` prints, so a later change that made
+  `RecoveryKey`, `VaultSession` or `Rotated` print a key would have passed.
+  New tests: `debug_prints_nothing_of_the_key` (`recovery.rs`: exactly
+  `RecoveryKey(..)`), `debug_prints_no_key` (`session.rs`: exactly the
+  vault id, kind, key generation and header source, and neither the hex nor
+  the `Debug` form of the data key or the database sub-key) and
+  `debug_of_a_rotation_prints_no_key` (`rotate.rs`: the session and report
+  as their own `Debug` prints them, the recovery key as `RecoveryKey(..)`,
+  and no new key). Checked against two mutations (`RecoveryKey`'s `Debug`
+  printing the display form; `VaultSession`'s adding the data key in hex):
+  all three tests failed, and pass again without them. The code is
+  unchanged.

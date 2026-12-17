@@ -564,6 +564,27 @@ mod tests {
         assert!(!paths.snapshots().exists());
     }
 
+    /// `Debug` of a rotation's result prints the session and the report as their own `Debug`
+    /// does, and the new recovery key as `RecoveryKey(..)`: no key (stage 1 security review,
+    /// finding F11).
+    #[test]
+    fn debug_of_a_rotation_prints_no_key() {
+        let (_tmp, _paths, s, _rk) = vault_with_two_documents();
+        let rotated = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        let text = format!("{rotated:?}");
+        assert_eq!(
+            text,
+            format!(
+                "Rotated {{ session: {:?}, recovery_key: RecoveryKey(..), report: {:?} }}",
+                rotated.session, rotated.report
+            )
+        );
+        assert!(!text.contains(rotated.recovery_key.to_display().as_str()));
+        let data_key = rotated.session.data_key().expose();
+        assert!(!text.contains(&crate::vault::secret::to_hex(data_key)));
+        assert!(!text.contains(&format!("{data_key:?}")));
+    }
+
     #[test]
     fn rotation_with_the_wrong_passphrase_changes_nothing() {
         let (_tmp, paths, s, _rk) = vault_with_two_documents();

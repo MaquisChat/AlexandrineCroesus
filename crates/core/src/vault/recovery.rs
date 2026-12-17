@@ -193,6 +193,15 @@ mod tests {
         }
     }
 
+    /// `Debug` prints nothing of the key (plan task 1.4; stage 1 security review, finding F11).
+    #[test]
+    fn debug_prints_nothing_of_the_key() {
+        assert_eq!(
+            format!("{:?}", RecoveryKey::from_bytes(seq(0x60))),
+            "RecoveryKey(..)"
+        );
+    }
+
     #[test]
     fn forgiving_input_parses() {
         for typed in [

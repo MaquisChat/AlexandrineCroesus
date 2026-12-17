@@ -551,6 +551,32 @@ mod tests {
             .collect()
     }
 
+    /// `Debug` prints the vault id, kind, key generation and header source, and no key (plan
+    /// task 1.6b; stage 1 security review, finding F11).
+    #[test]
+    fn debug_prints_no_key() {
+        let (_tmp, root, _paths) = fresh();
+        let (s, _rk) = new_vault(&root);
+        let text = format!("{s:?}");
+        assert_eq!(
+            text,
+            format!(
+                "VaultSession {{ vault_id: {:?}, kind: Invented, key_generation: 1, \
+                 header_source: Current, .. }}",
+                s.vault_id()
+            )
+        );
+        let database_key = crate::vault::wrap::subkey(
+            s.data_key(),
+            &s.vault_id(),
+            crate::vault::wrap::Purpose::Database,
+        );
+        for key in [s.data_key().expose(), database_key.expose()] {
+            assert!(!text.contains(&crate::vault::secret::to_hex(key)));
+            assert!(!text.contains(&format!("{key:?}")));
+        }
+    }
+
     #[test]
     fn create_then_unlock_round_trip() {
         let (_tmp, root, paths) = fresh();
