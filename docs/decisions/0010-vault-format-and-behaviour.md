@@ -1913,3 +1913,18 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   0's `unknown_argument_exits_2_with_usage_on_stderr` and
   `argument_that_is_not_text_exits_2_without_echoing_it` now expect the
   fixed line exactly (decision 27).
+- 2026-12-17, stage 1 security review, finding F33 (item 13; minor): a
+  recovery key pasted from a document or a notes app that had turned its
+  `-` into U+2010, U+2011, an en dash or a no-break space was refused as
+  `vault.recovery_key_length`, since `RecoveryKey::parse` dropped only
+  space, tab, line ends and `-` and counted every other character. It now
+  first reads full-width ASCII (U+FF01 to U+FF5E) as ASCII, then drops any
+  Unicode white space (`char::is_whitespace`), every dash of Unicode's
+  category Pd (26 characters, listed in `recovery.rs` from Unicode 15.1 as
+  Python 3.13's `unicodedata` gives it that day), the minus sign U+2212, the
+  soft hyphen U+00AD and the invisible U+200B to U+200D, U+2060 and U+FEFF.
+  None of these can be taken for a character of the alphabet, so nothing
+  wrong is accepted: a wrong character is still named by its group, and any
+  other character outside the alphabet still counts towards the length.
+  New test `a_copied_key_with_other_dashes_and_spaces_parses`
+  (`recovery.rs`); it failed before (`RecoveryKeyLength`).

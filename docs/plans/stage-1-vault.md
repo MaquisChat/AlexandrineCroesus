@@ -565,6 +565,9 @@ group g   (g = 1..13) is values[4(g-1) .. 4g] as four characters, then one check
 mul_x(v)  = { let s = v << 1; if s & 0x20 != 0 { s ^ 0x25 } else { s } }      (multiply by x in GF(32), polynomial x^5 + x^2 + 1)
 check     c = g; for d in the group's four values { c = mul_x(c) ^ d }; c = mul_x(c); the check character is alphabet[c]
 parse     drop spaces, tabs, line ends ('\n', '\r') and '-'; make ASCII letters upper case (any other character is kept and is outside the alphabet);
+          since the security review, finding F33: first read full-width ASCII (U+FF01 to U+FF5E) as ASCII, and drop any Unicode white space, every dash of
+          Unicode's category Pd, the minus sign U+2212, the soft hyphen U+00AD and the invisible U+200B to U+200D, U+2060 and U+FEFF, as a copy from a
+          document or a notes app may put them in;
           read O as 0, and I and L as 1; exactly 65 characters must remain, else RecoveryKeyLength.
           A group is wrong if it holds a character outside the alphabet, if its check character differs, or (group 13) if the low four bits of its fourth value are not zero.
 ```
@@ -579,6 +582,10 @@ const K_TEXT: &str = "C1GPG-4RV4N-CNK62-ET39Z-D9NPA-RVBEM-DXR77-2WKKP-EHTQ3-CXVR
     for typed in [K_TEXT.to_lowercase(), K_TEXT.replace('-', " "), K_TEXT.replace('-', ""), format!("  {}\n", K_TEXT.replace('-', " - ")),
                   K_TEXT.replacen('1', "l", 1), K_TEXT.replacen('1', "I", 1)] { assert_eq!(RecoveryKey::parse(&typed).unwrap().expose(), &seq::<32>(0x60)); }
     assert_eq!(RecoveryKey::parse("oooo5 OOOOa 0000f 0000m 0000h 0000y 0000v 0000d 00008 00007 00002 0000s 0000w").unwrap().expose(), &[0u8; 32]); }
+// Added by the security review, finding F33:
+#[test] fn a_copied_key_with_other_dashes_and_spaces_parses() { /* K_TEXT in full-width form, after U+FEFF, with U+200B after each '-', and with each '-' replaced by U+00AD,
+       U+2010 to U+2014, U+2212, U+00A0, U+202F, U+2009, U+3000 or U+FF0D, parses to seq(0x60); with '-' as U+2013 and one 'C' as 'U' it names group 1;
+       with '-' as '_' it is RecoveryKeyLength */ }
 #[test] fn one_wrong_character_names_its_group() { let clean: Vec<char> = K_TEXT.replace('-', "").chars().collect();
     for i in 0..65 { for c in "0123456789ABCDEFGHJKMNPQRSTVWXYZ".chars().filter(|c| *c != clean[i]) { let mut t = clean.clone(); t[i] = c;
         assert!(matches!(RecoveryKey::parse(&t.iter().collect::<String>()), Err(Error::RecoveryKeyGroups { groups }) if groups == vec![(i / 5 + 1) as u8])); } } }

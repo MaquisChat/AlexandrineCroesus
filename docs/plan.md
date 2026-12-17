@@ -413,7 +413,9 @@ A reviewer checks these first.
    in the old state or the new one, never neither. (Stage 1.)
 4. **Typing the secret differently.** A passphrase with accents typed on
    another keyboard; a recovery key typed in lower case, with spaces, or with
-   `O` for `0`. It unlocks, or the message says exactly which group is wrong.
+   `O` for `0`, or pasted with the dashes and spaces a document changed (stage
+   1 security review, finding F33). It unlocks, or the message says exactly
+   which group is wrong.
    (Stage 1.)
 5. **Ambiguous numbers and dates.** `03/04/2026`; `1.234,56`; `1 234,56` with
    a non-breaking space; `(12.34)`; a trailing minus; separate debit and
