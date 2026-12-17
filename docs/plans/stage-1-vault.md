@@ -1064,6 +1064,9 @@ Step 9 of `unlock_with` gains its second half: when the header came from `Curren
 #[test] fn a_well_formed_but_wrong_recovery_key_fails_at_unwrap() { s.lock();
     assert!(matches!(recover_at(&paths, &RecoveryKey::generate().unwrap(), &Passphrase::new(P2), t0()), Err(Error::WrongRecoveryKey)));
     /* added by the security review (finding F24): every entry beside and in the root keeps its kind, mode and bytes (the lock files are taken, so their times may change) */ }
+#[test] fn recovery_paths_refuse_a_tampered_header() { /* added by the security review (finding F2): vault.json with "created_at" or "kdf.passes" edited (fields the
+    recovery wrap does not bind): test_recovery_key and recover_at with rk are Err(HeaderTampered); the same edit in a backup's vault.json: backup::restore with
+    Credential::RecoveryKey(&rk) into a new folder is Err(HeaderTampered) and creates nothing */ }
 #[test] fn change_passphrase_rewraps_the_same_data_key() { let done = s.change_passphrase(&r, &Passphrase::new(P2), t0()).unwrap();
     assert_eq!(done.warning, EARLIER_COPIES_WARNING); assert_eq!(s.key_generation(), 1); s.lock();
     assert!(matches!(unlock_at(&paths, &Passphrase::new(P1), t0()), Err(Error::WrongPassphrase))); unlock_at(&paths, &Passphrase::new(P2), t0()).unwrap();

@@ -1086,6 +1086,53 @@ mod tests {
         ));
     }
 
+    // Added by the stage 1 security review (finding F2): only unlock and a restore with the
+    // passphrase were tested against an edited header, so the header check on the recovery
+    // paths could be removed without a test failing. `created_at` and `kdf.passes` are fields
+    // the recovery wrap does not bind: only the header check finds them changed.
+    #[test]
+    fn recovery_paths_refuse_a_tampered_header() {
+        let (tmp, root, paths) = fresh();
+        let (s, rk) = new_vault(&root);
+        let dest = tmp.path().join("backups");
+        let backup = backup::create(&s, &dest, t0()).unwrap().path;
+        s.lock();
+        let backup_paths = VaultPaths::new(&backup);
+        let other = VaultPaths::new(tmp.path().join("other"));
+        let edits: [(&str, serde_json::Value); 2] = [
+            ("/created_at", "2026-12-01T00:00:01Z".into()),
+            ("/kdf/passes", 4.into()),
+        ];
+        for (pointer, value) in edits {
+            let header = std::fs::read(paths.header()).unwrap();
+            edit_header(&paths, pointer, value.clone());
+            assert!(
+                matches!(test_recovery_key(&paths, &rk), Err(Error::HeaderTampered)),
+                "{pointer}"
+            );
+            assert!(
+                matches!(
+                    recover_at(&paths, &rk, &Passphrase::new(P2), t0()),
+                    Err(Error::HeaderTampered)
+                ),
+                "{pointer}"
+            );
+            std::fs::write(paths.header(), header).unwrap();
+
+            let header = std::fs::read(backup_paths.header()).unwrap();
+            edit_header(&backup_paths, pointer, value);
+            let restored =
+                backup::restore(&backup, &other, backup::Credential::RecoveryKey(&rk), t0());
+            assert!(
+                matches!(restored, Err(Error::HeaderTampered)),
+                "{pointer}: {restored:?}"
+            );
+            assert!(!other.root().exists());
+            std::fs::write(backup_paths.header(), header).unwrap();
+        }
+        test_recovery_key(&paths, &rk).unwrap();
+    }
+
     #[test]
     fn a_well_formed_but_wrong_recovery_key_fails_at_unwrap() {
         let (tmp, root, paths) = fresh();

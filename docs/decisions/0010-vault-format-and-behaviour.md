@@ -1719,3 +1719,13 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   against the finding's mutation (`test_recovery_key` taking
   `SwapLock::acquire`): the new test failed, the old one passed. The code
   is unchanged.
+- 2026-12-17, stage 1 security review, finding F2 (minor; a test gap, no
+  wrong result): only unlock and a restore with the passphrase were tested
+  against an edited header, so removing the header check from `recover_at`
+  or `test_recovery_key` failed no test, and a recovery would then have
+  re-sealed a header edited in a field its wrap does not bind. New test
+  `recovery_paths_refuse_a_tampered_header` (`session.rs`): `created_at`
+  or `kdf.passes` edited gives `HeaderTampered` from `test_recovery_key`,
+  `recover_at` and `backup::restore` with the recovery key. Checked against
+  the finding's mutation (the check removed from both functions, and from
+  `recover_at` alone): it failed. The code is unchanged.
