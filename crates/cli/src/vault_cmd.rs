@@ -289,13 +289,20 @@ struct Terminals {
     stdout: bool,
 }
 
-/// `rules` with the terminals of this process (`std::io::IsTerminal`).
+/// `rules` with the terminals of this process (`std::io::IsTerminal`), and `dev_build` true in
+/// a debug build.
 fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Result<(), CliError> {
     let terminals = Terminals {
         stdin: io::stdin().is_terminal(),
         stdout: io::stdout().is_terminal(),
     };
-    rules(action, kind, passphrase_stdin, terminals)
+    rules(
+        action,
+        kind,
+        passphrase_stdin,
+        terminals,
+        cfg!(debug_assertions),
+    )
 }
 
 /// The rules of docs/design.md section 9.7 for a vault of `kind`, in this order:
@@ -305,7 +312,11 @@ fn check_rules(action: Action, kind: VaultKind, passphrase_stdin: bool) -> Resul
 ///    `rotate`, `restore --recovery-key`) while standard output is not a terminal, or one that
 ///    reads a recovery key (`recover`, `restore --recovery-key`) while standard input is not a
 ///    terminal: `RecoveryKeyNeedsTerminal`;
-/// 3. `change-passphrase` or `test-recovery` on a real vault: `NotAvailableForRealVault`.
+/// 3. `change-passphrase` or `test-recovery` on a real vault: `NotAvailableForRealVault`;
+/// 4. in a debug build (`dev_build`), any other action on a real vault:
+///    `vault.real_vault_in_dev_build`, so that a debug build asks for no secret of a real vault
+///    (security review, finding F22). It comes last, so that rules 1 to 3 answer as in a
+///    release build, which is what the tests of the binary check.
 ///
 /// It reads nothing itself, so that each half of rule 2 can be tested without a terminal.
 fn rules(
@@ -313,6 +324,7 @@ fn rules(
     kind: VaultKind,
     passphrase_stdin: bool,
     terminals: Terminals,
+    dev_build: bool,
 ) -> Result<(), CliError> {
     if kind == VaultKind::Invented {
         return Ok(());
@@ -330,6 +342,9 @@ fn rules(
     }
     if matches!(action, Action::ChangePassphrase | Action::TestRecovery) {
         return Err(CliError::NotAvailableForRealVault);
+    }
+    if dev_build {
+        return Err(CliError::Core(Error::RealVaultInDevBuild));
     }
     Ok(())
 }
@@ -638,6 +653,26 @@ mod tests {
         }
     }
 
+    /// A debug build refuses a real vault before it reads a secret for it, whatever the
+    /// terminals: the core's own refusal came only after the passphrase or recovery key had
+    /// been asked for (added by the stage 1 security review, finding F22).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_refuses_a_real_vault_before_any_secret_is_read() {
+        for action in [Action::Open, Action::RestoreWithPassphrase] {
+            assert_eq!(
+                answer(check_rules(action, VaultKind::Real, false)),
+                "vault.real_vault_in_dev_build",
+                "{action:?}"
+            );
+            assert_eq!(
+                answer(check_rules(action, VaultKind::Invented, false)),
+                "ok",
+                "{action:?}"
+            );
+        }
+    }
+
     /// Every test that runs the binary has both streams on pipes, where the half of rule 2
     /// about standard output already refuses; so the rules are decided from the two terminal
     /// flags, and each half is pinned here (added by the review of tasks 1.10 to 1.11b).
@@ -664,7 +699,9 @@ mod tests {
                 stdout: false,
             },
         ];
-        // The answer for a real vault without --passphrase-stdin, in the order of `states`.
+        // The answer for a real vault without --passphrase-stdin, in the order of `states`, in
+        // a release build; a debug build answers DEV where this says OK (finding F22).
+        const DEV: &str = "vault.real_vault_in_dev_build";
         let table = [
             (Action::Create, [OK, TERMINAL, OK, TERMINAL]),
             (Action::Open, [OK, OK, OK, OK]),
@@ -679,26 +716,26 @@ mod tests {
             ),
         ];
         for (action, answers) in table {
-            for (terminals, want) in states.into_iter().zip(answers) {
-                let at = |kind, passphrase_stdin| {
-                    answer(rules(action, kind, passphrase_stdin, terminals))
-                };
-                assert_eq!(at(VaultKind::Real, false), want, "{action:?} {terminals:?}");
-                assert_eq!(
-                    at(VaultKind::Real, true),
-                    "cli.passphrase_stdin_real_vault",
-                    "{action:?} {terminals:?}"
-                );
-                assert_eq!(
-                    at(VaultKind::Invented, false),
-                    OK,
-                    "{action:?} {terminals:?}"
-                );
-                assert_eq!(
-                    at(VaultKind::Invented, true),
-                    OK,
-                    "{action:?} {terminals:?}"
-                );
+            for (terminals, release) in states.into_iter().zip(answers) {
+                for dev_build in [false, true] {
+                    let want = if dev_build && release == OK {
+                        DEV
+                    } else {
+                        release
+                    };
+                    let at = |kind, passphrase_stdin| {
+                        answer(rules(action, kind, passphrase_stdin, terminals, dev_build))
+                    };
+                    let case = format!("{action:?} {terminals:?} dev_build={dev_build}");
+                    assert_eq!(at(VaultKind::Real, false), want, "{case}");
+                    assert_eq!(
+                        at(VaultKind::Real, true),
+                        "cli.passphrase_stdin_real_vault",
+                        "{case}"
+                    );
+                    assert_eq!(at(VaultKind::Invented, false), OK, "{case}");
+                    assert_eq!(at(VaultKind::Invented, true), OK, "{case}");
+                }
             }
         }
     }

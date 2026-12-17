@@ -1590,3 +1590,19 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `a_debug_build_touches_no_vault_whose_header_does_not_load`
   (`backup.rs`); it failed before (restore returned `Ok` with the vault set
   aside under `Croesus-replaced-…`).
+- 2026-12-17, stage 1 security review, finding F22 (minor): a debug
+  `croesus` applied only the design 9.7 rules, which let `verify`,
+  `backup`, `rotate`, `recover`, `restore` and `create` without
+  `--invented` go on for a real vault, so it read the passphrase or
+  recovery key (and `create` read a new passphrase and calibrated) before
+  the core's guard refused. Nothing was opened, but a development build
+  should never take a real secret. `rules` in `crates/cli/src/vault_cmd.rs`
+  gains a fourth rule: in a debug build (`check_rules` passes
+  `cfg!(debug_assertions)`), any action on a real vault that rules 1 to 3
+  let through is `vault.real_vault_in_dev_build`, before any secret is
+  read. It comes last so that rules 1 to 3 give the same codes as in a
+  release build, which the tests of the binary check. New test
+  `a_debug_build_refuses_a_real_vault_before_any_secret_is_read`
+  (`vault_cmd.rs`); it failed before (`ok` for `Open`).
+  `each_rule_for_a_real_vault_holds_whatever_the_terminals` now checks
+  both builds.

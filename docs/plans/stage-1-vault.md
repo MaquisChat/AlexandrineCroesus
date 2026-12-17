@@ -1600,6 +1600,8 @@ rules checked in this order before any secret is read or anything is changed (ki
   2 create (not --invented), recover, rotate or restore --recovery-key on a real vault while standard output is not a terminal,
     or recover or restore --recovery-key on a real vault while standard input is not a terminal              -> "cli.recovery_key_needs_terminal"
   3 change-passphrase or test-recovery on a real vault                                                       -> "cli.not_available_for_real_vault"
+  4 in a debug build, any other command on a real vault, so that a debug build asks for no secret of a real vault
+    (added by the security review, finding F22; last, so that rules 1 to 3 answer as in a release build)     -> "vault.real_vault_in_dev_build"
   and, after both have been read: the two new passphrases differ                                             -> "cli.passphrases_differ"
 restore --recovery-key reads every secret, and checks the new passphrase with Passphrase::check_strength, before it restores anything
 ```
@@ -1683,11 +1685,15 @@ mod common; use common::{run, run_with, P1, P2};
     let place = line.strip_prefix("internal error at ").unwrap(); let (file, number) = place.rsplit_once(':').unwrap();
     assert!(file.ends_with(".rs")); assert!(number.parse::<u32>().is_ok()); }
 // crates/cli/src/vault_cmd.rs (added by the review of tasks 1.10 to 1.11b): the rules are decided by
-// fn rules(action, kind, passphrase_stdin, terminals: Terminals { stdin: bool, stdout: bool }), which reads nothing; check_rules passes this process's terminals
+// fn rules(action, kind, passphrase_stdin, terminals: Terminals { stdin: bool, stdout: bool }, dev_build: bool), which reads nothing; check_rules passes this
+// process's terminals and cfg!(debug_assertions) (dev_build added by the security review, finding F22)
 #[test] fn each_rule_for_a_real_vault_holds_whatever_the_terminals() { /* for each Action, a real vault without --passphrase-stdin, with the terminals
        (stdin, stdout) = (yes, yes), (yes, no), (no, yes), (no, no): Create and Rotate "ok", needs_terminal, "ok", needs_terminal; Recover and
        RestoreWithRecoveryKey "ok", then needs_terminal three times; Open and RestoreWithPassphrase "ok" four times; ChangePassphrase and TestRecovery
-       not_available four times. With --passphrase-stdin every one is "cli.passphrase_stdin_real_vault"; an invented vault is "ok" either way */ }
+       not_available four times. With --passphrase-stdin every one is "cli.passphrase_stdin_real_vault"; an invented vault is "ok" either way. That is
+       with dev_build false; with dev_build true each "ok" for a real vault is "vault.real_vault_in_dev_build" and the rest is the same */ }
+#[cfg(debug_assertions)] #[test] fn a_debug_build_refuses_a_real_vault_before_any_secret_is_read() { /* added by the security review, finding F22:
+       check_rules(Open or RestoreWithPassphrase, Real, false) is "vault.real_vault_in_dev_build" whatever the terminals; Invented is "ok" */ }
 // crates/cli/tests/version.rs — unknown_argument_exits_2_with_usage_on_stderr now ends:
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.starts_with("error: unexpected argument '--frobnicate' found")); assert!(err.contains("Usage: croesus <COMMAND>"));
@@ -1699,7 +1705,7 @@ mod common; use common::{run, run_with, P1, P2};
   1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()` (a failure prints `error: io.failed op=setrlimit …` and exits with status 1 before anything else); if the arguments are exactly `--version`, answer as stage 0 does; if any argument is not text, `clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(&Cli::command())`, which does not echo it (stage 0's rule; `clap` alone prints it with its bytes replaced); otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
   2. The parser is `#[derive(clap::Parser)] #[command(name = "croesus", disable_version_flag = true, disable_help_subcommand = true)] struct Cli { #[command(subcommand)] command: Command }` with `enum Command { #[command(subcommand)] Vault(VaultCommand) }`. `clap` turns the variant `ChangePassphrase` into `change-passphrase` and the field `passphrase_stdin` into `--passphrase-stdin` (seen with 4.6.10, with the error text the `version` test expects).
   3. `create` checks the new passphrase's strength, then uses `vault::calibrate()`. `backup` stores `--to`, made absolute with `std::path::absolute` (a relative path would name another folder to a later run started elsewhere), with `settings::set_backup_destination` before `backup::create`, so that the backup's copy of the database holds it and a vault restored from a first backup still lists that backup at rotation (changed by the security review, finding F28; it was stored after the backup succeeded). `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`. A folder whose last part is not a name (`--dir .`, `--dir ..`) is refused by the core with `vault.folder_unusable reason=name` (security review, findings F25 and F30).
-  4. Whether a stream is a terminal comes from `std::io::IsTerminal`, read by `check_rules` and passed to `rules`, which reads nothing itself (since the review of tasks 1.10 to 1.11b). A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
+  4. Whether a stream is a terminal comes from `std::io::IsTerminal`, read by `check_rules` and passed to `rules`, which reads nothing itself (since the review of tasks 1.10 to 1.11b). `check_rules` passes `cfg!(debug_assertions)` as `dev_build` for rule 4 (security review, finding F22): before it, a debug build read a real vault's passphrase or recovery key, and `create` without `--invented` read a new passphrase and calibrated, before the core refused. A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
 - [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`
 
