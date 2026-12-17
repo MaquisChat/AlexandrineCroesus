@@ -128,7 +128,7 @@ pub enum Previous {
     /// A verified backup of it, at this path in `<root>.snapshots/`; the folder is gone.
     BackedUp(PathBuf),
     /// The folder itself, kept whole at this path in `<root>.snapshots/`: the credential did
-    /// not open it, or it could not be backed up.
+    /// not open it, it could not be backed up, or it held a file that is not the vault's own.
     SetAside(PathBuf),
 }
 
@@ -523,7 +523,10 @@ fn parse_stamp(stamp: &str) -> Option<OffsetDateTime> {
 ///    (`Previous::BackedUp`). If any of it fails (an injected fault is returned as it is), the
 ///    `*.partial` folders this module makes there are deleted and R will be kept whole as
 ///    `<root>.snapshots/Croesus-replaced-<YYYYMMDDTHHMMSSZ>` (`Previous::SetAside`; a folder of
-///    that name already there is `BackupExists`, and nothing has changed);
+///    that name already there is `BackupExists`, and nothing has changed). R that holds
+///    anything but a vault folder's own files (`swap::holds_only_vault_files`) is kept whole in
+///    the same way, without a backup: a backup holds only the vault's own files, and R is then
+///    deleted (added by the stage 1 security review, finding F18);
 /// 5. N built: every file the manifest lists copied into it, each copy's size (`"size"`) and
 ///    SHA-256 (`"hash"`) checked against the manifest; N and `N/vault` flushed (point
 ///    `restore.staged_built`). A failure leaves N for the next repair to delete;
@@ -568,23 +571,28 @@ pub fn restore(
         return Err(invalid("manifest"));
     }
 
+    let set_aside = || -> Result<Previous> {
+        let snapshots = paths.snapshots();
+        if swap::exists(&snapshots)? {
+            remove_partial_folders(&snapshots)?;
+        }
+        let kept = snapshots.join(format!("{REPLACED_PREFIX}{stamp}"));
+        if swap::exists(&kept)? {
+            return Err(Error::BackupExists);
+        }
+        Ok(Previous::SetAside(kept))
+    };
     let previous = if vault_lock.is_none() {
         Previous::None
+    } else if !swap::holds_only_vault_files(paths.root())? {
+        // A backup holds only the vault's own files, and the folder is then deleted whole
+        // (security review, finding F18).
+        set_aside()?
     } else {
         match back_up_present(paths, &credential, now) {
             Ok(snapshot) => Previous::BackedUp(snapshot),
             Err(e @ Error::InjectedFault { .. }) => return Err(e),
-            Err(_) => {
-                let snapshots = paths.snapshots();
-                if swap::exists(&snapshots)? {
-                    remove_partial_folders(&snapshots)?;
-                }
-                let kept = snapshots.join(format!("{REPLACED_PREFIX}{stamp}"));
-                if swap::exists(&kept)? {
-                    return Err(Error::BackupExists);
-                }
-                Previous::SetAside(kept)
-            }
+            Err(_) => set_aside()?,
         }
     };
 
@@ -2029,6 +2037,41 @@ mod tests {
         );
         assert_eq!(contents_under(&old), before);
         assert!(!paths.root().exists());
+    }
+
+    // Added by the stage 1 security review (finding F18): a backup of the present vault holds
+    // only its database, header and documents, and the folder itself was then deleted whole,
+    // with any other file the owner had put in it.
+    #[test]
+    fn restore_keeps_a_file_that_is_not_the_vaults_own() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let notes = b"CANARY-N8F3QW2T invented notes";
+        std::fs::write(paths.root().join("notes.txt"), notes).unwrap();
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        let Previous::SetAside(kept) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        assert_eq!(
+            names_in(&paths.snapshots()),
+            ["Croesus-replaced-20261201T010000Z"]
+        );
+        assert_eq!(std::fs::read(kept.join("notes.txt")).unwrap(), notes);
+        unlock_at(&VaultPaths::new(&kept), &Passphrase::new(P1), t0()).unwrap();
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .verify()
+            .unwrap();
+        assert!(!paths.root().join("notes.txt").exists());
     }
 
     #[test]

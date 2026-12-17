@@ -1620,3 +1620,18 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   it before task 3.12 (`docs/plan.md` section 8, check 18). New test
   `a_backup_the_finder_has_shown_restores_and_deletes` (`backup.rs`); it
   failed before (`BackupInvalid { reason: "extra_file" }` from `verify`).
+- 2026-12-17, stage 1 security review, finding F18 (minor): a restore
+  whose present vault opened with the credential backed it up and then
+  deleted the folder whole, but a backup holds only the database, the
+  header and the documents, so any other file in the vault folder was
+  lost. Restore step 4 now keeps the folder whole
+  (`Previous::SetAside`, `<root>.snapshots/Croesus-replaced-<time>`),
+  without trying a backup, when it holds anything but a vault folder's
+  own files (`swap::holds_only_vault_files`). An interruption between
+  the swap's two renames still leaves `<root>.old` holding that file,
+  which the repair refuses as `vault.repair_unclear` (finding F29), as
+  it did before. Rotation still discards the old folder whole: its old
+  keys must not survive, and `docs/plan.md` section 5 says the vault
+  folder holds only the files stage 1 puts there. New test
+  `restore_keeps_a_file_that_is_not_the_vaults_own` (`backup.rs`); it
+  failed before (`Previous::BackedUp`, and the file was gone).
