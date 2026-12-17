@@ -517,7 +517,10 @@ fn parse_stamp(stamp: &str) -> Option<OffsetDateTime> {
 ///    (`FolderNotEmpty`);
 /// 3. the backup's data key, opened with `credential` (`WrongPassphrase` or
 ///    `WrongRecoveryKey`) and checked against its header; `verify_with_key`, whose header must be
-///    the one step 1 read (`"manifest"`). A refusal up to here has changed nothing on disk;
+///    the one step 1 read (`"manifest"`); the copy's database must not have been upgraded past
+///    this build's migrations (`db::refuse_too_new`: `DatabaseTooNew`; added by the stage 1
+///    security review, finding F31: such a backup replaced the working vault with one this
+///    build cannot open). A refusal up to here has changed nothing on disk;
 /// 4. the present state kept, if R holds a vault: `header::load`, the same credential, the
 ///    database opened under its sub-key, and `write` into `<root>.snapshots/`
 ///    (`Previous::BackedUp`). If any of it fails (an injected fault is returned as it is), the
@@ -566,10 +569,11 @@ pub fn restore(
     };
 
     let data_key = credential.open(&found)?;
-    let (manifest, verified) = verify_fully(backup, &data_key)?;
+    let (manifest, verified, user_version) = verify_fully(backup, &data_key)?;
     if verified != found {
         return Err(invalid("manifest"));
     }
+    db::refuse_too_new(user_version, db::MIGRATIONS)?;
 
     let set_aside = || -> Result<Previous> {
         let snapshots = paths.snapshots();
@@ -920,11 +924,12 @@ fn copy_regular_files(from: &Path, to: &Path, except: Option<&str>) -> Result<()
 ///
 /// Links are not followed. A file that is there but cannot be read is `io.failed`.
 pub(crate) fn verify_with_key(backup: &Path, data_key: &SecretBytes<32>) -> Result<Header> {
-    verify_fully(backup, data_key).map(|(_, header)| header)
+    verify_fully(backup, data_key).map(|(_, header, _)| header)
 }
 
-/// `verify_with_key`, returning the manifest it checked as well.
-fn verify_fully(backup: &Path, data_key: &SecretBytes<32>) -> Result<(Manifest, Header)> {
+/// `verify_with_key`, returning the manifest it checked as well, and the `user_version` of the
+/// copy's database (`"database"` if it cannot be read).
+fn verify_fully(backup: &Path, data_key: &SecretBytes<32>) -> Result<(Manifest, Header, i64)> {
     let (manifest, header) = read_manifest_and_header(backup)?;
     manifest
         .mac(data_key, &header.vault_id)
@@ -933,8 +938,9 @@ fn verify_fully(backup: &Path, data_key: &SecretBytes<32>) -> Result<(Manifest, 
     check_files(backup, &manifest)?;
     let conn = open_database_copy(backup, &header, data_key).map_err(|_| invalid("database"))?;
     check_rows(&conn, &header, &manifest).map_err(|_| invalid("identity"))?;
+    let user_version = db::user_version(&conn).map_err(|_| invalid("database"))?;
     drop(conn.close());
-    Ok((manifest, header))
+    Ok((manifest, header, user_version))
 }
 
 /// Step 1 of `verify_with_key`: `manifest.json` is a regular file that reads and passes
@@ -1884,6 +1890,34 @@ mod tests {
         );
         assert_eq!(contents_under(paths.root()), before);
         assert_eq!(folders_beside(&paths), Vec::<String>::new());
+    }
+
+    // Added by the stage 1 security review (finding F31): a backup whose database a newer build
+    // has upgraded replaced the working vault, and the restored one then answered
+    // `vault.database_too_new` at every unlock.
+    #[test]
+    fn restore_refuses_a_backup_this_build_cannot_open() {
+        let (_tmp, paths) = fresh();
+        let (s, rk) = new_vault(paths.root());
+        s.conn().execute_batch("PRAGMA user_version = 99").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.conn()
+            .execute_batch(&format!("PRAGMA user_version = {}", db::MIGRATIONS.len()))
+            .unwrap();
+        s.lock();
+        let before = contents_under(paths.root());
+        let passphrase = Passphrase::new(P1);
+        for credential in [
+            Credential::Passphrase(&passphrase),
+            Credential::RecoveryKey(&rk),
+        ] {
+            let result = restore(&backup, &paths, credential, t0() + SignedDuration::hours(1));
+            assert!(matches!(result, Err(Error::DatabaseTooNew)), "{result:?}");
+            assert_eq!(contents_under(paths.root()), before);
+            assert_eq!(folders_beside(&paths), Vec::<String>::new());
+        }
+        unlock_at(&paths, &passphrase, t0()).unwrap();
     }
 
     #[test]

@@ -192,13 +192,8 @@ pub(crate) fn migrate(
     list: &[Migration],
     before_upgrade: &mut dyn FnMut(&rusqlite::Connection) -> Result<()>,
 ) -> Result<u32> {
-    let current: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(map_sqlite)?;
-    let highest = list.iter().map(|m| i64::from(m.number)).max().unwrap_or(0);
-    if current > highest {
-        return Err(Error::DatabaseTooNew);
-    }
+    let current = user_version(conn)?;
+    refuse_too_new(current, list)?;
     let pending: Vec<&Migration> = list
         .iter()
         .filter(|m| i64::from(m.number) > current)
@@ -217,6 +212,23 @@ pub(crate) fn migrate(
         applied += 1;
     }
     Ok(applied)
+}
+
+/// The database's `PRAGMA user_version`: the number of the last migration applied to it.
+pub(crate) fn user_version(conn: &rusqlite::Connection) -> Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(map_sqlite)
+}
+
+/// `DatabaseTooNew` when `user_version` is above every number in `list`: a later build has
+/// upgraded the database, and this one cannot open it. `migrate` checks it, and so does
+/// `backup::restore` before it changes anything (security review, finding F31).
+pub(crate) fn refuse_too_new(user_version: i64, list: &[Migration]) -> Result<()> {
+    let highest = list.iter().map(|m| i64::from(m.number)).max().unwrap_or(0);
+    if user_version > highest {
+        return Err(Error::DatabaseTooNew);
+    }
+    Ok(())
 }
 
 /// The first column of every row `PRAGMA <name>` returns.

@@ -1635,3 +1635,15 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   folder holds only the files stage 1 puts there. New test
   `restore_keeps_a_file_that_is_not_the_vaults_own` (`backup.rs`); it
   failed before (`Previous::BackedUp`, and the file was gone).
+- 2026-12-17, stage 1 security review, finding F31 (minor): restore never
+  read the backup's `user_version`, so a backup written by a newer build,
+  whose database is past this build's migrations, replaced the working
+  vault, and the restored vault then answered `vault.database_too_new`;
+  after `--recovery-key` the recovery step failed too, so the key typed
+  kept opening it. Restore step 3 now reads the copy's `user_version`
+  while it verifies it (`verify_fully`) and refuses with
+  `vault.database_too_new` (`db::refuse_too_new`, which `db::migrate` now
+  uses as well) before anything on disk changes. `verify` of such a backup
+  still passes: it is whole. New test
+  `restore_refuses_a_backup_this_build_cannot_open` (`backup.rs`); it
+  failed before (`Ok`, with the present vault backed up and replaced).

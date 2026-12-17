@@ -339,7 +339,9 @@ impl VaultSession {
   order, each in one transaction, tracked by `PRAGMA user_version`. A file is
   never edited after it is merged. A backup is taken before any is applied to a
   vault that already holds data. Stage 1 owns `0001`; each later stage takes
-  the next free numbers.
+  the next free numbers. A build refuses, with `vault.database_too_new`, to open
+  a database past its last migration, and `backup::restore` refuses a backup
+  holding one before it changes anything (stage 1 security review, finding F31).
 - Rows are identified by integer row ids wrapped in one small type per table
   (`AccountId(i64)`, `TransactionId(i64)`, …).
 
