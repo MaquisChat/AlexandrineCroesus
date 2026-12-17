@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     let cli = match parsed {
         Ok(cli) => cli,
         Err(e) => {
-            let _ = e.print();
+            print_parse_error(&e);
             return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
         }
     };
@@ -70,6 +70,33 @@ fn main() -> ExitCode {
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "error: {e}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// Prints an error from reading the arguments without anything that was typed: an argument in
+/// the wrong place may be a passphrase or a recovery key (stage 1 security review, findings F10
+/// and F34). Help is printed as `clap` writes it, from the definitions. Every other error is a
+/// fixed line with `clap`'s name for the kind of error, then the usage of the command it
+/// concerns, which `clap` makes from the definitions, never from what was typed.
+fn print_parse_error(e: &clap::Error) {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    match e.kind() {
+        ErrorKind::DisplayHelp
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        | ErrorKind::DisplayVersion => {
+            let _ = e.print();
+        }
+        kind => {
+            let usage = match e.get(ContextKind::Usage) {
+                Some(ContextValue::StyledStr(usage)) => usage.to_string(),
+                _ => Cli::command().render_usage().to_string(),
+            };
+            let _ = write!(
+                std::io::stderr(),
+                "error: cli.usage kind={kind:?}\n\n{}\n\nFor more information, try '--help'.\n",
+                usage.trim_end()
+            );
         }
     }
 }

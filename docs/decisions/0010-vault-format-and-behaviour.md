@@ -120,7 +120,10 @@ commit carries it.
 - **2026-12-16, task 1.10. `croesus` reads its arguments with `clap`**; stage
   0's test for an unknown argument now expects `clap`'s text. `croesus vault
   self-check` exists in debug builds only, so that the crash output and the
-  core-file limit are tested through the real binary.
+  core-file limit are tested through the real binary. (Since the stage 1
+  security review, findings F10 and F34, a usage error is a fixed line
+  naming the kind of error, then the usage, never `clap`'s text: see the
+  dated line for F10 and F34.)
 - **2026-12-16, task 1.10. `harden_process` and `core_dump_limit` live in the
   core** (`vault/process.rs`); the first sets the core-file size limit to zero
   and is called at the start of `main`. Reason: task 3.3 needs the same call
@@ -1184,7 +1187,8 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   unexpected argument '--\u{FFFD}x' found`, the argument echoed with its byte
   replaced. `main` keeps stage 0's check in front of `clap` and answers with
   `clap`'s own `ErrorKind::InvalidUtf8` error, which names no argument (exit
-  status 2); the test's last assertion now expects that text (Step 1 and
+  status 2; since findings F10 and F34 printed as every usage error is, see
+  the dated line for them); the test's last assertion now expects that text (Step 1 and
   Step 3 item 1 say so). (2) Step 2: `cargo test -p croesus-cli` stops once
   `vault_cli` fails and never runs `version`; the plan now says
   `--no-fail-fast`. (3) The three tests that run `self-check` carry
@@ -1242,7 +1246,9 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   copies the text with `to_string`. The returned `String` is moved into a
   `Zeroizing` at once. The two entries of a new passphrase are compared as
   text, not in constant time: both come from the same person at the same
-  moment. `clap` sees no secret: none is an argument.
+  moment. `clap` sees no secret: none is an argument. (Unless the owner
+  types one in the wrong place; since findings F10 and F34 no usage error
+  repeats what was typed.)
 - 2026-12-16, task 1.10, for the review and stage 3. `croesus` reads the
   kind with `vault::peek` and repairs nothing before its rules are checked:
   a vault whose root folder is missing after an interrupted swap (only
@@ -1887,3 +1893,23 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   printing the display form; `VaultSession`'s adding the data key in hex):
   all three tests failed, and pass again without them. The code is
   unchanged.
+- 2026-12-17, stage 1 security review, findings F10 and F34 (items 11 and
+  17; minor): `clap`'s error text repeats the argument it refuses, so a
+  passphrase or recovery key typed in the wrong place (a stray word, a value
+  given to the switch `--passphrase-stdin`, a key after `--recovery-key`,
+  which is a switch) went to standard error, where the owner might copy it
+  into a message. `main` now prints help as `clap` writes it (made from the
+  definitions) and every other parse error as `error: cli.usage
+  kind=<ErrorKind>`, an empty line, the usage `clap` puts in the error (made
+  from the definitions, never from what was typed; the top command's when
+  the error has none), an empty line and `For more information, try
+  '--help'.`; the exit status is still `clap`'s (2). Lost with it: `clap`'s
+  words for the error and its "a similar argument exists" tips, since some
+  of its tips quote the argument. The switch keeps its name: with nothing
+  echoed, a renaming would change the plan's interface for no gain. New
+  test `a_usage_error_repeats_nothing_typed` (`crates/cli/tests/version.rs`):
+  five mistakes, none of whose words reaches standard error; it failed
+  before (`error: unexpected argument 'invented secret words' found`). Stage
+  0's `unknown_argument_exits_2_with_usage_on_stderr` and
+  `argument_that_is_not_text_exits_2_without_echoing_it` now expect the
+  fixed line exactly (decision 27).
