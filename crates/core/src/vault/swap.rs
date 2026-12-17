@@ -102,26 +102,49 @@ pub(crate) fn refuse_unusable(paths: &VaultPaths) -> Result<()> {
     Ok(())
 }
 
-/// In a release build, `Ok(())` at once. In a debug build, `RealVaultInDevBuild` when the
-/// header of R (`header::load`, with its fallback to `vault.json.prev`), of O or of N loads and
-/// says `Real`; anything else, a failed load included, is `Ok(())`. N was added by the stage 1
-/// security review (finding F21): a create or a restore into an empty folder stopped before its
-/// rename leaves a real vault in N alone, which repair row 5 would delete. It takes no lock and
-/// writes nothing, so a debug build refuses a real vault before it has touched it.
+/// In a release build, `Ok(())` at once. In a debug build, for R, O and N in turn, with
+/// `header::load` (which falls back to `vault.json.prev`):
+/// - the header loads and says `Real`: `RealVaultInDevBuild`;
+/// - the header does not load, and the folder is R or O holding a vault (`holds_vault`), or is
+///   N holding `vault.json` or `vault.json.prev`: that load's error (`HeaderCorrupt`,
+///   `NotFound` for a database without a header, and so on). The kind of such a vault cannot
+///   be read, so it may be real, and a debug build touches it no more than a real one;
+/// - anything else (no vault there, or an invented one): on to the next folder; `Ok(())` after
+///   N.
+///
+/// N was added by the stage 1 security review (finding F21): a create or a restore into an
+/// empty folder stopped before its rename leaves a real vault in N alone, which repair row 5
+/// would delete. A header that does not load was added by the same review (finding F32):
+/// restore set such a vault aside, and unlock and the repair changed files inside it. N
+/// without a header is let through, because N lacks its header while it is being built. It
+/// takes no lock and writes nothing, so a debug build refuses before it has touched anything.
 pub(crate) fn refuse_real_in_debug(paths: &VaultPaths) -> Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }
     let folders = [
-        paths.clone(),
-        VaultPaths::new(paths.sibling(OLD)),
-        VaultPaths::new(paths.sibling(NEW)),
+        (paths.clone(), true),
+        (VaultPaths::new(paths.sibling(OLD)), true),
+        (VaultPaths::new(paths.sibling(NEW)), false),
     ];
-    for folder in folders {
-        if let Ok((found, _)) = header::load(&folder)
-            && found.kind == VaultKind::Real
-        {
-            return Err(Error::RealVaultInDevBuild);
+    for (folder, settled) in folders {
+        match header::load(&folder) {
+            Ok((found, _)) if found.kind == VaultKind::Real => {
+                return Err(Error::RealVaultInDevBuild);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let unreadable_vault = if settled {
+                    holds_vault(folder.root())
+                } else {
+                    [folder.header(), folder.header_prev()]
+                        .iter()
+                        .any(|path| fs::symlink_metadata(path).is_ok())
+                };
+                if unreadable_vault {
+                    return Err(e);
+                }
+            }
         }
     }
     Ok(())

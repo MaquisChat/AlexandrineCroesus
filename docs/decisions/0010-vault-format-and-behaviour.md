@@ -1573,3 +1573,20 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   case in `a_debug_build_repairs_nothing_in_a_real_vault` (`swap.rs`): a
   real header alone in `<root>.rotating`; it failed before
   (`repair_interrupted` deleted the folder).
+- 2026-12-17, stage 1 security review, finding F32 (minor):
+  `swap::refuse_real_in_debug` let through a vault whose header did not
+  load, so a debug build's restore set such a vault aside, and its unlock
+  and repair took the locks and removed `vault.json.new` or `COMPLETE`
+  inside it before the load failed. A real vault in that state cannot be
+  told from an invented one. The guard now fails closed: when the root or
+  `<root>.old` holds a vault (`holds_vault`), or `<root>.rotating` holds
+  `vault.json` or `vault.json.prev`, and the header does not load, it
+  returns that load's error unchanged (`HeaderCorrupt`, or `NotFound` for
+  a database with no header) before anything is touched. The finding's
+  `RealVaultInDevBuild` or a new code was not used: the vault is not known
+  to be real, and the header's own code says what is wrong with it. A
+  `<root>.rotating` with no header file is still let through, as F21
+  recorded. Release builds are unchanged. New test
+  `a_debug_build_touches_no_vault_whose_header_does_not_load`
+  (`backup.rs`); it failed before (restore returned `Ok` with the vault set
+  aside under `Croesus-replaced-…`).

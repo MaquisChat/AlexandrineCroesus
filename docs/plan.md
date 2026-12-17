@@ -326,7 +326,10 @@ impl VaultSession {
 - `Reauth` is a short-lived proof that the passphrase was just entered again.
   Every sensitive operation in design 9.2 takes a `&Reauth` parameter, so it
   cannot be called without one.
-- A debug build refuses to open a vault whose kind is `Real`.
+- A debug build refuses to open a vault whose kind is `Real`. It also refuses, with the
+  header's own error, a vault whose header does not load, since its kind cannot be read: a
+  later stage's test of restoring over a vault with a broken header runs only in a release
+  build, or restores into another folder (stage 1 security review, finding F32).
 - The vault folder holds only the files stage 1 puts there (`swap::holds_only_vault_files`
   lists them). A later stage that puts another file or folder in it adds the name there in
   the same commit: otherwise the repair after an interrupted swap refuses the folder

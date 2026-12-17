@@ -1970,6 +1970,60 @@ mod tests {
         unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
     }
 
+    // Added by the stage 1 security review (finding F32): a debug build cannot read the kind of
+    // a vault whose header does not load, so it may be real; restore set it aside, and unlock
+    // and the repair changed files inside it before the load failed.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_touches_no_vault_whose_header_does_not_load() {
+        let (_tmp, paths) = fresh();
+        let (s, _rk) = new_vault(paths.root());
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let bytes = std::fs::read(paths.header()).unwrap();
+        std::fs::write(paths.header(), &bytes[..50]).unwrap();
+        // What a header write cut short leaves, which unlock's repair removes.
+        std::fs::write(paths.header_new(), b"left by a header write").unwrap();
+        let before = contents_under(paths.root());
+        let p1 = Passphrase::new(P1);
+        let result = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&p1),
+            t0() + SignedDuration::hours(1),
+        );
+        assert!(
+            matches!(result, Err(Error::HeaderCorrupt { .. })),
+            "{result:?}"
+        );
+        let unlocked = unlock_at(&paths, &p1, t0()).map(drop);
+        assert!(
+            matches!(unlocked, Err(Error::HeaderCorrupt { .. })),
+            "{unlocked:?}"
+        );
+        let repaired = crate::vault::repair_interrupted(&paths);
+        assert!(
+            matches!(repaired, Err(Error::HeaderCorrupt { .. })),
+            "{repaired:?}"
+        );
+        assert_eq!(contents_under(paths.root()), before);
+        assert!(!paths.snapshots().exists());
+        assert!(!paths.sibling(".rotating").exists());
+
+        // The same vault left in <root>.old by a swap cut short, beside an absent root.
+        let old = paths.sibling(".old");
+        std::fs::rename(paths.root(), &old).unwrap();
+        let before = contents_under(&old);
+        let unlocked = unlock_at(&paths, &p1, t0()).map(drop);
+        assert!(
+            matches!(unlocked, Err(Error::HeaderCorrupt { .. })),
+            "{unlocked:?}"
+        );
+        assert_eq!(contents_under(&old), before);
+        assert!(!paths.root().exists());
+    }
+
     #[test]
     fn restore_over_a_damaged_vault_sets_it_aside() {
         let (_tmp, paths) = fresh();
