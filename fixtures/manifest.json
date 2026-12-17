@@ -6,6 +6,7 @@
     {"path": "bank/broken/csv-day-first.csv", "sha256": "1d9312839a58e03cd1920544026d4751b521b905b20010da5936ade2d9b0987f", "source": "generator"},
     {"path": "bank/broken/csv-extra-footer.csv", "sha256": "653d720e1bf9f6fe9295b2bf356563244bbf8c1ab05c3d6b66be4199a1a279b0", "source": "generator"},
     {"path": "bank/broken/csv-extra-preamble.csv", "sha256": "9cdaadf71f5791b435c49c82d50800daa1b5bda11f93a33f73d254afb7a43f99", "source": "generator"},
+    {"path": "bank/broken/csv-missing-footer.csv", "sha256": "3029c2a5276abcec3b8585276df6cd00ad7a024a8a27eb5b6fb987de3284607d", "source": "generator"},
     {"path": "bank/broken/csv-other-currency.csv", "sha256": "06ad90ee423fbe322b950779fe23c1f29311b0e09438c1e506c465158e5938d7", "source": "generator"},
     {"path": "bank/broken/csv-unknown.csv", "sha256": "65aa25aa2b534a7257ba9e9e5573adfc732fedcf99a3b17720914bb3d63f93dc", "source": "generator"},
     {"path": "bank/broken/csv-utf8-not-1252.csv", "sha256": "9e403dbc28d81a4b04a5653ea0efa14ab6e3bda4f8ef9ccef73546ff0a16bef4", "source": "generator"},

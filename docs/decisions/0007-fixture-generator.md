@@ -73,7 +73,8 @@ impossible. The generated README, the plans and the test name now say
 ## 2026-12-17: invented bank files and the rate file (task 2.3)
 
 The generator also writes `bank/` (nine invented accounts with two files
-each, `expected.json` and seventeen broken files) and
+each, `expected.json` and seventeen broken files, eighteen since the
+dated section below) and
 `rates/ecb-history-invented.csv`, as task 2.3 of
 `docs/plans/stage-2-ledger-import.md` describes. Choices the plan left open:
 
@@ -133,3 +134,13 @@ each, `expected.json` and seventeen broken files) and
   or its setup scripts turns on line-ending conversion, so git keeps the
   bytes as written (CRLF in `fr-checking` included); the manifest hashes and
   `just fixtures-check` would show any conversion.
+
+## 2026-12-17: an eighteenth broken file (review of task 2.4)
+
+`bank/broken/csv-missing-footer.csv` is `fr-checking-1.csv` without its last
+line, the footer `Total des opérations : 21`, so the profile's one footer
+line falls on the last row. The CSV reader must fail it whole
+(`import.csv.footer`) rather than drop that row (note 0015). The file is
+built from the good file and draws nothing, so no other file's bytes
+change; the manifest gains its line, and the tree's test counts 37 bank
+files instead of 36. The broken set above is now eighteen files.

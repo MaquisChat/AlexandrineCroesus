@@ -198,7 +198,8 @@ mod tests {
                 &"rates/ecb-history-invented.csv"
             ]
         );
-        assert_eq!(paths.iter().filter(|p| p.starts_with("bank/")).count(), 36);
+        // Eighteen good files, `expected.json` and eighteen broken files (note 0007).
+        assert_eq!(paths.iter().filter(|p| p.starts_with("bank/")).count(), 37);
     }
     /// The paths `manifest.json` lists, in its order.
     fn listed_paths(manifest: &str) -> Vec<&str> {

@@ -669,7 +669,7 @@ mod tests {
                 .iter()
                 .filter(|n| n.starts_with("bank/broken/"))
                 .count(),
-            17
+            18
         );
         for (path, bytes) in bank_files() {
             if !path.ends_with(".json") && !path.contains("too-deep") {
@@ -702,6 +702,20 @@ mod tests {
         assert_eq!(fr_amount(240_000, '\u{202F}'), "2\u{202F}400,00");
         assert_eq!(plain_amount(-450), "-4.50");
         assert_eq!(day(9, 1).weekday(), time::Weekday::Tuesday);
+    }
+
+    #[test]
+    fn missing_footer_file_is_the_good_file_without_its_footer() {
+        let good = file("bank/fr-checking-1.csv");
+        let footer = b"Total des op\xE9rations : ";
+        let start = good
+            .windows(footer.len())
+            .position(|w| w == footer)
+            .unwrap();
+        // The footer is the last line; the line before it, the last row, keeps its line ending.
+        assert!(good[..start].ends_with(b"\r\n"));
+        assert_eq!(good[start..].iter().filter(|&&b| b == b'\n').count(), 1);
+        assert_eq!(file("bank/broken/csv-missing-footer.csv"), good[..start]);
     }
 
     #[test]

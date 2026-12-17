@@ -1,4 +1,4 @@
-//! `bank/broken/`: seventeen files, each a good file of the set with one deliberate fault, for
+//! `bank/broken/`: eighteen files, each a good file of the set with one deliberate fault, for
 //! the readers' failure paths. Every one but `ofx-too-deep.ofx`, which is written from nothing,
 //! keeps a `CANARY-` marker from the rows it keeps.
 
@@ -146,6 +146,10 @@ pub(super) fn files(good: &Good) -> Vec<(String, Vec<u8>)> {
     );
     let mut footer = good.fr_checking.clone();
     footer.push("Fin du relevé".to_string());
+    // The footer, `Total des opérations : N`, is the last line; without it the profile's one
+    // footer line would be the last row.
+    let mut no_footer = good.fr_checking.clone();
+    no_footer.pop();
     let mut dates_day_first = good.us_checking.clone();
     for row in dates_day_first.iter_mut().skip(1) {
         row[0] = day_first(&row[0]);
@@ -178,6 +182,7 @@ pub(super) fn files(good: &Good) -> Vec<(String, Vec<u8>)> {
         ),
         named("csv-extra-preamble.csv", csv::fr_checking_bytes(&preamble)),
         named("csv-extra-footer.csv", csv::fr_checking_bytes(&footer)),
+        named("csv-missing-footer.csv", csv::fr_checking_bytes(&no_footer)),
         named(
             "csv-day-first.csv",
             csv::us_checking_bytes(&dates_day_first),

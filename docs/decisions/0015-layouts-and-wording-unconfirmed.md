@@ -78,12 +78,17 @@
   - SHA-256 hex for heading fingerprints is a small helper in
     `crates/core/src/import/mod.rs`: the vault's own is private to the vault
     module, which this task does not change.
-- **2026-12-17, task 2.4. The stage plan is corrected in two places.**
-  Step 2's expected failure: Rust 1.97 also reports `cannot find type`,
-  `cannot find value MAX_FILE_BYTES` and that the reference profile (written
-  in step 3) cannot be read, and the integration tests, run on their own,
-  report `unresolved import` rather than `cannot find function`. Step 6's
-  `git add` gains `docs/decisions`, which holds this note.
+- **2026-12-17, task 2.4. The stage plan is corrected in three places
+  (steps 2, 4 and 6).** Step 2's expected failure: Rust 1.97 also reports
+  `cannot find type`, `cannot find value MAX_FILE_BYTES` and that the
+  reference profile (written in step 3) cannot be read, and the integration
+  tests, run on their own, report `unresolved import` rather than `cannot
+  find function`. Step 4's proposal rule is clarified as the CSV choices
+  above say: a heading row has at least two non-blank cells, each a known
+  heading word; the first column of dates is `Date`; the description is the
+  column of other text (not all dates, not all numbers). Step 6's `git add`
+  gains `docs/decisions`, which holds this note. (Corrected 2026-12-17 after
+  review: this line said "two places" and the step 4 bullet carried no date.)
 - **2026-12-17, task 2.4. Tests added beside the plan's**: the error text of
   an import failure and of an invalid profile; the field each profile rule
   names, and no profile text in the error; the built-in profiles as written,
@@ -94,6 +99,55 @@
   large or in UTF-16; proposals with no separator, with a blank heading cell,
   and with two date and two number columns; line endings, quotes and the
   pinned-encoding order in detection.
+- **2026-12-17, task 2.4, after review. A footer line is looked at before
+  it is dropped.** The plan's step 4 and decision 7 dropped the last
+  `skip_below` non-blank lines unseen, so a file whose footer was missing or
+  shorter than its profile says lost its last row with no error and no review
+  item: `fr-checking-1.csv` without `Total des opérations : 21` read as 20
+  rows. Now each footer line is split first, and one with the heading's cell
+  count whose date cell the profile's format reads would be a row: the whole
+  file fails with a new code, `import.csv.footer`, stage `csv.rows`, the
+  profile id, that line and its cells' shapes. A footer with another cell
+  count, or with no date the profile reads in the date column, is dropped as
+  before. A footer that does carry a readable date in that column (a balance
+  line dated like a row, say) also fails the file; that is safe, and a
+  layout sample would show the need for a profile field. The plan's step 4,
+  decision 7, the task's error list and review focus 1 are corrected with
+  dated lines, step 1 gains the test `missing_footer_line_fails_the_whole_file`,
+  and the generator writes an eighteenth broken file,
+  `bank/broken/csv-missing-footer.csv` (`fr-checking-1.csv` without its
+  footer line; task 2.3's count and list are corrected and note 0007 gains a
+  dated line).
+- **2026-12-17, task 2.4, after review. A profile pinned to Windows-1252
+  does not match UTF-8 text.** Windows-1252 decodes any bytes without
+  failing, so the plan's rule ("a pinned encoding that cannot decode the
+  bytes means this profile does not match") never applied to it, and the
+  plan's test passed only because the reference heading has accented
+  letters. A profile pinned to Windows-1252 whose heading is plain ASCII read
+  a UTF-8 file with every accented letter garbled (`É` as `Ã‰`) into the
+  original description, which never changes, and sent a no-break-space
+  grouped amount to review. Now such a profile does not match when the bytes,
+  with no byte-order mark, are valid UTF-8 holding at least one byte of 0x80
+  or above: a real Windows-1252 file with accented letters is practically
+  never valid UTF-8. The file then gets a proposal, in UTF-8. Plain ASCII
+  still matches (it reads the same in both), and so does UTF-8 after a
+  byte-order mark, which `decode` reads as UTF-8 whatever the profile pins.
+  The rule lives in `read_csv` (`profile_text` in `import/csv.rs`), not in
+  `decode`: a pinned encoding is still used as stated there, and the OFX
+  reader's header names its encoding itself. The plan's step 4, decision 8
+  and review focus 1 are corrected with dated lines.
+- **2026-12-17, task 2.4, after review. Tests added**: inline in `csv.rs`,
+  `a_footer_line_is_dropped_only_when_it_would_not_read_as_a_row` (footers
+  of another cell count, or of the heading's count with no readable date,
+  blank lines around them, are dropped; a last row read as the footer fails
+  with its line and shapes, even one whose amount would go to review; a
+  heading with nothing below it) and
+  `utf8_text_never_reads_under_a_windows_1252_profile` (an ASCII heading
+  pinned to Windows-1252: UTF-8 bytes get a proposal; the same text in
+  Windows-1252 reads every letter and amount; plain ASCII and UTF-8 after a
+  byte-order mark are read); in `crates/core/tests/readers.rs`,
+  `missing_footer_line_fails_the_whole_file`; in the generator,
+  `missing_footer_file_is_the_good_file_without_its_footer`.
 - **2026-12-17, task 2.5. The OFX and QFX layout handled here comes from
   general knowledge of the format, not from a source read for this project**
   (`crates/core/src/import/ofx.rs`, which begins with the same sentence).
@@ -324,3 +378,10 @@ Task 2.6 adds `crates/core/src/import/qif.rs` and its tests in
 dependency changed.
 Task 2.7 adds `crates/core/src/import/normalise.rs` with its tests inline and
 declares the module in `import/mod.rs`; no dependency changed.
+The review of tasks 2.4 to 2.7 changes `crates/core/src/import/csv.rs` (the
+footer check, the new code `import.csv.footer` and the Windows-1252 rule),
+`crates/core/tests/readers.rs`, the generator's
+`crates/fixturegen/src/bank/{broken,mod}.rs` and `tree.rs` (its count of
+generated bank files), and adds
+`fixtures/bank/broken/csv-missing-footer.csv` to `fixtures/` and its
+manifest; no dependency changed and the vault module is untouched.

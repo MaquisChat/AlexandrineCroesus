@@ -152,6 +152,23 @@ fn extra_footer_line_fails_the_whole_file() {
 }
 
 #[test]
+fn missing_footer_line_fails_the_whole_file() {
+    let err = read("bank/broken/csv-missing-footer.csv", Currency::Eur)
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), "import.csv.footer");
+    let failure = err.import_failure().unwrap();
+    assert_eq!(
+        (failure.stage, failure.profile_id.as_deref()),
+        ("csv.rows", Some("inv-fr-checking"))
+    );
+    // The last row, which the profile would have dropped as its footer: three preamble lines,
+    // the heading, then the rows.
+    let last = 4 + u32::try_from(expected_rows("fr-checking-1.csv")).unwrap();
+    assert_eq!((failure.row, failure.fields.len()), (Some(last), 4));
+}
+
+#[test]
 fn day_first_dates_under_a_month_first_profile_fail_the_whole_file() {
     assert_eq!(
         read("bank/broken/csv-day-first.csv", Currency::Usd)

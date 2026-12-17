@@ -2,11 +2,12 @@
 //!
 //! A file is read line by line: each non-blank line after the heading is one row, split into
 //! cells by the `csv` crate. A row with the wrong number of cells, a date the profile's format
-//! refuses, or a fixed currency that is not the account's fails the whole file (stage 2 plan,
-//! decision 6); an amount that needs the owner, or a row in another currency, goes to review and
-//! the file carries on. A layout no profile knows is never guessed: the caller gets a proposal.
+//! refuses, a fixed currency that is not the account's, or a footer line that would read as a
+//! row fails the whole file (stage 2 plan, decisions 6 and 7); an amount that needs the owner, or
+//! a row in another currency, goes to review and the file carries on. A layout no profile knows
+//! is never guessed: the caller gets a proposal.
 
-use super::detect::{TextEncoding, decode, detect_separator, lines, split_cells};
+use super::detect::{TextEncoding, UTF8_MARK, decode, detect_separator, lines, split_cells};
 use super::headings::{Role, heading_role};
 use super::numbers::{AmountCells, AmountReading, read_amount};
 use super::profile::{AmountColumns, CurrencySource, Profile, heading_fingerprint};
@@ -60,10 +61,10 @@ const PROPOSAL_QUOTE: char = '"';
 
 /// Reads a CSV file for an account in `currency`. Each profile is tried in the order given: the
 /// file is decoded in its encoding (one that cannot decode the bytes means the profile does not
-/// match), split by its separator, and its heading row looked for first at line
-/// `skip_above + 1`, then at lines 1 to 20. The first profile that finds its heading reads the
-/// file; none does: `NeedsMapping`. The size is checked first (`import.too_large`); a file that
-/// cannot be decoded at all is `import.encoding`.
+/// match, and so does Windows-1252 for UTF-8 text: `profile_text`), split by its separator, and
+/// its heading row looked for first at line `skip_above + 1`, then at lines 1 to 20. The first
+/// profile that finds its heading reads the file; none does: `NeedsMapping`. The size is checked
+/// first (`import.too_large`); a file that cannot be decoded at all is `import.encoding`.
 pub fn read_csv(bytes: &[u8], profiles: &[Profile], currency: Currency) -> Result<CsvOutcome> {
     check_size(bytes.len())?;
     let mut texts: Vec<(Option<TextEncoding>, Option<String>)> = Vec::new();
@@ -83,7 +84,7 @@ pub fn read_csv(bytes: &[u8], profiles: &[Profile], currency: Currency) -> Resul
 }
 
 /// The text in the encoding `pinned` (`None`: detected), decoded once per encoding; `None` when
-/// that encoding cannot decode the bytes.
+/// a profile in that encoding does not match the bytes (`profile_text`).
 fn decoded<'t>(
     texts: &'t mut Vec<(Option<TextEncoding>, Option<String>)>,
     bytes: &[u8],
@@ -92,11 +93,27 @@ fn decoded<'t>(
     let index = match texts.iter().position(|(encoding, _)| *encoding == pinned) {
         Some(index) => index,
         None => {
-            texts.push((pinned, decode(bytes, pinned).ok().map(|(text, _)| text)));
+            texts.push((pinned, profile_text(bytes, pinned)));
             texts.len() - 1
         }
     };
     texts[index].1.as_deref()
+}
+
+/// The text a profile in the encoding `pinned` reads, or `None` when such a profile does not match
+/// the bytes: the encoding cannot decode them, or it is Windows-1252 and the bytes, with no
+/// byte-order mark, are valid UTF-8 holding at least one byte of 0x80 or above. Windows-1252
+/// decodes any bytes without failing, so UTF-8 read in it would garble every accented letter and
+/// no-break space and still match a heading of plain ASCII letters; a real Windows-1252 file with
+/// such letters is practically never valid UTF-8 (stage 2 plan, task 2.4, corrected 2026-12-17,
+/// note 0015). After a byte-order mark the text is UTF-8 whatever the profile pins (`decode`).
+fn profile_text(bytes: &[u8], pinned: Option<TextEncoding>) -> Option<String> {
+    let utf8_not_ascii =
+        !bytes.starts_with(UTF8_MARK) && !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok();
+    if pinned == Some(TextEncoding::Windows1252) && utf8_not_ascii {
+        return None;
+    }
+    decode(bytes, pinned).ok().map(|(text, _)| text)
 }
 
 /// The heading row: its line number and cells.
@@ -155,7 +172,19 @@ fn read_rows(
         .skip(to_usize(heading.line))
         .filter(|(_, line)| !line.trim().is_empty())
         .collect();
-    data.truncate(data.len().saturating_sub(to_usize(profile.skip_below)));
+    // The last `skip_below` lines are the footer, but each is looked at before it is dropped: one
+    // with the heading's cell count and a date the profile reads would be a row, and dropping it
+    // would lose a transaction without a trace when the footer is missing or shorter.
+    let footer = data.len().saturating_sub(to_usize(profile.skip_below));
+    for &(line, text) in &data[footer..] {
+        let cells = split_cells(text, separator, profile.quote);
+        if cells.len() == heading.cells.len()
+            && parse_date(&cells[profile.date_column], profile.date_format).is_some()
+        {
+            return Err(fail("import.csv.footer", line, &cells));
+        }
+    }
+    data.truncate(footer);
     let mut raw = Vec::with_capacity(data.len());
     let mut rows = Vec::with_capacity(data.len());
     for (line, text) in data {
@@ -374,7 +403,7 @@ fn to_usize(n: u32) -> usize {
 mod tests {
     use super::*;
     use crate::import::MAX_FILE_BYTES;
-    use crate::import::profile::built_in;
+    use crate::import::profile::{HeadingMatch, built_in};
     use crate::time::ymd;
 
     fn read(text: &str, currency: Currency) -> Result<CsvOutcome> {
@@ -525,6 +554,129 @@ mod tests {
                 .to_string(),
             "import.profile_invalid field=balance_column"
         );
+    }
+
+    #[test]
+    fn a_footer_line_is_dropped_only_when_it_would_not_read_as_a_row() {
+        let mut profiles = built_in();
+        let us = profiles
+            .iter_mut()
+            .find(|p| p.id == "inv-us-checking")
+            .unwrap();
+        us.skip_below = 1;
+        // The heading and one row.
+        let top = "Date,Description,Amount,Balance\n09/01/2026,CAFE,-4.50,10.00\n";
+        // A footer with another cell count, or with the heading's count and no date the
+        // profile reads, is dropped.
+        for footer in [
+            "End of statement\n",
+            "Total,,-4.50,\n",
+            "\n\nTotal,,-4.50,\n\n",
+        ] {
+            let CsvOutcome::Read(file) = read_csv(
+                format!("{top}{footer}").as_bytes(),
+                &profiles,
+                Currency::Usd,
+            )
+            .unwrap() else {
+                panic!()
+            };
+            assert_eq!(file.raw.len(), 1, "{footer:?}");
+        }
+        // A last line that reads as a row is never dropped as the footer: the whole file fails.
+        for text in [
+            format!("{top}09/02/2026,LIVRES,-12.00,-2.00\n"),
+            format!("{top}09/02/2026,LIVRES,1.2.3,\n"),
+            "Date,Description,Amount,Balance\n09/02/2026,LIVRES,-12.00,-2.00\n".to_string(),
+        ] {
+            let err = read_csv(text.as_bytes(), &profiles, Currency::Usd).unwrap_err();
+            let failure = err.import_failure().unwrap();
+            assert_eq!(
+                (failure.code, failure.stage, failure.profile_id.as_deref()),
+                ("import.csv.footer", "csv.rows", Some("inv-us-checking"))
+            );
+            assert_eq!(
+                (failure.row, failure.fields[0].kind, failure.fields.len()),
+                (
+                    Some(u32::try_from(text.lines().count()).unwrap()),
+                    FieldKind::Date,
+                    4
+                )
+            );
+            assert_eq!(err.to_string(), "import.csv.footer stage=csv.rows");
+        }
+        // With no line after the heading there is nothing to check or drop.
+        let CsvOutcome::Read(file) = read_csv(
+            b"Date,Description,Amount,Balance\n",
+            &profiles,
+            Currency::Usd,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(file.raw.is_empty());
+    }
+
+    #[test]
+    fn utf8_text_never_reads_under_a_windows_1252_profile() {
+        // The reference profile with a heading of plain ASCII letters, which reads the same in
+        // either encoding, so only the bytes below it can tell the two apart.
+        let mut profiles = built_in();
+        let fr = profiles
+            .iter_mut()
+            .find(|p| p.id == "inv-fr-checking")
+            .unwrap();
+        fr.heading = HeadingMatch::Cells(
+            ["Date", "Libelle", "Debit", "Credit"]
+                .map(String::from)
+                .to_vec(),
+        );
+        (fr.skip_above, fr.skip_below) = (0, 0);
+        let text = "Date;Libelle;Debit;Credit\r\n03/09/2026;CARTE X0005 02/09 ÉPICERIE VAUCLOS;87,33;\r\n17/09/2026;VIREMENT RECU;;1\u{a0}234,56\r\n";
+        // As UTF-8 the file gets a proposal; no row is read with its letters garbled.
+        let CsvOutcome::NeedsMapping(p) =
+            read_csv(text.as_bytes(), &profiles, Currency::Eur).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((p.encoding, p.heading_row), (TextEncoding::Utf8, Some(1)));
+        // The same text in Windows-1252 is read, every letter and amount as written.
+        let (bytes, _, unmappable) = encoding_rs::WINDOWS_1252.encode(text);
+        assert!(!unmappable);
+        let CsvOutcome::Read(file) = read_csv(&bytes, &profiles, Currency::Eur).unwrap() else {
+            panic!()
+        };
+        let parsed: Vec<(&str, i64)> = file
+            .rows
+            .iter()
+            .map(|row| match row {
+                RowReading::Parsed(p) => (p.description.as_str(), p.amount_minor),
+                RowReading::NeedsReview { reason, .. } => panic!("{reason}"),
+            })
+            .collect();
+        assert_eq!(
+            parsed,
+            [
+                ("CARTE X0005 02/09 ÉPICERIE VAUCLOS", -8733),
+                ("VIREMENT RECU", 123_456)
+            ]
+        );
+        // Plain ASCII reads the same in both, and UTF-8 after a byte-order mark is decoded as
+        // UTF-8 whatever the profile pins: both are read.
+        let ascii = text.replace('É', "E").replace('\u{a0}', " ");
+        let mut marked = UTF8_MARK.to_vec();
+        marked.extend_from_slice(text.as_bytes());
+        for bytes in [ascii.into_bytes(), marked] {
+            let CsvOutcome::Read(file) = read_csv(&bytes, &profiles, Currency::Eur).unwrap() else {
+                panic!()
+            };
+            assert_eq!(file.profile_id, "inv-fr-checking");
+            assert!(
+                file.rows
+                    .iter()
+                    .all(|row| matches!(row, RowReading::Parsed(_)))
+            );
+        }
     }
 
     #[test]
