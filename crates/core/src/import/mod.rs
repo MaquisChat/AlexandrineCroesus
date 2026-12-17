@@ -9,6 +9,7 @@ pub mod csv;
 pub mod detect;
 pub mod headings;
 pub mod numbers;
+pub mod ofx;
 pub mod profile;
 pub mod shape;
 

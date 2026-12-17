@@ -25,7 +25,8 @@ pub enum TextEncoding {
     Windows1252,
 }
 
-const UTF8_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
+/// The UTF-8 byte-order mark.
+pub(crate) const UTF8_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 /// The kind a file's first bytes announce. After a UTF-8 byte-order mark and white space, text
 /// starting `OFXHEADER:`, `<?xml`, `<?OFX` or `<OFX>` (case ignored) is OFX; a first line

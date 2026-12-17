@@ -637,7 +637,7 @@ fixed = "EUR"                         # or column = N
 - Consumes: `ReadFile`, `RawRecord`, `ParsedRow`, `RowReading`, `ImportFailure`, `FieldShape`, `shape`, `field_kind`, `MAX_FILE_BYTES` (2.4); `parse_amount`, `NumberFormat` (2.1); `encoding_rs` decoding as in 2.4.
 - Produces: `pub const MAX_FIELD_BYTES: usize = 64 * 1024; pub const MAX_DEPTH: usize = 32; pub fn read_ofx(bytes: &[u8], currency: Currency) -> Result<ReadFile>;` with `profile_id == "ofx"`. `ImportFailed` codes and stages: as listed in 2.4 (`ofx.header`, `ofx.markup`, `ofx.statement`, `ofx.rows`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 ```rust
 // ofx.rs (private helpers under test: fn header_encoding(bytes: &[u8]) -> Result<TextEncoding>; fn leaf_text(body: &str, tag: &str) -> Result<Option<String>>)
 #[test] fn header_decides_the_encoding_in_a_fixed_order() {
@@ -671,8 +671,8 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
     for file in ["bank/broken/ofx-decimal-comma.ofx", "bank/broken/ofx-date-timezone.ofx"] { assert_eq!(dated(&ofx(file, Currency::Eur).unwrap()), dated(&good)); }
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::ofx && cargo test --locked -p croesus-core --test readers` does not compile: `read_ofx` is not defined.
-- [ ] **Step 3: Implement `read_ofx` in `import/ofx.rs`.** Begin the file with this comment, and add the same sentence to the decision note of task 2.4:
+- [x] **Step 2: Run and see them fail.** With `pub mod ofx;` declared and the file holding only the tests, `cargo test --locked -p croesus-core --lib -- import::ofx` does not compile: `cannot find function` `header_encoding` and `leaf_text`, `cannot find type` `TextEncoding`; run on its own, `cargo test --locked -p croesus-core --test readers` does not compile: `unresolved import` of `read_ofx` (Rust 1.97; corrected 2026-12-17, note 0015).
+- [x] **Step 3: Implement `read_ofx` in `import/ofx.rs`.** Begin the file with this comment, and add the same sentence to the decision note of task 2.4:
 ```rust
 //! Built from invented samples; confirm against layout samples in stage 3.
 //! The OFX and QFX layout handled here comes from general knowledge of the format, not from a source read for this project.
@@ -683,8 +683,8 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
   4. Stage `ofx.statement`: exactly one statement, at `OFX/BANKMSGSRSV1/STMTTRNRS/STMTRS` or `OFX/CREDITCARDMSGSRSV1/CCSTMTTRNRS/CCSTMTRS`; none or several: `import.ofx.statement_count`. `CURDEF` must be the account's code, else `import.ofx.currency`. `account_last4` is the last four characters of `BANKACCTFROM/ACCTID` or `CCACCTFROM/ACCTID`. `closing_balance` is `LEDGERBAL` (`DTASOF`, `BALAMT`), or `None` when either cannot be read.
   5. Each `BANKTRANLIST/STMTTRN`, numbered from 1, becomes one raw record holding every leaf as (tag, text), and one row: `DTPOSTED` and `DTUSER` are the first eight characters read as `YYYYMMDD`, never shifted by any time zone that follows (missing or unreadable `DTPOSTED`: `import.ofx.date`, stage `ofx.rows`, with the record's field shapes); `TRNAMT` goes through `parse_amount` with no grouping marks, `LeadingMinus` only, and the decimal mark `,` if the text has a comma, `.` otherwise; `source_id` is `FITID` when not blank; `description` is `NAME`, then a space and `MEMO` when `MEMO` is present, not empty and different; `MEMO` alone when `NAME` is absent or empty; `CHECK <CHECKNUM>` when both are absent or empty.
   6. `stable_ids` is true only when every row has a `FITID` and none repeats within the file.
-- [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::ofx && cargo test --locked -p croesus-core --test readers`
-- [ ] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add in-house OFX and QFX reader"`
+- [x] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::ofx && cargo test --locked -p croesus-core --test readers`
+- [x] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add in-house OFX and QFX reader"`
 
 ### Task 2.6: QIF reader
 **Files:**

@@ -7,6 +7,7 @@ use support::*;
 use croesus_core::error::Result;
 use croesus_core::import::csv::{CsvOutcome, read_csv};
 use croesus_core::import::headings::Role;
+use croesus_core::import::ofx::read_ofx;
 use croesus_core::import::profile::built_in;
 use croesus_core::import::{ParsedRow, ReadFile, RowReading};
 use croesus_core::money::Currency;
@@ -184,4 +185,84 @@ fn amount_in_another_currency_goes_to_review() {
             .code(),
         "import.csv.currency"
     );
+}
+
+fn ofx(file: &str, currency: Currency) -> Result<ReadFile> {
+    read_ofx(&fixture(file), currency)
+}
+
+fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> {
+    parsed(r)
+        .iter()
+        .map(|p| (p.posted_date, p.amount_minor))
+        .collect()
+}
+
+#[test]
+fn bank_and_card_statements_read_in_both_forms() {
+    for (file, currency) in [
+        ("bank/fr-ofx-bank-1.ofx", Currency::Eur),
+        ("bank/fr-ofx-card-1.ofx", Currency::Eur),
+        ("bank/us-ofx2-bank-1.ofx", Currency::Usd),
+        ("bank/us-qfx-card-1.qfx", Currency::Usd),
+    ] {
+        let r = ofx(file, currency).unwrap();
+        assert_eq!(r.profile_id, "ofx");
+        assert!(r.stable_ids);
+        assert!(r.closing_balance.is_some());
+        assert_eq!(r.account_last4.as_ref().map(|s| s.len()), Some(4));
+        assert_eq!(
+            parsed(&r).len(),
+            expected_rows(file.trim_start_matches("bank/"))
+        );
+        assert!(parsed(&r).iter().all(|p| p.source_id.is_some()));
+    }
+    // The charset comes from the header.
+    assert!(
+        parsed(&ofx("bank/fr-ofx-bank-1.ofx", Currency::Eur).unwrap())
+            .iter()
+            .any(|p| p.description.contains('É'))
+    );
+}
+
+#[test]
+fn broken_files_fail_or_degrade_as_stated() {
+    let code = |file: &str| ofx(file, Currency::Eur).err().unwrap().code();
+    let good = ofx("bank/fr-ofx-bank-1.ofx", Currency::Eur).unwrap();
+    assert_eq!(
+        code("bank/broken/ofx-truncated.ofx"),
+        "import.ofx.truncated"
+    );
+    assert_eq!(code("bank/broken/ofx-too-deep.ofx"), "import.ofx.depth");
+    assert_eq!(
+        code("bank/broken/ofx-oversized-field.ofx"),
+        "import.ofx.field_too_large"
+    );
+    assert_eq!(
+        ofx("bank/fr-ofx-bank-1.ofx", Currency::Usd)
+            .err()
+            .unwrap()
+            .code(),
+        "import.ofx.currency"
+    );
+    let missing = ofx("bank/broken/ofx-missing-fitid.ofx", Currency::Eur).unwrap();
+    assert!(!missing.stable_ids);
+    assert_eq!(
+        parsed(&missing)
+            .iter()
+            .filter(|p| p.source_id.is_none())
+            .count(),
+        1
+    );
+    let twice = ofx("bank/broken/ofx-duplicate-fitid.ofx", Currency::Eur).unwrap();
+    assert!(!twice.stable_ids);
+    // Every row is kept.
+    assert_eq!(dated(&twice), dated(&good));
+    assert_eq!(dated(&missing), dated(&good));
+    for file in [
+        "bank/broken/ofx-decimal-comma.ofx",
+        "bank/broken/ofx-date-timezone.ofx",
+    ] {
+        assert_eq!(dated(&ofx(file, Currency::Eur).unwrap()), dated(&good));
+    }
 }

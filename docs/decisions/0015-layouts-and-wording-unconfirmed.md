@@ -94,6 +94,77 @@
   large or in UTF-16; proposals with no separator, with a blank heading cell,
   and with two date and two number columns; line endings, quotes and the
   pinned-encoding order in detection.
+- **2026-12-17, task 2.5. The OFX and QFX layout handled here comes from
+  general knowledge of the format, not from a source read for this project**
+  (`crates/core/src/import/ofx.rs`, which begins with the same sentence).
+  Unconfirmed with it: the header keys and values (`OFXHEADER:`; `ENCODING`
+  `UTF-8`, `UNICODE`, `USASCII`; `CHARSET` `1252`, `ISO-8859-1`, `NONE`; the
+  XML declaration's `encoding` `UTF-8`, `windows-1252`, `ISO-8859-1`; the
+  `<?OFX …?>` start); the five named entities and the two numeric forms; the
+  tags the older form writes empty with no close tag (`NAME`, `MEMO`,
+  `CHECKNUM`, `REFNUM`, `PAYEEID`, `DTUSER`); the two statement paths
+  (`OFX/BANKMSGSRSV1/STMTTRNRS/STMTRS`,
+  `OFX/CREDITCARDMSGSRSV1/CCSTMTTRNRS/CCSTMTRS`); the statement's `CURDEF`,
+  `BANKACCTFROM` or `CCACCTFROM` with `ACCTID`, `LEDGERBAL` with `DTASOF` and
+  `BALAMT`, and `BANKTRANLIST/STMTTRN` with `DTPOSTED`, `DTUSER`, `TRNAMT`,
+  `FITID`, `NAME`, `MEMO` and `CHECKNUM`; dates as `YYYYMMDD` with an optional
+  time and zone after them; amounts with no grouping marks and a leading
+  minus.
+- **2026-12-17, task 2.5. Builder choices in the OFX reader** that the stage
+  plan leaves open:
+  - The header is looked for after a UTF-8 byte-order mark and white space,
+    as `sniff_kind` does; starts, keys and values are compared without regard
+    to ASCII case. A header line with no colon, `ENCODING` or `CHARSET` given
+    twice, an XML declaration with no `?>`, attributes not written
+    `name="value"` or `name='value'`, or `encoding` given twice is
+    `import.ofx.header`. A file that starts `<?OFX` has no declaration and is
+    UTF-8. A file that starts `<OFX>` with no header is `import.ofx.header`,
+    as the plan orders, though `sniff_kind` calls it OFX.
+  - The text is decoded with task 2.4's `decode` in the encoding the header
+    names, so a UTF-8 byte-order mark wins over the header, and bytes that are
+    not valid in the named encoding are `import.encoding`. The mark's constant
+    in `detect.rs` is now visible to the crate for this.
+  - A tag name is ASCII letters, digits and dots, the same definition task
+    2.14's scan uses; it is read without regard to case and kept upper-cased.
+    Anything else between `<` and `>` (an attribute, a `_`, a `/` before `>`)
+    is `import.ofx.markup`; `<?` with no `?>` is `import.ofx.truncated`.
+  - Leaf text is trimmed of white space, then its entities are replaced; its
+    size is measured after. A numeric reference that names no character (a
+    surrogate, a number too large, no digits, no `;`) and `&#X…;` stay as
+    written.
+  - Non-blank text that does not follow an open tag (after a close tag, or
+    before the first tag) is `import.ofx.structure`, as is a close tag with
+    nothing open.
+  - A blank `FITID` in the older form is followed by blank text, so under the
+    plan's rule it is an aggregate and the file fails
+    (`import.ofx.structure`); in the newer form `<FITID></FITID>` holds no
+    leaf and the row has no identifier.
+  - A raw record holds every leaf of its `STMTTRN` in order; a leaf inside a
+    nested aggregate is named by its path, e.g. `PAYEE/NAME`. The row's fields
+    are read from the `STMTTRN`'s own leaves, the first of each tag. Several
+    `BANKTRANLIST` aggregates are read in order and their records numbered on.
+  - A blank `DTUSER` is no transaction date; one that is not blank and does
+    not read is `import.ofx.date`, as the CSV reader treats a transaction
+    date. A missing `TRNAMT` is a review item (`amount.empty`), and a leading
+    `+` is one too (`amount.malformed`, stage 2 plan, decision 2). `BALAMT` is
+    read like `TRNAMT`.
+  - A missing `CURDEF` is `import.ofx.currency`. `account_last4` is the last
+    four characters of the first `ACCTID` under `BANKACCTFROM`, then
+    `CCACCTFROM`, all of them when there are fewer, none when it is blank.
+  - Every failure the reader raises names the profile `ofx`; the size and
+    decoding failures come from the shared functions and name none. Only
+    `import.ofx.date` carries a row and field shapes.
+  - The stage plan's step 2 is corrected: Rust 1.97 reports `cannot find
+    function` `header_encoding` and `leaf_text` and `cannot find type`
+    `TextEncoding` in the inline tests, and `unresolved import` of `read_ofx`
+    in the integration tests, rather than "`read_ofx` is not defined".
+- **2026-12-17, task 2.5. Tests added beside the plan's**, inline in
+  `ofx.rs`: each row field, description rule and review reason, raw field
+  paths, a short account number and a decimal-comma balance; a bad date's
+  record number and shapes, with no value in the error; statement counts,
+  structure and markup failures, a card statement in another currency, and
+  lower-case tags; the depth and field-size limits exactly; the header
+  details above; numeric references that stay as written.
 
 ## Why
 
@@ -123,3 +194,7 @@ Changed: `crates/core/src/import/mod.rs`, `crates/core/src/error.rs` (two
 variants: `import.profile_invalid` and the import failures), the shared test
 helpers. No dependency changed and the vault module is untouched. The owner
 sees nothing yet; stage 3's mapping screen (task 3.6) shows the proposal.
+Task 2.5 adds `crates/core/src/import/ofx.rs` and its tests in
+`crates/core/tests/readers.rs`, declares the module in `import/mod.rs` and
+makes the byte-order mark's constant in `detect.rs` visible to the crate; no
+dependency changed.
