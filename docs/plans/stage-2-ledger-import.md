@@ -4,7 +4,7 @@
 
 **Goal:** Invented bank files in CSV, OFX, QFX and QIF import into the encrypted vault once and only once, in two currencies, with transfers linked, every import undoable, an open-format export, and a layout-sample tool that never copies a value.
 **Architecture:** Everything lives in `croesus-core`. Readers turn bytes into raw records and parsed rows without touching the database; pure functions normalise and match them; `import::batch` writes one batch in one database transaction through the `ledger` interface, the only code that writes ledger rows. The command-line tool is a thin layer over these functions, and nothing in this stage opens a network connection.
-**Tech Stack:** Rust 1.97.0; `rusqlite` =0.43.0 (`bundled-sqlcipher`, `backup`); `sha2` =0.11.1; `age` =0.12.1; `rand` =0.10.4; `time` =0.3.55; `csv` =1.4.0; `encoding_rs` =0.8.44; `toml` =0.9.8; `tar` =0.4.46; `serde` =1.0.228; `thiserror` =2.0.21; `clap` =4.6.10; `tempfile` =3.27.0 (tests). Not in `docs/plan.md` section 4: `serde_json` (raw records and saved old values are stored as JSON; tests read `expected.json`), version chosen under the 14-day rule, with a decision note. `quick-xml` is not used in this stage: the OFX reader is in-house.
+**Tech Stack:** Rust 1.97.0. Already in `croesus-core` from stage 1, at the versions in `Cargo.lock`: `rusqlite` =0.43.0 (`bundled-sqlcipher`, `backup`), `sha2` =0.11.1, `age` =0.13.0, `rand` =0.10.4 (only through stage 1's `random_array`, below), `time` =0.3.55 (`formatting`, `parsing`), `serde` =1.0.228, `serde_json` =1.0.157, `thiserror` =2.0.21; `clap` =4.6.10 in the CLI; `tempfile` =3.27.0 (tests). New in this stage, and nowhere else: `csv` =1.4.0, `encoding_rs` =0.8.44, `toml` =1.2.3 (already in `Cargo.lock` through `tauri`'s build tools), `tar` =0.4.46. `quick-xml` is not used in this stage: the OFX reader is in-house.
 **Spec:** `docs/design.md` sections 9.6 (export), 9.7, 9.9 (layout sample, safe diagnostic), 11.1, 11.2, 11.5 (the two-currency rules), 12, 14; `docs/plan.md` section 7, stage 2.
 
 ## Global Constraints
@@ -36,24 +36,26 @@ Everything else in docs/plan.md section 1 also applies.
 2. **Overlap** (section 6 item 2): the same file twice, two files sharing ten days, two identical purchases on one day. The owner expects no duplicate, both twins, and an undo that puts everything back. Task 2.8: `overlap_creates_nothing_new`, `twins_survive_overlap`, `rows_from_one_file_never_merge`. Task 2.9a: `same_file_again_creates_nothing_and_says_so`, `overlapping_file_adds_only_the_new_rows`. Task 2.9b: `import_then_undo_restores_every_table`.
 3. **Ambiguous numbers and dates** (section 6 item 5): `03/04/2026`, `1.234,56`, `1 234,56` with a no-break space, `(12.34)`, a trailing minus, debit and credit columns, another currency's mark. The owner expects the profile's reading or a review item, never a guess. Task 2.1: `same_text_reads_by_the_stated_order`, `french_grouping_and_decimal_comma`, `us_parentheses_and_trailing_minus`, `what_the_profile_does_not_state_goes_to_review`, `currency_mark_must_be_the_accounts`, `debit_and_credit_columns`. Task 2.6: `ambiguous_dates_import_nothing_until_the_order_is_given`.
 4. **The same purchase every week.** A coffee of the same price at the same shop a few days after the last one, arriving in an overlapping file. The owner expects two transactions; a careless loose match would fold the new one into last week's and lose it without a trace. Task 2.8: `weekly_identical_purchase_is_not_merged`.
-5. **A layout sample or diagnostic that still carries a value.** The owner sends these to the builder, so one surviving name or account number is a leak into a public repository. Task 2.14: `no_run_of_four_from_any_input_value_survives`, `markers_never_reach_an_error_or_a_diagnostic`.
+5. **A layout sample or diagnostic that still carries a value.** The owner sends these to the builder, so one surviving name or account number is a leak into a public repository. Task 2.14: `no_run_of_four_from_any_input_value_survives`, `other_scripts_digits_and_ofx_identifiers_never_survive`, `real_size_file_is_sampled_in_part`, `markers_never_reach_an_error_or_a_diagnostic`.
+6. **A real vault reached by a stage 2 command.** Every new command refuses a real vault before any secret is read, and changes nothing. Task 2.15: `stage_2_commands_refuse_a_real_vault_and_change_nothing`.
 
 ## File Structure
 
 | File | Responsibility |
 |---|---|
 | `Cargo.toml`, `Cargo.lock`, `crates/core/Cargo.toml`, `crates/cli/Cargo.toml` | modify: this stage's libraries at exact versions |
-| `crates/core/src/lib.rs` | modify: declare `money`, `time`, `settings`, `ledger`, `import`, `fx`, `export` |
-| `crates/core/src/error.rs`, `crates/core/src/log.rs` | modify: this stage's error variants, codes and log codes |
+| `crates/core/src/lib.rs` | modify: declare `money`, `time`, `ledger`, `import`, `fx`, `export` (stage 1 already declares `error`, `log`, `settings`, `vault`) |
+| `crates/core/src/error.rs`, `crates/core/src/log.rs` | modify: this stage's error variants and log codes, each also added to stage 1's tests there (`every_variant`, the count in `codes_are_unique`, `codes_are_stable_text`) |
 | `crates/core/src/money.rs` | `Currency`, `Money`, overflow-checked arithmetic, decimal text |
 | `crates/core/src/time.rs` | date and instant text forms, the closed list of date formats |
-| `crates/core/src/settings.rs` | the stage's adjustable thresholds and their defaults |
+| `crates/core/src/settings.rs` | modify: stage 1's settings table module gains the stage's thresholds struct and its defaults |
 | `crates/core/migrations/0002_ledger.sql`, `0003_import.sql`, `0004_fx.sql` | ledger tables and triggers; import tables; exchange rates |
-| `crates/core/src/vault/db.rs` | modify: register the three migrations where stage 1 embeds `0001` |
+| `crates/core/src/vault/db.rs`, `crates/core/src/vault/mod.rs` | modify: register the three migrations in `MIGRATIONS`; re-export stage 1's `random_array` to the crate (task 2.14) |
+| `crates/core/tests/vault_versions.rs`, `crates/core/tests/vault_fixture.rs` | modify: the pinned `PRAGMA user_version`; `fixtures/vault-v1` upgraded to the ledger tables |
 | `crates/core/src/ledger/mod.rs` | row-id types and shared enums; re-exports |
 | `crates/core/src/ledger/accounts.rs` | institutions and accounts |
 | `crates/core/src/ledger/transactions.rs` | the only writer of transactions and splits |
-| `crates/core/src/ledger/invariants.rs` | `check_invariants` |
+| `crates/core/src/ledger/invariants.rs` | `check_invariants`; `ledger::verify`, stage 1's checks then the ledger rules |
 | `crates/core/src/ledger/review.rs` | the review queue |
 | `crates/core/src/ledger/transfer.rs` | transfer detection, linking, deferred-debit settlements |
 | `crates/core/src/ledger/manual.rs` | manual add and edit through the pipeline |
@@ -81,12 +83,13 @@ Everything else in docs/plan.md section 1 also applies.
 | `data/import-profiles/inv-us-checking.toml`, `inv-us-card.toml`, `inv-fr-checking.toml`, `inv-fr-savings.toml` | profiles for the four invented CSV layouts |
 | `crates/fixturegen/src/bank/mod.rs` | the scenario, the file list, `expected.json` |
 | `crates/fixturegen/src/bank/csv.rs`, `ofx.rs`, `qif.rs`, `broken.rs` | writers for each format and for the broken set |
-| `crates/fixturegen/src/rates.rs`, `crates/fixturegen/src/main.rs` | the invented central-bank rate file; modify: add the new files to the generator's list |
+| `crates/fixturegen/src/rates.rs` | the invented central-bank rate file |
+| `crates/fixturegen/src/main.rs`, `tree.rs`, `manifest.rs` | modify: declare `bank` and `rates`; `GeneratedFile::path` becomes a `String`; `generate()` adds the new files |
 | `fixtures/bank/**`, `fixtures/rates/ecb-history-invented.csv`, `fixtures/manifest.json` | generated; never edited by hand |
-| `crates/cli/src/main.rs` | modify: new commands; `vault verify` runs the invariant check |
-| `crates/cli/src/gate.rs` | which command may run on which kind of vault |
+| `crates/cli/src/main.rs`, `crates/cli/src/vault_cmd.rs` | modify: new commands and exit code 3; `Action::InventedOnly` in stage 1's rules for a real vault; `vault verify` prints the ledger rules |
 | `crates/cli/src/ledger_cmd.rs`, `crates/cli/src/sample_cmd.rs` | `account add`, `import`, `import undo`, `review`, `rates`, `export`; `layout-sample` |
 | `crates/cli/tests/stage2_cli.rs`, `crates/cli/tests/closing.rs` | command-line tests; the closing test |
+| `crates/cli/tests/common/mod.rs`, `crates/cli/tests/vault_cli.rs`, `crates/cli/Cargo.toml` | modify: shared helpers move into `common`; `vault verify`'s exact output gains its last line; `serde_json` for the tests |
 | `justfile` | modify: `bean-check` target |
 | `docs/plan.md`, `docs/progress.md`, `docs/decisions/` | ticks, section 5 additions, the owner's report, decision notes |
 
@@ -94,17 +97,21 @@ Everything else in docs/plan.md section 1 also applies.
 
 **Before task 2.1.** Ask the owner check 1 once (`docs/owner-answers.md` questions 1 to 3); do not wait for the answer, the fallback is the mapping route built in task 2.4. Conventions for every task below:
 
-- Tests that need a database are integration tests in `crates/core/tests/` and begin `mod support; use support::*;`. Pure functions are tested inline with `#[cfg(test)]`. Test blocks omit `use` lines. A helper used in a test and not defined in this plan is two or three lines the builder writes beside the test.
+- Tests that need a database are integration tests in `crates/core/tests/` and begin `mod support; use support::*;` (`support/mod.rs` starts with `#![allow(dead_code)]`, as stage 1's `crates/cli/tests/common/mod.rs` does). Pure functions are tested inline with `#[cfg(test)]`. Test blocks omit `use` lines. A helper used in a test and not defined in this plan is two or three lines the builder writes beside the test.
+- A task whose inline tests live in a new module declares that module in its test step (the `mod` line and a file holding only the tests), so the failing run reports `cannot find function` or `cannot find type`, not a missing file.
 - Every public type derives `Debug` and `Clone`; types the tests compare also derive `PartialEq` and `Eq`; ids and field-less enums are also `Copy`. The exceptions are named in task 2.14.
 - Run `just fmt`, `just lint` and `just test` before every commit step. Tick the roadmap box in `docs/plan.md` in the commit that finishes a task (for a task split into a and b, in b's commit).
-- A new `Error` variant is listed as `Variant` (`code`). Its `Display` prints the code and field names only. No variant may hold text taken from a file or from the owner.
+- A new `Error` variant is listed as `Variant` (`code`). Its `Display` prints the code and field names only, in stage 1's form (`#[error("code field={field}")]`). No variant may hold text taken from a file or from the owner. Each new variant goes into `every_variant()` in `error.rs`'s tests and raises the count in `codes_are_unique` (34 when stage 1 closed); each new `LogCode` goes into `codes_are_stable_text` in `log.rs`.
+- Every `rusqlite` error in this stage's code is mapped by `ledger::transactions::from_sqlite` (task 2.2), which falls through to stage 1's `crate::vault::db::map_sqlite` (`database.failed code=<n>`).
+- Randomness comes only from the operating system, through stage 1's `random_array` (task 2.14); `grep -rnE 'thread_rng|rand::rng\(|StdRng|SmallRng|ThreadRng' crates/core/src crates/cli/src` prints nothing (stage 1 security review, item 1).
+- No code this stage adds writes a file into the vault folder (`docs/plan.md` 5.4, the vault-folder rule): an export goes only where the caller points `out`.
 - A decision note is `docs/decisions/<next free number>-<name>.md` in the format of `docs/decisions/README.md`.
 - OFX, QFX, QIF, Beancount and the central bank's rate file are described here from general knowledge of those formats, not from a source read for this project. The tasks say where the builder must mark that and how to confirm it.
 
 ### Task 2.1: Money, dates and number reading
 **Files:**
 - Create: `crates/core/src/money.rs`, `crates/core/src/time.rs`, `crates/core/src/import/mod.rs`, `crates/core/src/import/numbers.rs`, `docs/decisions/<next free number>-stage-2-libraries.md`
-- Modify: `Cargo.toml`, `Cargo.lock`, `crates/core/Cargo.toml`, `crates/core/src/lib.rs`, `crates/core/src/error.rs`
+- Modify: `Cargo.toml`, `Cargo.lock`, `crates/core/Cargo.toml`, `crates/core/src/lib.rs`, `crates/core/src/error.rs`, `docs/plan.md` (section 4's row for these libraries: `toml` 1.2.3, not 0.9.8; `quick-xml` still looked up only)
 - Test: inline in `money.rs`, `time.rs`, `import/numbers.rs`
 
 **Interfaces:**
@@ -117,7 +124,7 @@ impl Currency { pub fn code(self) -> &'static str; pub fn from_code(code: &str) 
 pub struct Money { pub minor: i64, pub currency: Currency }
 impl Money { pub fn checked_add(self, other: Money) -> Result<Money>; pub fn checked_neg(self) -> Result<Money>; }
 pub fn checked_sum(amounts: impl IntoIterator<Item = i64>) -> Result<i64>;
-pub fn decimal_text(minor: i64) -> String;                     // -1234 -> "-12.34", 5 -> "0.05"
+pub fn decimal_text(minor: i64) -> String;                     // -1234 -> "-12.34", 5 -> "0.05"; never panics, i64::MIN included
 // time.rs
 pub fn ymd(year: i32, month: u8, day: u8) -> Result<time::Date>;
 pub fn date_to_text(date: time::Date) -> String;               // "2026-04-03"
@@ -142,17 +149,14 @@ pub fn read_amount(cells: AmountCells<'_>, format: &NumberFormat, currency: Curr
 ```
 `DateFormat` names, in variant order: `DD/MM/YYYY`, `MM/DD/YYYY`, `DD.MM.YYYY`, `DD-MM-YYYY`, `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYYMMDD`, `DD/MM/YY`, `MM/DD/YY`. Errors: `AmountOverflow` (`money.overflow`), `CurrencyMismatch` (`money.currency_mismatch`), `UnknownCurrency` (`money.unknown_currency`), `InvalidDate` (`time.invalid_date`).
 
-- [ ] **Step 1: Add the stage's libraries (a check, not a test).** Before: `cargo tree --locked -p croesus-core --depth 1` lists none of `time`, `serde`, `serde_json`, `csv`, `encoding_rs`, `toml`, `tar`. Add to `crates/core/Cargo.toml` (through the workspace table if stages 0 and 1 keep versions there), then run `cargo fetch` once without `--locked` and check that `git diff Cargo.lock` only adds packages:
+- [ ] **Step 1: Add the stage's libraries (a check, not a test).** Before: `cargo tree --locked -p croesus-core --depth 1` lists `time`, `serde` and `serde_json` (stage 1) and none of `csv`, `encoding_rs`, `toml`, `tar`. Add these four to the root `Cargo.toml`'s `[workspace.dependencies]`, as stage 1 does, and `<name> = { workspace = true }` to `crates/core/Cargo.toml`; then run `cargo fetch` once without `--locked` and check that `git diff Cargo.lock` only adds packages (a scratch copy on 2026-12-17 added exactly nine: `core_detect`, `csv`, `csv-core`, `encoding_rs`, `filetime`, `multiversion_no_op`, `ryu`, `simdutf8`, `tar`; `cargo deny` found no advisory and no licence outside the list):
 ```toml
-time = "=0.3.55"
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=<newest version at least 14 days old that day>"
 csv = "=1.4.0"
 encoding_rs = "=0.8.44"
-toml = { version = "=0.9.8", default-features = false, features = ["parse", "serde"] }
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde"] }
 tar = { version = "=0.4.46", default-features = false }
 ```
-Design 10.3 marks `csv` and `encoding_rs` "not verified": for each of the seven, read its page on crates.io and its repository on github.com (last release, whether archived) and write what you found, with each version and publication date, in the decision note. The same note gains one dated line each time a later task registers a migration in the vault module. After: `just setup && just audit && just guards` pass and the `cargo tree` command lists all seven.
+Read on crates.io on 2026-12-17: `csv` 1.4.0 published 2025-10-17, `encoding_rs` 0.8.44 2026-10-30, `toml` 1.2.3+spec-1.1.0 2026-11-25 (the version `Cargo.lock` already holds), `tar` 0.4.46 2026-05-18 (0.4.47, of 2026-12-14, is too young before 2026-12-28; the RustSec advisories on `tar` are fixed from 0.4.45). Design 10.3 marks `csv` and `encoding_rs` "not verified": for each of the four, read its page on crates.io and its repository on github.com again that day (last release, whether archived, any new advisory) and write what you found in the decision note. The same note gains one dated line each time a later task changes the vault module (the migrations in 2.2, 2.9a and 2.11a; the `random_array` re-export in 2.14). After: `just setup && just audit && just guards` pass and the `cargo tree` command lists all four.
 - [ ] **Step 2: Write the failing tests.**
 ```rust
 // money.rs
@@ -164,6 +168,7 @@ Design 10.3 marks `csv` and `encoding_rs` "not verified": for each of the seven,
     assert_eq!(usd(1).checked_add(Money { minor: 1, currency: Currency::Eur }).unwrap_err().code(), "money.currency_mismatch");
     assert_eq!(Currency::from_code("GBP").unwrap_err().code(), "money.unknown_currency");
 }
+#[test] fn decimal_text_pads_and_signs() { for (minor, text) in [(-1234, "-12.34"), (5, "0.05"), (-5, "-0.05"), (0, "0.00"), (i64::MIN, "-92233720368547758.08")] { assert_eq!(decimal_text(minor), text); } }
 // time.rs
 #[test] fn same_text_reads_by_the_stated_order() {
     assert_eq!(parse_date("03/04/2026", DateFormat::DmySlash), Some(ymd(2026, 4, 3).unwrap()));
@@ -203,8 +208,8 @@ use AmountReading::{Minor, NeedsReview};
     assert_eq!(read_amount(AmountCells::Inverted("12.34"), &us(), Currency::Usd), Minor(-1234));   // a card's inverted column
 }
 ```
-- [ ] **Step 3: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers` does not compile: the modules are not declared.
-- [ ] **Step 4: Implement the signatures above.** Dates: build with `time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)`, difference with `to_julian_day()`, split and check the digits by hand (no format-description feature); with separators, day and month are one or two digits and the year exactly four (exactly two for the `YY` names, meaning 2000 plus that number); `YYYYMMDD` is exactly eight digits; surrounding white space is trimmed; anything else is `None`. Where the local module `time` is in scope, write the library as `::time`. `parse_amount` and `read_amount` apply these rules in this order and nothing else:
+- [ ] **Step 3: Run and see them fail.** With the modules declared in `lib.rs` and `import/mod.rs` and holding only these tests, `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers` does not compile: `cannot find function` (`parse_date`, `parse_amount`, …) and `cannot find type` (`Money`, …).
+- [ ] **Step 4: Implement the signatures above.** Dates: build with `time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)`, difference with `to_julian_day()`, split and check the digits by hand, not with `time`'s format descriptions (stage 1 turned on `formatting` and `parsing` for RFC 3339 only); with separators, day and month are one or two digits and the year exactly four (exactly two for the `YY` names, meaning 2000 plus that number); `YYYYMMDD` is exactly eight digits; surrounding white space is trimmed; anything else is `None`. Where the local module `time` is in scope, write the library as `::time`. `parse_amount` and `read_amount` apply these rules in this order and nothing else:
   1. Trim white space (including U+00A0 and U+202F) at both ends. Empty: `amount.empty`.
   2. A currency mark may stand at either end, with optional white space beside it: `$`, `US$`, `USD` for USD; `€`, `EUR` for EUR. The account's own is removed; the other currency's: `amount.other_currency`.
   3. Find the sign: a leading `-` (`LeadingMinus`), a leading U+2212 (`UnicodeMinus`), a trailing `-` (`TrailingMinus`), or surrounding `(` `)` (`Parentheses`). A style the format does not list, or two signs: `amount.sign_style`.
@@ -218,11 +223,13 @@ use AmountReading::{Minor, NeedsReview};
 ### Task 2.2: Ledger tables and rules
 **Files:**
 - Create: `crates/core/migrations/0002_ledger.sql`, `crates/core/src/ledger/mod.rs`, `crates/core/src/ledger/accounts.rs`, `crates/core/src/ledger/transactions.rs`, `crates/core/src/ledger/invariants.rs`, `crates/core/tests/support/mod.rs`
-- Modify: `crates/core/src/vault/db.rs` (register `0002`; append a dated line to the stage 2 decision note, because this is the vault module), the stage 1 test that pins `PRAGMA user_version` (now 2), `crates/core/src/lib.rs`, `crates/core/src/error.rs`
-- Test: `crates/core/tests/ledger.rs`
+- Modify: `crates/core/src/vault/db.rs` (append `Migration { number: 2, name: "ledger", sql: include_str!("../../migrations/0002_ledger.sql") }` to `MIGRATIONS`; a dated line in the stage 2 library note, because this is the vault module), `crates/core/tests/vault_versions.rs` (`number_of_upgrade_files_is_pinned`: 1 becomes 2), `crates/core/tests/vault_fixture.rs`, `crates/core/src/lib.rs`, `crates/core/src/error.rs`
+- Test: `crates/core/tests/ledger.rs`; `crates/core/tests/vault_fixture.rs`
+
+Stage 1's own migration tests need no change: `migrations_apply_once` counts `MIGRATIONS.len()`, `migration_0001_creates_exactly_five_tables` applies `&MIGRATIONS[..1]`, the upgrade tests in `db.rs`, `backup.rs` and `rotate.rs` add `testkit::one_more()` (numbered one above the last real file), and `every_migration_file_is_listed_in_order` checks that each file is named `{:04}_{name}.sql`, numbered from 1, and embedded whole. Weaken none of them.
 
 **Interfaces:**
-- Consumes: `vault::create(&VaultPaths, &Passphrase, VaultKind, KdfParams) -> Result<(VaultSession, RecoveryKey)>`, `VaultSession::conn()`, `VaultSession::conn_mut()`, the migration convention (`docs/plan.md` 5.4); `Currency`, `now_utc_text`, `checked_sum` (2.1).
+- Consumes: `vault::create_at(&VaultPaths, &Passphrase, VaultKind, KdfParams, OffsetDateTime) -> Result<(VaultSession, RecoveryKey)>`, `KdfParams::FLOOR`, `vault::unlock_at`, `VaultSession::{conn, conn_mut, verify, lock}`, `VerifyReport`, `VaultPaths::snapshots()`; `crate::vault::db::{Migration, MIGRATIONS, map_sqlite}` (crate-internal); `Currency`, `now_utc_text`, `checked_sum` (2.1).
 - Produces:
 ```rust
 // ledger/mod.rs
@@ -236,7 +243,7 @@ pub enum SystemCategory { Uncategorised, Transfer }           // system_key "unc
 // ledger/accounts.rs
 pub struct NewAccount { pub institution: InstitutionId, pub name: String, pub kind: AccountType, pub currency: Currency, pub country: Country, pub number_last4: Option<String>, pub settled_by: Option<AccountId> }
 pub struct Account { pub id: AccountId, pub closed: bool, /* and every field of NewAccount */ }
-pub fn add_institution(conn: &rusqlite::Connection, name: &str, country: Country) -> Result<InstitutionId>;
+pub fn add_institution(conn: &rusqlite::Connection, name: &str, country: Country) -> Result<InstitutionId>;   // an existing name is reused
 pub fn add_account(conn: &rusqlite::Connection, new: &NewAccount) -> Result<AccountId>;
 pub fn account(conn: &rusqlite::Connection, id: AccountId) -> Result<Account>;
 pub fn account_by_name(conn: &rusqlite::Connection, name: &str) -> Result<Option<Account>>;
@@ -247,13 +254,15 @@ pub struct NewSplit { pub category: CategoryId, pub amount_minor: i64, pub note:
 pub fn insert(tx: &rusqlite::Transaction<'_>, new: &NewTransaction, splits: &[NewSplit]) -> Result<TransactionId>;
 pub fn set_splits(tx: &rusqlite::Transaction<'_>, id: TransactionId, splits: &[NewSplit]) -> Result<()>;
 pub fn system_category(conn: &rusqlite::Connection, which: SystemCategory) -> Result<CategoryId>;
-pub fn from_sqlite(err: rusqlite::Error) -> Error;            // maps the three trigger messages to their variants
+pub fn from_sqlite(err: rusqlite::Error) -> Error;            // the three trigger messages to their variants; anything else through stage 1's map_sqlite
 // ledger/invariants.rs (re-exported as ledger::check_invariants)
 pub struct InvariantReport { pub no_split: Vec<TransactionId>, pub split_sum: Vec<TransactionId>, pub one_way_transfer: Vec<TransactionId> }
 impl InvariantReport { pub fn is_clean(&self) -> bool; }
 pub fn check_invariants(conn: &rusqlite::Connection) -> Result<InvariantReport>;
+pub fn verify(session: &VaultSession) -> Result<(VerifyReport, InvariantReport)>;   // re-exported as ledger::verify: session.verify(), then check_invariants
 // tests/support/mod.rs
-pub fn invented_vault() -> (tempfile::TempDir, VaultSession);  // vault::create, VaultKind::Invented, Argon2id at the floor (64 MiB, 3 passes, 4 lanes)
+pub const P1: &str = "invented fixture passphrase only";       // stage 1's test passphrase
+pub fn invented_vault() -> (tempfile::TempDir, VaultSession);  // vault::create_at(<tmp>/v, P1, VaultKind::Invented, KdfParams::FLOOR, now)
 pub fn ymd(y: i32, m: u8, d: u8) -> time::Date;
 pub fn count(conn: &rusqlite::Connection, sql: &str) -> i64;
 pub fn open_account(conn: &rusqlite::Connection, name: &str, kind: AccountType, currency: Currency) -> AccountId;  // institution "Invented Bank US" for USD, "Invented Bank FR" for EUR
@@ -262,7 +271,7 @@ pub fn new_transaction(account: AccountId, date: time::Date, minor: i64, descrip
 pub fn posted(conn: &mut rusqlite::Connection, account: AccountId, date: time::Date, minor: i64, description: &str) -> TransactionId;  // new_transaction + one split, committed
 pub fn bare_transaction(conn: &rusqlite::Connection, account: AccountId) -> TransactionId;   // raw SQL INSERT with no split, to break the rules on purpose
 ```
-Errors: `NoSplits` (`ledger.no_splits`), `SplitSum` (`ledger.split_sum`), `OriginalDescriptionFixed` (`ledger.original_description_fixed`), `SplitTransactionFixed` (`ledger.split_transaction_fixed`), `LastSplit` (`ledger.last_split`), `AccountNumber` (`ledger.account_number`), `DeferredCard` (`ledger.deferred_card`), `AccountNotFound` (`ledger.account_not_found`), `TransactionNotFound` (`ledger.transaction_not_found`), `InvariantBroken(InvariantReport)` (`ledger.invariant`).
+Errors: `InstitutionCountry` (`ledger.institution_country`), `NoSplits` (`ledger.no_splits`), `SplitSum` (`ledger.split_sum`), `OriginalDescriptionFixed` (`ledger.original_description_fixed`), `SplitTransactionFixed` (`ledger.split_transaction_fixed`), `LastSplit` (`ledger.last_split`), `AccountNumber` (`ledger.account_number`), `DeferredCard` (`ledger.deferred_card`), `AccountNotFound` (`ledger.account_not_found`), `TransactionNotFound` (`ledger.transaction_not_found`), `InvariantBroken(InvariantReport)` (`ledger.invariant`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
@@ -306,10 +315,21 @@ Errors: `NoSplits` (`ledger.no_splits`), `SplitSum` (`ledger.split_sum`), `Origi
     assert_eq!(add_account(s.conn(), &card("0005", AccountType::Card, Some(usd))).unwrap_err().code(), "ledger.deferred_card");
     assert_eq!(add_account(s.conn(), &card("0006", AccountType::Savings, Some(main))).unwrap_err().code(), "ledger.deferred_card");
     let id = add_account(s.conn(), &card("0004", AccountType::Card, Some(main))).unwrap(); assert_eq!(accounts::account(s.conn(), id).unwrap().settled_by, Some(main));
+    assert_eq!(add_institution(s.conn(), "Card Bank", Country::Fr).unwrap(), bank); assert_eq!(add_institution(s.conn(), "Card Bank", Country::Us).unwrap_err().code(), "ledger.institution_country");
+}
+#[test] fn verify_runs_the_vault_checks_then_the_ledger_rules() {
+    let (_dir, s) = invented_vault(); let (report, rules) = verify(&s).unwrap(); assert_eq!((report.documents, rules.is_clean()), (0, true)); let a = open_account(s.conn(), "A", AccountType::Checking, Currency::Usd); let none = bare_transaction(s.conn(), a); assert_eq!(verify(&s).unwrap().1.no_split, [none]);
+}
+// tests/vault_fixture.rs: the only run of the real upgrade files over a database that holds data
+#[test] fn vault_v1_upgrades_to_the_ledger_tables() {
+    let (_tmp, root) = copy_of(FIXTURE); let paths = VaultPaths::new(&root); let s = vault::unlock_at(&paths, &Passphrase::new("invented fixture passphrase only"), t0()).unwrap();
+    assert_eq!(s.conn().query_row("SELECT count(*) FROM categories", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    let (report, rules) = croesus_core::ledger::verify(&s).unwrap(); assert_eq!(report.documents, 2); assert!(rules.is_clean());
+    assert_eq!(fs::read_dir(paths.snapshots()).unwrap().count(), 1); s.lock();   // stage 1 took its snapshot before the upgrade
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test ledger` does not compile: `croesus_core::ledger` does not exist.
-- [ ] **Step 3: Write `crates/core/migrations/0002_ledger.sql` exactly as below and register it after `0001`.** `import_batches` is created here, not in `0003`, because `transactions` refers to it.
+- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test ledger --test vault_fixture` does not compile: unresolved import `croesus_core::ledger`.
+- [ ] **Step 3: Write `crates/core/migrations/0002_ledger.sql` exactly as below and register it after `0001`; raise `number_of_upgrade_files_is_pinned` to 2.** `import_batches` is created here, not in `0003`, because `transactions` refers to it.
 ```sql
 CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, country TEXT NOT NULL CHECK (country IN ('US','FR')), created_at TEXT NOT NULL) STRICT;
 CREATE TABLE accounts (
@@ -363,18 +383,18 @@ CREATE TRIGGER splits_keep_one BEFORE DELETE ON splits
   BEGIN SELECT RAISE(ABORT, 'ledger.last_split'); END;
 ```
 The file name of an import is deliberately not a column. `payee_id` and `item_id` stay NULL until stages 3 and 7. These triggers were run against `rusqlite` 0.43.0 on 2026-12-11: each raises `rusqlite::Error::SqliteFailure` whose message is the quoted code, and deleting a transaction still removes its last split through the cascade.
-- [ ] **Step 4: Implement the `ledger` signatures and the support helpers.** `insert` and `set_splits` check `splits` is not empty and `checked_sum` of the split amounts equals the transaction amount before writing anything; `set_splits` inserts the new splits and then deletes the old ones. `add_account` refuses a `number_last4` longer than 4 characters, and a `settled_by` unless the kind is `Card` and the settling account has the same currency. `check_invariants` returns, each list in id order: transactions with no split; transactions whose splits do not add up to `amount_minor`; transactions whose partner does not point back or is in the same account.
-- [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core --test ledger`
+- [ ] **Step 4: Implement the `ledger` signatures and the support helpers.** `insert` and `set_splits` check `splits` is not empty and `checked_sum` of the split amounts equals the transaction amount before writing anything; `set_splits` inserts the new splits and then deletes the old ones. `add_institution` returns the id of an institution already stored under `name`, or `InstitutionCountry` when its country differs. `from_sqlite` maps a `SqliteFailure` whose message is one of the three trigger codes to its variant and hands every other error to `map_sqlite`; every `rusqlite` call in this stage's code uses it. `add_account` refuses a `number_last4` longer than 4 characters, and a `settled_by` unless the kind is `Card` and the settling account has the same currency. `check_invariants` returns, each list in id order: transactions with no split; transactions whose splits do not add up to `amount_minor`; transactions whose partner does not point back or is in the same account.
+- [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core` (stage 1's tests included: the migration, backup and rotation tests run the new file too)
 - [ ] **Step 6: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add ledger tables, database rules and the invariant check"`
 
 ### Task 2.3: Invented bank files
 **Files:**
 - Create: `crates/fixturegen/src/bank/mod.rs`, `crates/fixturegen/src/bank/csv.rs`, `crates/fixturegen/src/bank/ofx.rs`, `crates/fixturegen/src/bank/qif.rs`, `crates/fixturegen/src/bank/broken.rs`, `crates/fixturegen/src/rates.rs`, generated `fixtures/bank/**` and `fixtures/rates/ecb-history-invented.csv`
-- Modify: `crates/fixturegen/src/main.rs`, generated `fixtures/manifest.json`
+- Modify: `crates/fixturegen/src/main.rs` (`mod bank; mod rates;`), `crates/fixturegen/src/tree.rs`, `crates/fixturegen/src/manifest.rs`, generated `fixtures/manifest.json`
 - Test: inline in `crates/fixturegen/src/bank/mod.rs`
 
 **Interfaces:**
-- Consumes: stage 0's generator: its seeded random stream, its name tables and `canary()` (`docs/plan.md` 5.7 fixes what they do, not their signatures; use them as they stand in `crates/fixturegen/src/`). The tests below look only at returned bytes.
+- Consumes: stage 0's generator as built: `rng::stream(label: &str) -> SplitMix64` with `below(n)`, `pick(&[T])`, `digits(count)`; `rng::canary(&mut SplitMix64) -> String`; `names::{Country, people, banks, merchants}`; `accounts::{us_account_number, fr_iban, card_ending}`; `tree::{GeneratedFile, generate}`; the `time` dependency it already has (note 0012), for dates and weekdays. No new dependency. The tests below look only at returned bytes.
 - Produces: `pub fn bank_files() -> Vec<(String, Vec<u8>)>` (path under `fixtures/`, bytes; sorted by path) and `pub fn rate_file() -> (String, Vec<u8>)`. Later tasks read the files and `fixtures/bank/expected.json`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -438,15 +458,15 @@ us-qif        !Type:Bank  then per row the lines  D09/03/2026  T-4.50  PBRASSFER
  "transfers": [{"out": "us-checking", "in": "us-ofx2-bank", "date_out": "2026-09-10"}, {"out": "us-checking", "in": "fr-checking", "date_out": "2026-09-15"}],
  "settlement": {"main": "fr-checking", "card": "fr-ofx-card", "date": "2026-09-30"}}
 ```
-  `rate_file()` returns `rates/ecb-history-invented.csv`: first line `Date,USD,JPY,GBP,` (with the trailing comma), then one line per weekday from 2026-10-20 back to 2026-09-01, newest first, such as `2026-09-15,1.0850,161.20,0.8410,`; the USD value is exactly `1.0850` on 2026-09-15, within 1.0700 to 1.1000 elsewhere, and `N/A` on 2026-09-22. Add both functions' output to the list stage 0's `main.rs` writes and records in the manifest.
+  `rate_file()` returns `rates/ecb-history-invented.csv`: first line `Date,USD,JPY,GBP,` (with the trailing comma), then one line per weekday from 2026-10-20 back to 2026-09-01, newest first, such as `2026-09-15,1.0850,161.20,0.8410,`; the USD value is exactly `1.0850` on 2026-09-15, within 1.0700 to 1.1000 elsewhere, and `N/A` on 2026-09-22. Add both functions' output to `tree::generate()`, which `write_tree` writes and the manifest lists. `GeneratedFile::path` becomes a `String` (it is `&'static str` today): `generate()` sorts with `sort_by(|a, b| a.path.cmp(&b.path))`, `manifest::generator_entries` takes `f.path.clone()`, and `tree.rs`'s tests compare `f.path.as_str()`. Dates come from `time::Date` (2026-09-01 is a Tuesday; `weekday()` confirms it).
 - [ ] **Step 4: Run and see them pass, then generate.** `cargo test --locked -p croesus-fixturegen bank::`, then `just fixtures` and `just fixtures-check` (prints nothing and exits 0).
 - [ ] **Step 5: Commit.** `git add crates/fixturegen fixtures docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Generate invented bank files in every format"`
 
 ### Task 2.4: CSV reader and profiles
 **Files:**
-- Create: `crates/core/src/import/shape.rs`, `headings.rs`, `profile.rs`, `detect.rs`, `csv.rs` (all under `crates/core/src/import/`), `data/import-profiles/inv-us-checking.toml`, `inv-us-card.toml`, `inv-fr-checking.toml`, `inv-fr-savings.toml`
+- Create: `crates/core/src/import/shape.rs`, `headings.rs`, `profile.rs`, `detect.rs`, `csv.rs` (all under `crates/core/src/import/`), `data/import-profiles/inv-us-checking.toml`, `inv-us-card.toml`, `inv-fr-checking.toml`, `inv-fr-savings.toml`, `docs/decisions/<next free number>-layouts-and-wording-unconfirmed.md`
 - Modify: `crates/core/src/import/mod.rs`, `crates/core/src/error.rs`, `crates/core/tests/support/mod.rs`
-- Test: inline in `shape.rs`, `profile.rs`, `detect.rs`; `crates/core/tests/readers.rs`
+- Test: inline in `import/mod.rs`, `shape.rs`, `profile.rs`, `detect.rs`; `crates/core/tests/readers.rs`
 
 **Interfaces:**
 - Consumes: `NumberFormat`, `AmountCells`, `read_amount`, `AmountReading`, `DateFormat`, `parse_date`, `Currency`, `Country`, `ReasonCode` (2.1, 2.2); `fixtures/bank/` (2.3).
@@ -454,15 +474,18 @@ us-qif        !Type:Bank  then per row the lines  D09/03/2026  T-4.50  PBRASSFER
 ```rust
 // import/mod.rs
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) fn check_size(len: usize) -> Result<()>;                         // above MAX_FILE_BYTES: import.too_large, stage file.size
 pub struct RawRecord { pub row: u32, pub fields: Vec<(String, String)> }      // row: 1-based line or record number; every original field, in order
 pub struct ParsedRow { pub row: u32, pub posted_date: time::Date, pub transaction_date: Option<time::Date>, pub amount_minor: i64, pub description: String, pub source_id: Option<String> }
 pub enum RowReading { Parsed(ParsedRow), NeedsReview { row: u32, reason: ReasonCode } }
 pub struct ReadFile { pub profile_id: String, pub stable_ids: bool, pub raw: Vec<RawRecord>, pub rows: Vec<RowReading>, pub closing_balance: Option<(time::Date, i64)>, pub account_last4: Option<String> }   // raw and rows have the same length and order
 pub enum FieldKind { Empty, Number, Date, Text }
 pub struct FieldShape { pub index: usize, pub kind: FieldKind, pub shape: String }
-pub struct ImportFailure { pub stage: &'static str, pub code: &'static str, pub profile_id: Option<String>, pub row: Option<u32>, pub fields: Vec<FieldShape> }
+pub struct ImportFailure { pub stage: &'static str, pub code: &'static str, pub profile_id: Option<String>, pub row: Option<u32>, pub fields: Vec<FieldShape> }   // stage: one of the values listed below
 // error.rs: Error::ImportFailed(Box<ImportFailure>) with code() == failure.code; impl Error { pub fn import_failure(&self) -> Option<&ImportFailure>; }
 // import/shape.rs
+pub enum CharClass { Digit, Upper, Lower, Kept, Other }                    // shared with the layout sample (2.14)
+pub fn char_class(c: char) -> CharClass;
 pub fn shape(text: &str) -> String;
 pub fn field_kind(text: &str) -> FieldKind;
 // import/headings.rs
@@ -492,13 +515,16 @@ pub fn fixture(relative: &str) -> Vec<u8>;                                   // 
 pub fn expected() -> serde_json::Value;                                      // fixtures/bank/expected.json
 pub fn expected_rows(file: &str) -> usize;                                   // from "files" and "rows"
 ```
-Errors: `ProfileInvalid { field: &'static str }` (`import.profile_invalid`); `ImportFailed` codes used here: `import.too_large`, `import.csv.encoding`, `import.csv.column_count`, `import.csv.date`, `import.csv.currency`.
+Errors: `ProfileInvalid { field: &'static str }` (`import.profile_invalid`). `ImportFailed` codes, each with its `stage`, for the whole stage: `import.too_large` (`file.size`); `import.encoding` (`file.decode`); `import.csv.column_count`, `import.csv.date`, `import.csv.currency` (`csv.rows`); `import.ofx.header`, `import.ofx.charset` (`ofx.header`); `import.ofx.markup`, `import.ofx.truncated`, `import.ofx.structure`, `import.ofx.depth`, `import.ofx.field_too_large` (`ofx.markup`); `import.ofx.statement_count`, `import.ofx.currency` (`ofx.statement`); `import.ofx.date` (`ofx.rows`); `import.qif.type` (`qif.type`); `import.qif.record`, `import.qif.dates` (`qif.records`); `import.account_mismatch` (`import.account`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
+// import/mod.rs
+#[test] fn size_limit_is_checked_before_reading() { check_size(MAX_FILE_BYTES).unwrap(); let err = check_size(MAX_FILE_BYTES + 1).unwrap_err(); assert_eq!((err.code(), err.import_failure().unwrap().stage), ("import.too_large", "file.size")); }
 // shape.rs
 #[test] fn shapes_hold_no_value() {
     assert_eq!(shape("03/04/2026"), "dd/dd/dddd"); assert_eq!(shape("-1.234,56"), "-d.ddd,dd"); assert_eq!(shape("BOULANGERIEXX tourn"), "A{13} a{5}"); assert_eq!(shape("Épicerie\u{a0}n°7"), "Aa{7} a°d");
+    assert_eq!(shape("東京メトロ שלום ١٢٣٤٥ ☕"), "a{5} aaaa d{5} ?"); assert_eq!(field_kind("١٢٣٤٥"), FieldKind::Number);   // other scripts and digits keep only their class
     assert_eq!(field_kind("03/04/2026"), FieldKind::Date); assert_eq!(field_kind("(1,234.56)"), FieldKind::Number); assert_eq!(field_kind(" "), FieldKind::Empty); assert_eq!(field_kind("CB 1234"), FieldKind::Text);
 }
 // profile.rs
@@ -512,9 +538,12 @@ Errors: `ProfileInvalid { field: &'static str }` (`import.profile_invalid`); `Im
 #[test] fn detection_order() {
     assert_eq!(decode(&[0xEF, 0xBB, 0xBF, b'a'], None).unwrap(), ("a".to_string(), TextEncoding::Utf8Bom));
     assert_eq!(decode("é".as_bytes(), None).unwrap().1, TextEncoding::Utf8); assert_eq!(decode(&[0xE9], None).unwrap(), ("é".to_string(), TextEncoding::Windows1252));
-    assert_eq!(decode(&[0xE9], Some(TextEncoding::Utf8)).unwrap_err().code(), "import.csv.encoding"); assert_eq!(decode(&[0xFF, 0xFE, b'a', 0], None).unwrap_err().code(), "import.csv.encoding");
+    assert_eq!(decode(&[0xE9], Some(TextEncoding::Utf8)).unwrap_err().code(), "import.encoding"); assert_eq!(decode(&[0xFF, 0xFE, b'a', 0], None).unwrap_err().code(), "import.encoding");
     assert_eq!(detect_separator("a;b;c\n1;2,5;3\n4;5,5;6\n"), Some(';')); assert_eq!(detect_separator("one line of prose\n"), None);
+    assert_eq!(detect_separator("Solde : 1 234,56\nDate;Libellé;Montant\n01/09/2026;CAFE;-4,50\n02/09/2026;LIVRES;-12,00\n03/09/2026;PAIN;-1,20\n"), Some(';'));   // a comma ties on score; more columns win
+    assert_eq!(detect_separator("Date;Libellé;Montant\n01/09/2026;CAFE;-4,50\n02/09/2026;LIVRES;-12,00\nSolde au 30/09/2026 : 1 234,56\n"), Some(';'));
     assert_eq!(sniff_kind(b"OFXHEADER:100\r\n"), FileKind::Ofx); assert_eq!(sniff_kind(b"<?xml version=\"1.0\"?><?OFX OFXHEADER=\"200\"?>"), FileKind::Ofx); assert_eq!(sniff_kind(b"\n!Type:Bank\n"), FileKind::Qif); assert_eq!(sniff_kind(b"Date,Amount\n"), FileKind::Csv);
+    assert_eq!(sniff_kind(b"\xEF\xBB\xBF <ofx>"), FileKind::Ofx); assert_eq!(sniff_kind(b"  <?OFX OFXHEADER=\"200\"?>"), FileKind::Ofx); assert_eq!(sniff_kind(b"!Account\nNA\n^\n"), FileKind::Qif); assert_eq!(sniff_kind(b"!Option:AutoSwitch\n"), FileKind::Qif); assert_eq!(sniff_kind(b"Memo,!Type:Bank\n"), FileKind::Csv);
 }
 // tests/readers.rs
 fn read(file: &str, currency: Currency) -> Result<CsvOutcome> { read_csv(&fixture(file), &built_in(), currency) }
@@ -537,6 +566,11 @@ fn parsed(r: &ReadFile) -> Vec<&ParsedRow> { r.rows.iter().filter_map(|row| matc
     assert_eq!((p.heading_row, p.separator), (Some(1), Some(',')));
     assert_eq!(p.columns.iter().map(|c| c.role).collect::<Vec<_>>(), [Role::Date, Role::Amount, Role::Description, Role::Balance]); assert!(p.columns.iter().all(|c| c.evidence == "heading"));
 }
+#[test] fn headingless_file_gets_a_proposal_from_shapes() {
+    let CsvOutcome::NeedsMapping(p) = read("bank/broken/csv-unknown.csv", Currency::Usd).unwrap() else { panic!() };
+    assert_eq!((p.heading_row, p.separator), (None, Some('\t'))); assert_eq!(p.columns.iter().map(|c| c.role).collect::<Vec<_>>(), [Role::Date, Role::Description, Role::Amount]);
+    assert!(p.columns.iter().all(|c| c.evidence == "shape" && c.heading.is_none()));
+}
 #[test] fn extra_preamble_lines_still_find_the_heading() { assert_eq!(parsed(&rows("bank/broken/csv-extra-preamble.csv", Currency::Eur)).len(), expected_rows("fr-checking-1.csv")); }
 #[test] fn extra_footer_line_fails_the_whole_file() {
     let err = read("bank/broken/csv-extra-footer.csv", Currency::Eur).err().unwrap(); assert_eq!(err.code(), "import.csv.column_count");
@@ -548,7 +582,7 @@ fn parsed(r: &ReadFile) -> Vec<&ParsedRow> { r.rows.iter().filter_map(|row| matc
     assert_eq!(read("bank/us-checking-1.csv", Currency::Eur).err().unwrap().code(), "import.csv.currency");   // a fixed currency is judged once, for the whole file
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import:: && cargo test --locked -p croesus-core --test readers` does not compile: the five modules do not exist.
+- [ ] **Step 2: Run and see them fail.** With the five modules declared (each file holding only its tests; `csv.rs` empty), `cargo test --locked -p croesus-core --lib -- import:: && cargo test --locked -p croesus-core --test readers` does not compile: `cannot find function` (`shape`, `decode`, `read_csv`, …).
 - [ ] **Step 3: Write the four profile files.** The TOML form is exactly this (`inv-fr-checking.toml` in full; column numbers start at 0):
 ```toml
 id = "inv-fr-checking"                # lower-case letters, digits and dashes
@@ -581,33 +615,41 @@ fixed = "EUR"                         # or column = N
 ```
   The other three are written in the same form and differ only as follows. `inv-us-checking`: encoding `utf-8`, separator `,`, heading `Date, Description, Amount, Balance`, no skips, date column 0 `MM/DD/YYYY`, description `[1]`, amount `signed` column 2, decimal `.`, grouping `[","]`, negative `["leading-minus"]`, fixed `USD`, `balance_column = 3`. `inv-us-card`: as `inv-us-checking` but heading `Transaction Date, Posted Date, Description, Amount`, date column 1, `transaction_column = 0`, description `[2]`, amount `inverted` column 3, no balance column. `inv-fr-savings`: encoding `auto`, separator `;`, heading `Date, Référence, Libellé, Montant, Devise`, date column 0 `DD/MM/YYYY`, description `[2]`, amount `signed` column 3, decimal `,`, grouping `["space", "nbsp", "narrow-nbsp"]`, negative `["leading-minus"]`, currency `column = 4`, `source_id_column = 1`, `stable_ids = true`.
 - [ ] **Step 4: Implement the signatures above.**
-  - `shape`: digit to `d`, upper-case letter to `A`, any other letter to `a`, any white space to a space, every other character unchanged; a run of five or more of the same letter class is written `A{n}`, `a{n}` or `d{n}`. `field_kind`: `Empty` if blank; `Date` if the shape is one or two `d`, a `/`, `.` or `-`, one or two `d`, the same mark, then `dd` or `dddd`, or is `dddd-dd-dd` or `dddd/dd/dd`; `Number` if it has a digit and nothing but digits, white space and `+ - − ( ) . , ' $ €`; else `Text`.
-  - `headings.rs`, the whole list (lower-case). Date: `date`, `posting date`, `post date`, `posted date`, `date opération`, `date operation`, `date de l'opération`, `date comptable`. TransactionDate: `transaction date`, `value date`, `date valeur`, `date de valeur`. Description: `description`, `memo`, `details`, `payee`, `name`, `libellé`, `libelle`, `détail`, `detail`. Amount: `amount`, `montant`. Debit: `debit`, `débit`, `withdrawal`, `withdrawals`. Credit: `credit`, `crédit`, `deposit`, `deposits`. Balance: `balance`, `running balance`, `solde`. Currency: `currency`, `devise`. SourceId: `reference`, `reference number`, `référence`, `id`, `transaction id`, `numéro`. Ignore: `type`, `category`, `catégorie`, `categorie`, `status`, `account`, `compte`, `check number`, `card no.`.
+  - `char_class`, the one definition of a character's class for shapes and for the layout sample, in this order: `char::is_numeric` is `Digit` (any script); `char::is_alphabetic` and `char::is_uppercase` is `Upper`; any other `char::is_alphabetic`, caseless scripts included, is `Lower`; white space, ASCII punctuation and the closed list `° € £ « » ’ −` are `Kept`; everything else is `Other`. `shape`: `Digit` to `d`, `Upper` to `A`, `Lower` to `a`, white space to a space, other `Kept` characters unchanged, `Other` to `?`; a run of five or more `d`, `A` or `a` is written `d{n}`, `A{n}` or `a{n}`. `field_kind` reads the classes before runs are shortened: `Empty` if blank; `Date` if they are one or two digits, a `/`, `.` or `-`, one or two digits, the same mark, then two or four digits, or four digits, `-` or `/`, two digits, the same mark, two digits; `Number` if there is a digit and nothing but digits, white space and `+ - − ( ) . , ' $ €`; else `Text`.
+  - `headings.rs`, the whole list (lower-case), under the comment `// General knowledge of bank export headings, not read from a source: see the decision note.`; the decision note created in this task names this list as unconfirmed, and tasks 2.5, 2.6, 2.7 and 2.10 add their own lists to it. Date: `date`, `posting date`, `post date`, `posted date`, `date opération`, `date operation`, `date de l'opération`, `date comptable`. TransactionDate: `transaction date`, `value date`, `date valeur`, `date de valeur`. Description: `description`, `memo`, `details`, `payee`, `name`, `libellé`, `libelle`, `détail`, `detail`. Amount: `amount`, `montant`. Debit: `debit`, `débit`, `withdrawal`, `withdrawals`. Credit: `credit`, `crédit`, `deposit`, `deposits`. Balance: `balance`, `running balance`, `solde`. Currency: `currency`, `devise`. SourceId: `reference`, `reference number`, `référence`, `id`, `transaction id`, `numéro`. Ignore: `type`, `category`, `catégorie`, `categorie`, `status`, `account`, `compte`, `check number`, `card no.`.
   - `Profile::from_toml`: deserialize into private structs marked `#[serde(deny_unknown_fields)]`, then check: exactly one of `heading` and `heading_fingerprint`; the columns the amount kind needs and no others; the decimal mark is not also a grouping mark; every name is from the lists above. Any failure is `ProfileInvalid` naming the field.
-  - `decode`: a UTF-8 byte-order mark means `Utf8Bom` (mark removed); a UTF-16 mark is `import.csv.encoding`; a pinned encoding is used as stated (`encoding_rs::UTF_8.decode_without_bom_handling_and_without_replacement`, `None` meaning `import.csv.encoding`); otherwise valid UTF-8, else Windows-1252 (`encoding_rs::WINDOWS_1252.decode_without_bom_handling`).
-  - `detect_separator`: over the first 50 non-blank lines, for each of `,` `;` tab `|` in that order, split each line with the `csv` crate (`csv::ReaderBuilder::new().delimiter(b).has_headers(false).flexible(true)`), take the most common column count that is at least 2, and score the number of lines that have it; the highest score wins, the earlier mark wins a tie, no count of 2 or more gives `None`.
-  - `read_csv`: refuse more than `MAX_FILE_BYTES`. For each profile in the order given: decode (its encoding, or detection; a pinned encoding that cannot decode the bytes means this profile does not match), take its separator (or detection), and look for a line whose cells have the profile's heading fingerprint, first at line `skip_above + 1`, then at each of lines 1 to 20. The first profile that finds its heading reads the file; none gives `NeedsMapping`. Rows are the non-blank lines after the heading, without the last `skip_below` of them. A row whose cell count differs from the heading's is `import.csv.column_count`; a date cell that `parse_date` refuses is `import.csv.date`; a profile with a fixed currency other than `currency` is `import.csv.currency`: each fails the whole file with stage `csv.rows`, the profile id, the line number and the `FieldShape` of every cell on that line. An amount that needs review, or a currency-column cell that is not the account's code, makes that row `NeedsReview` and the file carries on. `description` is the description cells joined by one space, otherwise untouched. `raw` pairs each heading cell with the row's cell. `closing_balance` and `account_last4` are `None` for CSV.
+  - `sniff_kind`: skip a UTF-8 byte-order mark and leading white space; text starting `OFXHEADER:`, `<?xml`, `<?OFX` or `<OFX>` (case ignored) is `Ofx`; a first line starting `!Type:`, `!Account`, `!Option:` or `!Clear:` is `Qif`; anything else is `Csv`.
+  - `decode`: a UTF-8 byte-order mark means `Utf8Bom` (mark removed); a UTF-16 mark is `import.encoding`; a pinned encoding is used as stated (`encoding_rs::UTF_8.decode_without_bom_handling_and_without_replacement`, `None` meaning `import.encoding`); otherwise valid UTF-8, else Windows-1252 (`encoding_rs::WINDOWS_1252.decode_without_bom_handling`). Its failures carry stage `file.decode` and no profile.
+  - `detect_separator`: over the first 50 non-blank lines, for each of `,` `;` tab `|`, split each line with the `csv` crate (`csv::ReaderBuilder::new().delimiter(b).has_headers(false).flexible(true)`), take the most common column count that is at least 2 (the larger on a tie) and its score, the number of lines that have it. A mark whose score covers at least half the lines qualifies. Among qualifying marks the larger column count wins, then the higher score, then the earlier mark in that list; none qualifies: `None`. (A decimal comma gives two columns on most lines; the real separator gives more.)
+  - `read_csv`: `check_size` first. For each profile in the order given: decode (its encoding, or detection; a pinned encoding that cannot decode the bytes means this profile does not match), take its separator (or detection), and look for a line whose cells have the profile's heading fingerprint, first at line `skip_above + 1`, then at each of lines 1 to 20. The first profile that finds its heading reads the file; none gives `NeedsMapping`. Rows are the non-blank lines after the heading, without the last `skip_below` of them. A row whose cell count differs from the heading's is `import.csv.column_count`; a date cell that `parse_date` refuses is `import.csv.date`; a profile with a fixed currency other than `currency` is `import.csv.currency`: each fails the whole file with stage `csv.rows`, the profile id, the line number and the `FieldShape` of every cell on that line. An amount that needs review, or a currency-column cell that is not the account's code, makes that row `NeedsReview` and the file carries on. `description` is the description cells joined by one space, otherwise untouched. `raw` pairs each heading cell with the row's cell. `closing_balance` and `account_last4` are `None` for CSV.
   - The proposal: the heading row is the first of lines 1 to 20 with at least two cells in which every non-blank cell has a `heading_role`; its columns take those roles with evidence `heading`. With no such line, over the first 50 rows a column whose non-blank cells are all `Date` is `Date`, the first column whose non-blank cells are all `Number` is `Amount`, the `Text` column with the longest average length is `Description`, the rest `Ignore`, evidence `shape`. `shape` in a proposal is the shape of the column's first non-blank data cell.
 - [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import:: && cargo test --locked -p croesus-core --test readers`
 - [ ] **Step 6: Commit.** `git add crates/core data/import-profiles docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add CSV reader, import profiles and mapping proposals"`
 
 ### Task 2.5: OFX and QFX reader
 **Files:**
-- Create: `crates/core/src/import/ofx.rs`, `docs/decisions/<next free number>-ofx-qif-from-invented-samples.md`
-- Modify: `crates/core/src/import/mod.rs`
+- Create: `crates/core/src/import/ofx.rs`
+- Modify: `crates/core/src/import/mod.rs`, the layouts-and-wording note from 2.4
 - Test: inline in `ofx.rs`; `crates/core/tests/readers.rs`
 
 **Interfaces:**
 - Consumes: `ReadFile`, `RawRecord`, `ParsedRow`, `RowReading`, `ImportFailure`, `FieldShape`, `shape`, `field_kind`, `MAX_FILE_BYTES` (2.4); `parse_amount`, `NumberFormat` (2.1); `encoding_rs` decoding as in 2.4.
-- Produces: `pub const MAX_FIELD_BYTES: usize = 64 * 1024; pub const MAX_DEPTH: usize = 32; pub fn read_ofx(bytes: &[u8], currency: Currency) -> Result<ReadFile>;` with `profile_id == "ofx"`. `ImportFailed` codes: `import.ofx.header`, `import.ofx.charset`, `import.ofx.markup`, `import.ofx.truncated`, `import.ofx.structure`, `import.ofx.depth`, `import.ofx.field_too_large`, `import.ofx.statement_count`, `import.ofx.currency`, `import.ofx.date`.
+- Produces: `pub const MAX_FIELD_BYTES: usize = 64 * 1024; pub const MAX_DEPTH: usize = 32; pub fn read_ofx(bytes: &[u8], currency: Currency) -> Result<ReadFile>;` with `profile_id == "ofx"`. `ImportFailed` codes and stages: as listed in 2.4 (`ofx.header`, `ofx.markup`, `ofx.statement`, `ofx.rows`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
-// ofx.rs (private helper under test: fn leaf_text(body: &str, tag: &str) -> Result<Option<String>>)
+// ofx.rs (private helpers under test: fn header_encoding(bytes: &[u8]) -> Result<TextEncoding>; fn leaf_text(body: &str, tag: &str) -> Result<Option<String>>)
+#[test] fn header_decides_the_encoding_in_a_fixed_order() {
+    let enc = |h: &str| header_encoding(h.as_bytes()).map_err(|e| e.code()); assert_eq!(enc("OFXHEADER:100\nENCODING:UTF-8\nCHARSET:NONE\n\n<OFX>"), Ok(TextEncoding::Utf8)); assert_eq!(enc("OFXHEADER:100\nENCODING:UNICODE\nCHARSET:1252\n\n<OFX>"), Ok(TextEncoding::Utf8));   // an É written in UTF-8 stays É
+    for c in ["CHARSET:1252\n", "CHARSET:ISO-8859-1\n", "CHARSET:NONE\n", ""] { assert_eq!(enc(&format!("OFXHEADER:100\nENCODING:USASCII\n{c}\n<OFX>")), Ok(TextEncoding::Windows1252)); }
+    assert_eq!(enc("OFXHEADER:100\nENCODING:USASCII\nCHARSET:8859-15\n\n<OFX>"), Err("import.ofx.charset")); assert_eq!(enc("<?xml version=\"1.0\" encoding=\"KOI8-R\"?>"), Err("import.ofx.charset")); assert_eq!(enc("Date,Amount"), Err("import.ofx.header"));
+}
 #[test] fn entities_bare_ampersands_both_forms_and_refused_markup() {
     assert_eq!(leaf_text("<OFX><NAME>AT&T &amp; CO &#233;&#xE9; &lt;x&gt; &quot;&apos; &nbsp;</OFX>", "NAME").unwrap().unwrap(), "AT&T & CO éé <x> \"' &nbsp;");
     for body in ["<OFX><A><B>1\n<C>2\n</A></OFX>", "<OFX><A><B>1</B><C>2</C></A></OFX>"] { assert_eq!(leaf_text(body, "C").unwrap().unwrap(), "2"); }
     assert_eq!(leaf_text("<!DOCTYPE OFX SYSTEM \"x\"><OFX><A>1</OFX>", "A").unwrap_err().code(), "import.ofx.markup");
+    let empty_memo = "<OFX><STMTTRN><NAME>A<MEMO>\n<FITID>7</STMTTRN></OFX>"; assert_eq!(leaf_text(empty_memo, "MEMO").unwrap().unwrap(), ""); assert_eq!(leaf_text(empty_memo, "FITID").unwrap().unwrap(), "7");
+    assert_eq!(leaf_text("<OFX><NAME>A</OF", "NAME").unwrap_err().code(), "import.ofx.truncated");   // input that ends inside a tag
 }
 // tests/readers.rs
 fn ofx(file: &str, currency: Currency) -> Result<ReadFile> { read_ofx(&fixture(file), currency) }
@@ -629,16 +671,16 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::ofx && cargo test --locked -p croesus-core --test readers` does not compile: `read_ofx` is not defined.
-- [ ] **Step 3: Implement `read_ofx` in `import/ofx.rs`.** Begin the file with this comment, and record the same sentence in the decision note:
+- [ ] **Step 3: Implement `read_ofx` in `import/ofx.rs`.** Begin the file with this comment, and add the same sentence to the decision note of task 2.4:
 ```rust
 //! Built from invented samples; confirm against layout samples in stage 3.
 //! The OFX and QFX layout handled here comes from general knowledge of the format, not from a source read for this project.
 ```
-  1. Header. A file starting `OFXHEADER:` has `KEY:VALUE` lines up to the first `<`: `CHARSET` `1252`, `ISO-8859-1` or `NONE` (or `ENCODING:USASCII` with no `CHARSET`) means Windows-1252; `ENCODING:UTF-8` or `ENCODING:UNICODE` means UTF-8; anything else is `import.ofx.charset`. A file starting `<?xml` or `<?OFX` takes `encoding="…"` from the XML declaration: `UTF-8` (or none) is UTF-8, `windows-1252` or `ISO-8859-1` is Windows-1252, anything else `import.ofx.charset`. Neither start: `import.ofx.header`.
+  1. Header (`check_size` first; failures here have stage `ofx.header`). A file starting `OFXHEADER:` has `KEY:VALUE` lines up to the first `<`, judged in this order: `ENCODING:UTF-8` or `ENCODING:UNICODE` means UTF-8, whatever `CHARSET` says; otherwise `ENCODING:USASCII` (or no `ENCODING`) with `CHARSET` `1252`, `ISO-8859-1`, `NONE` or no `CHARSET` means Windows-1252; anything else is `import.ofx.charset`. A file starting `<?xml` or `<?OFX` takes `encoding="…"` from the XML declaration: `UTF-8` (or none) is UTF-8, `windows-1252` or `ISO-8859-1` is Windows-1252, anything else `import.ofx.charset`. Neither start: `import.ofx.header`.
   2. One tokenizer for both forms, over the decoded text: open tag, close tag, text. `<?…?>` is skipped; any `<!` is `import.ofx.markup`; in text only `&amp; &lt; &gt; &quot; &apos;`, `&#N;` and `&#xN;` are replaced and every other `&` stays as written. No XML library, no outside reference, no document type processing.
-  3. Tree: an open tag followed by non-blank text is a leaf (a close tag of the same name directly after it is consumed); otherwise it is an aggregate, pushed on a stack. A close tag must match the top of the stack, else `import.ofx.structure`. Depth above `MAX_DEPTH`: `import.ofx.depth`. A leaf text above `MAX_FIELD_BYTES`: `import.ofx.field_too_large`. End of input with the stack not empty: `import.ofx.truncated`. Unknown tags are read and ignored.
-  4. Exactly one statement, at `OFX/BANKMSGSRSV1/STMTTRNRS/STMTRS` or `OFX/CREDITCARDMSGSRSV1/CCSTMTTRNRS/CCSTMTRS`; none or several: `import.ofx.statement_count`. `CURDEF` must be the account's code, else `import.ofx.currency`. `account_last4` is the last four characters of `BANKACCTFROM/ACCTID` or `CCACCTFROM/ACCTID`. `closing_balance` is `LEDGERBAL` (`DTASOF`, `BALAMT`), or `None` when either cannot be read.
-  5. Each `BANKTRANLIST/STMTTRN`, numbered from 1, becomes one raw record holding every leaf as (tag, text), and one row: `DTPOSTED` and `DTUSER` are the first eight characters read as `YYYYMMDD`, never shifted by any time zone that follows (missing or unreadable `DTPOSTED`: `import.ofx.date`, with the record's field shapes); `TRNAMT` goes through `parse_amount` with no grouping marks, `LeadingMinus` only, and the decimal mark `,` if the text has a comma, `.` otherwise; `source_id` is `FITID` when not blank; `description` is `NAME`, then a space and `MEMO` when `MEMO` is present and different, or `CHECK <CHECKNUM>` when both are absent.
+  3. Tree (failures in items 2 and 3 have stage `ofx.markup`): an open tag followed by non-blank text is a leaf (a close tag of the same name directly after it is consumed); so is one of `NAME`, `MEMO`, `CHECKNUM`, `REFNUM`, `PAYEEID`, `DTUSER` followed by blank text, with empty text (SGML files write empty fields that way); otherwise it is an aggregate, pushed on a stack. A close tag must match the top of the stack, else `import.ofx.structure`. Depth above `MAX_DEPTH`: `import.ofx.depth`. A leaf text above `MAX_FIELD_BYTES`: `import.ofx.field_too_large`. End of input inside a tag, or with the stack not empty: `import.ofx.truncated`. Unknown tags are read and ignored.
+  4. Stage `ofx.statement`: exactly one statement, at `OFX/BANKMSGSRSV1/STMTTRNRS/STMTRS` or `OFX/CREDITCARDMSGSRSV1/CCSTMTTRNRS/CCSTMTRS`; none or several: `import.ofx.statement_count`. `CURDEF` must be the account's code, else `import.ofx.currency`. `account_last4` is the last four characters of `BANKACCTFROM/ACCTID` or `CCACCTFROM/ACCTID`. `closing_balance` is `LEDGERBAL` (`DTASOF`, `BALAMT`), or `None` when either cannot be read.
+  5. Each `BANKTRANLIST/STMTTRN`, numbered from 1, becomes one raw record holding every leaf as (tag, text), and one row: `DTPOSTED` and `DTUSER` are the first eight characters read as `YYYYMMDD`, never shifted by any time zone that follows (missing or unreadable `DTPOSTED`: `import.ofx.date`, stage `ofx.rows`, with the record's field shapes); `TRNAMT` goes through `parse_amount` with no grouping marks, `LeadingMinus` only, and the decimal mark `,` if the text has a comma, `.` otherwise; `source_id` is `FITID` when not blank; `description` is `NAME`, then a space and `MEMO` when `MEMO` is present, not empty and different; `MEMO` alone when `NAME` is absent or empty; `CHECK <CHECKNUM>` when both are absent or empty.
   6. `stable_ids` is true only when every row has a `FITID` and none repeats within the file.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::ofx && cargo test --locked -p croesus-core --test readers`
 - [ ] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add in-house OFX and QFX reader"`
@@ -646,12 +688,12 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 ### Task 2.6: QIF reader
 **Files:**
 - Create: `crates/core/src/import/qif.rs`
-- Modify: `crates/core/src/import/mod.rs`, the OFX and QIF decision note from 2.5
+- Modify: `crates/core/src/import/mod.rs`, the layouts-and-wording note from 2.4
 - Test: inline in `qif.rs`; `crates/core/tests/readers.rs`
 
 **Interfaces:**
 - Consumes: `ReadFile`, `RawRecord`, `ParsedRow`, `RowReading`, `ImportFailure`, `decode`, `MAX_FILE_BYTES` (2.4); `AmountReading`, `time::ymd` (2.1).
-- Produces: `pub enum DateOrder { DayFirst, MonthFirst }`, `pub enum QifOutcome { Read(ReadFile), NeedsDateOrder }`, `pub fn read_qif(bytes: &[u8], order: Option<DateOrder>) -> Result<QifOutcome>;` with `profile_id == "qif"`, `stable_ids == false`, every `source_id` `None`. `ImportFailed` codes: `import.qif.type`, `import.qif.dates`, `import.qif.record`.
+- Produces: `pub enum DateOrder { DayFirst, MonthFirst }`, `pub enum QifOutcome { Read(ReadFile), NeedsDateOrder }`, `pub fn read_qif(bytes: &[u8], order: Option<DateOrder>) -> Result<QifOutcome>;` with `profile_id == "qif"`, `stable_ids == false`, every `source_id` `None`. `ImportFailed` codes and stages: as listed in 2.4 (`qif.type`, `qif.records`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
@@ -678,8 +720,8 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::qif && cargo test --locked -p croesus-core --test readers` does not compile: `read_qif` is not defined.
-- [ ] **Step 3: Implement `read_qif` in `import/qif.rs`,** starting the file with the same two comment lines as `ofx.rs` (with "QIF" for "OFX and QFX").
-  1. Decode with `decode(bytes, None)`. Lines are trimmed of line endings only. `!Type:Bank`, `!Type:CCard` and `!Type:Cash` start a list of records; `!Option:` and `!Clear:` lines are skipped; after `!Account`, lines up to the next `^` are skipped; any other `!Type:` is `import.qif.type`.
+- [ ] **Step 3: Implement `read_qif` in `import/qif.rs`,** starting the file with the same two comment lines as `ofx.rs` (with "QIF" for "OFX and QFX"), and add that sentence to the decision note.
+  1. `check_size`, then decode with `decode(bytes, None)`. Lines are trimmed of line endings only. `!Type:Bank`, `!Type:CCard` and `!Type:Cash` start a list of records; `!Option:` and `!Clear:` lines are skipped; after `!Account`, lines up to the next `^` are skipped; any other `!Type:` is `import.qif.type`.
   2. A record is the lines up to `^`; its first character is the field code, the rest the text. Every line goes into the raw record as (code, text). `D` is the date, `T` the amount (`U` is used when there is no `T`; a `T` and `U` that differ make the row `NeedsReview("qif.amount_conflict")`), `P` then a space and `M` the description. `N`, `L` and every other code are kept in the raw record only. A record with no `D`, or with neither `T` nor `U`, is `import.qif.record`.
   3. Amount: optional leading `-`; digits with at most `,` and `.` as marks. No mark: whole units. One kind of mark, once, followed by 1 or 2 digits: the decimal mark. Both kinds, the later one once and followed by exactly 2 digits, the earlier one only between 3-digit groups: the later is the decimal mark. One kind of mark followed by exactly 3 digits: `amount.ambiguous`. Anything else: `amount.malformed`.
   4. Date: three numbers divided by `/`, `-`, `.` or `'`, spaces allowed around them; a two-digit year means 2000 plus it; a first part of four digits is year, month, day. Order for the others: try `DayFirst` and `MonthFirst` over every record. Only one fits every date: use it. Both fit: return `NeedsDateOrder` unless `order` is given. Neither fits, or the given `order` does not fit every date: `import.qif.dates`.
@@ -689,7 +731,7 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 ### Task 2.7: Normalising and fingerprints
 **Files:**
 - Create: `crates/core/src/import/normalise.rs`
-- Modify: `crates/core/src/import/mod.rs`
+- Modify: `crates/core/src/import/mod.rs`, the layouts-and-wording note from 2.4
 - Test: inline in `normalise.rs`
 
 **Interfaces:**
@@ -709,15 +751,15 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 #[test] fn fingerprint_is_pinned() { assert_eq!(fingerprint(AccountId(7), crate::time::ymd(2026, 11, 3).unwrap(), -450, "BRASSFERN COFFEE CO"), "d9c7f0db37bc231e2e19e2d8b0f7e87c2c2b2710eeb118ae776cdd5e99e6c0e7"); }
 #[test] fn ordinal_counts_earlier_equal_fingerprints() { let f = |s: &str| s.to_string(); assert_eq!(ordinals(&[f("a"), f("b"), f("a"), f("a"), f("b")]), [0, 0, 1, 2, 1]); }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::normalise` does not compile.
-- [ ] **Step 3: Implement the three functions in `import/normalise.rs`.** `clean_description`: (1) collapse every run of white space to one space and trim; (2) upper-case with `str::to_uppercase`; (3) while the text starts with one of `POS DEBIT`, `POS PURCHASE`, `DEBIT CARD PURCHASE`, `CHECKCARD`, `VISA`, `MASTERCARD`, `PAIEMENT PAR CARTE`, `PAIEMENT CB`, `ACHAT CB`, `CARTE`, `CB` (longest first) followed by a space, remove it, then remove one following word of the form `X` or `*` plus four digits, then one following word of the form `dd/dd`; (4) while the last word is six or more digits, or `#` followed by six or more digits, remove it; (5) if nothing is left, return the result of step 2. `fingerprint`: lower-case hex SHA-256 of the account id in decimal, the date as `YYYY-MM-DD`, the amount in decimal with a leading `-` when negative, and the cleaned description, joined by U+001F. This list is version 1: changing it later means recomputing every stored cleaned description and fingerprint from the original in the same change, with a decision note.
+- [ ] **Step 2: Run and see them fail.** With `pub mod normalise;` declared and the file holding only the tests, `cargo test --locked -p croesus-core --lib -- import::normalise` does not compile: `cannot find function` `clean_description`, `fingerprint`, `ordinals`.
+- [ ] **Step 3: Implement the three functions in `import/normalise.rs`.** `clean_description`: (1) collapse every run of white space to one space and trim; (2) upper-case with `str::to_uppercase`; (3) while the text starts with one of `POS DEBIT`, `POS PURCHASE`, `DEBIT CARD PURCHASE`, `CHECKCARD`, `VISA`, `MASTERCARD`, `PAIEMENT PAR CARTE`, `PAIEMENT CB`, `ACHAT CB`, `CARTE`, `CB` (a constant `NOISE_PREFIXES`, under the comment `// General knowledge of card-payment wording, not read from a source: see the decision note.`, and listed in that note; longest first) followed by a space, remove it, then remove one following word of the form `X` or `*` plus four digits, then one following word of the form `dd/dd`; (4) while the last word is six or more digits, or `#` followed by six or more digits, remove it; (5) if nothing is left, return the result of step 2. `fingerprint`: lower-case hex SHA-256 of the account id in decimal, the date as `YYYY-MM-DD`, the amount in decimal with a leading `-` when negative, and the cleaned description, joined by U+001F. This list is version 1: changing it later means recomputing every stored cleaned description and fingerprint from the original in the same change, with a decision note.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::normalise`
-- [ ] **Step 5: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add cleaned descriptions and fingerprints"`
+- [ ] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add cleaned descriptions and fingerprints"`
 
 ### Task 2.8: Matching
 **Files:**
 - Create: `crates/core/src/import/matcher.rs`
-- Modify: `crates/core/src/settings.rs` (create it if stage 1 did not), `crates/core/src/import/mod.rs`, `crates/core/src/lib.rs`
+- Modify: `crates/core/src/settings.rs` (stage 1's module for the settings table; the struct goes beside its functions and stores nothing), `crates/core/src/import/mod.rs`
 - Test: inline in `matcher.rs`
 
 **Interfaces:**
@@ -725,8 +767,8 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 - Produces:
 ```rust
 // settings.rs
-pub struct Settings { pub loose_match_days: u32, pub loose_match_shared_words_permille: u32, pub transfer_days: u32, pub rate_max_age_days: u32, pub transfer_rate_tolerance_percent: u32, pub transfer_rate_band_e8: (i64, i64) }
-impl Default for Settings   // 7, 600, 5, 7, 3, (50_000_000, 200_000_000)
+pub struct Settings { pub loose_match_days: u32, pub loose_match_shared_words_permille: u32, pub transfer_days: u32, pub rate_max_age_days: u32, pub transfer_rate_tolerance_percent: u32, pub transfer_review_tolerance_percent: u32, pub transfer_rate_band_e8: (i64, i64) }
+impl Default for Settings   // 7, 600, 5, 7, 3, 10, (50_000_000, 200_000_000)
 // import/matcher.rs
 pub struct Incoming { pub posted_date: time::Date, pub amount_minor: i64, pub cleaned: String, pub source_id: Option<String>, pub fingerprint: String, pub ordinal: u32, pub status: Status }
 pub struct Stored { pub id: TransactionId, pub posted_date: time::Date, pub amount_minor: i64, pub cleaned: String, pub source_id: Option<String>, pub fingerprint: String, pub ordinal: u32, pub status: Status, pub same_source: bool }
@@ -775,7 +817,7 @@ fn merge(id: i64, layer: Layer) -> Decision { Decision::Merge { into: Transactio
     old.amount_minor = -999; assert_eq!(decide(&[row], &[old], true, &Settings::default()), [Decision::Create]);
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::matcher` does not compile: `decide` is not defined.
+- [ ] **Step 2: Run and see them fail.** With `pub mod matcher;` declared and the file holding only the tests, `cargo test --locked -p croesus-core --lib -- import::matcher` does not compile: `cannot find type` `Settings`, `Incoming`, `Stored` and `cannot find function` `decide`.
 - [ ] **Step 3: Implement `Settings` and `decide`.** Three passes over the incoming rows in order, sharing one set of claimed stored ids; a stored row is claimed by at most one incoming row, and incoming rows are never compared with each other.
   1. Only when `stable_ids`: an incoming row with a `source_id` merges into the unclaimed stored row with the same `source_id` and the same amount (lowest id if several): `Layer::SourceId`.
   2. Each undecided row merges into the unclaimed stored row with the same `fingerprint` and `ordinal`: `Layer::Fingerprint`.
@@ -786,11 +828,11 @@ fn merge(id: i64, layer: Layer) -> Decision { Decision::Merge { into: Transactio
 ### Task 2.9a: Import batches and the review queue
 **Files:**
 - Create: `crates/core/migrations/0003_import.sql`, `crates/core/src/import/batch.rs`, `crates/core/src/ledger/review.rs`
-- Modify: `crates/core/src/vault/db.rs` (register `0003`; dated line in the stage 2 decision note; pinned `user_version` now 3), `crates/core/src/import/profile.rs`, `crates/core/src/import/mod.rs`, `crates/core/src/ledger/mod.rs`, `crates/core/src/error.rs`, `crates/core/src/log.rs`, `crates/core/tests/support/mod.rs`
+- Modify: `crates/core/src/vault/db.rs` (append `Migration { number: 3, name: "import", … }`; a dated line in the stage 2 library note), `crates/core/tests/vault_versions.rs` (`number_of_upgrade_files_is_pinned`: 3), `crates/core/src/import/profile.rs`, `crates/core/src/import/mod.rs`, `crates/core/src/ledger/mod.rs`, `crates/core/src/error.rs`, `crates/core/src/log.rs`, `crates/core/tests/support/mod.rs`
 - Test: `crates/core/tests/batches.rs`
 
 **Interfaces:**
-- Consumes: `read_csv`, `CsvOutcome`, `MappingProposal`, `built_in`, `Profile::from_toml`, `heading_fingerprint`, `sniff_kind`, `ReadFile`, `RowReading` (2.4); `read_ofx` (2.5); `read_qif`, `QifOutcome`, `DateOrder` (2.6); `clean_description`, `fingerprint`, `ordinals` (2.7); `decide`, `Incoming`, `Stored`, `Decision`, `Settings` (2.8); `transactions::insert`, `account`, `check_invariants`, the id types (2.2); `log::record(conn, LogCode, &[i64])` (`docs/plan.md` 5.3).
+- Consumes: `read_csv`, `CsvOutcome`, `MappingProposal`, `built_in`, `Profile::from_toml`, `heading_fingerprint`, `sniff_kind`, `ReadFile`, `RowReading` (2.4); `read_ofx` (2.5); `read_qif`, `QifOutcome`, `DateOrder` (2.6); `clean_description`, `fingerprint`, `ordinals` (2.7); `decide`, `Incoming`, `Stored`, `Decision`, `Settings` (2.8); `transactions::insert`, `account`, `check_invariants`, `from_sqlite`, the id types (2.2); stage 1's `log::record(conn: &rusqlite::Connection, code: LogCode, rows: &[i64]) -> Result<()>`.
 - Produces:
 ```rust
 // import/batch.rs
@@ -813,15 +855,17 @@ pub fn resolve(conn: &mut rusqlite::Connection, id: ReviewId, resolution: Resolu
 pub fn fixture_accounts(conn: &rusqlite::Connection) -> std::collections::BTreeMap<String, AccountId>;   // one account per expected.json entry, named by its key, with its type, currency, country, last4 and settled_by
 pub fn import(conn: &mut rusqlite::Connection, account: AccountId, bytes: &[u8]) -> BatchReport;   // import_file with default settings; panics unless Imported
 pub fn stored(conn: &mut rusqlite::Connection, account: AccountId, date: time::Date, minor: i64, description: &str, status: Status) -> TransactionId;   // a manual-source row built with clean_description and fingerprint, lowest free ordinal, one Uncategorised split
-pub fn dump(conn: &rusqlite::Connection) -> std::collections::BTreeMap<String, Vec<String>>;      // every table except stage 1's log table: each row's values (NULL as "∅") joined by U+001F, in rowid order
+pub fn dump(conn: &rusqlite::Connection) -> std::collections::BTreeMap<String, Vec<String>>;      // every table but `log` and `sqlite_%`: each row's values (NULL as "∅", BLOB as hex) joined by U+001F, ordered by the first column (stage 1's `secrets` has no rowid)
 pub fn dump_without_batches(conn: &rusqlite::Connection) -> std::collections::BTreeMap<String, Vec<String>>;   // dump() minus the import_batches table
 ```
-Errors: `AccountClosed` (`ledger.account_closed`), `ReviewNotFound` (`review.not_found`), `ResolutionNotAllowed` (`review.resolution_not_allowed`); `ImportFailed` code `import.account_mismatch`. Log code `LogCode::ImportCommitted` (`import.committed`), added to stage 1's `LogCode` in the form it already has.
+Errors: `AccountClosed` (`ledger.account_closed`), `ReviewNotFound` (`review.not_found`), `ResolutionNotAllowed` (`review.resolution_not_allowed`); `ImportFailed` code `import.account_mismatch`. Log code `LogCode::ImportCommitted`, whose `as_str()` is `import.committed`.
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
 fn setup() -> (tempfile::TempDir, VaultSession, std::collections::BTreeMap<String, AccountId>) { let (dir, s) = invented_vault(); let acc = fixture_accounts(s.conn()); (dir, s, acc) }
 fn request(account: AccountId, bytes: &[u8]) -> ImportRequest<'_> { ImportRequest { account, bytes, qif_date_order: None } }
+const ONE_ROW: &[u8] = b"Date,Description,Amount,Balance\n09/03/2026,BRASSFERN COFFEE CO,-4.50,100.00\n";
+fn duplicate(s: &mut VaultSession, a: AccountId) -> (ReviewItem, TransactionId) { stored(s.conn_mut(), a, ymd(2026, 9, 1), -450, "Brassfern coffee", Status::Pending); let near = stored(s.conn_mut(), a, ymd(2026, 9, 2), -450, "Brassfern coffee", Status::Pending); assert_eq!(import(s.conn_mut(), a, ONE_ROW).review, 1); (open_items(s.conn()).unwrap().remove(0), near) }   // two loose candidates: a new row and a question naming the nearer
 fn distinct(key: &str) -> i64 { expected()["accounts"].as_array().unwrap().iter().find(|a| a["key"] == key).unwrap()["distinct"].as_i64().unwrap() }
 #[test] fn import_creates_rows_splits_and_raw_records() {
     let (_dir, mut s, acc) = setup(); let n = expected_rows("us-checking-1.csv") as i64;
@@ -848,12 +892,12 @@ fn distinct(key: &str) -> i64 { expected()["accounts"].as_array().unwrap().iter(
     let (_dir, mut s, acc) = setup(); let report = import(s.conn_mut(), acc["fr-savings"], &fixture("bank/broken/csv-other-currency.csv")); assert_eq!((report.review, report.created), (1, report.rows - 1));
     let items = open_items(s.conn()).unwrap(); assert_eq!((items[0].kind, items[0].reason.as_str(), items[0].transaction), (ReviewKind::UnreadableRow, "amount.other_currency", None)); assert!(items[0].raw_record.is_some());
 }
-#[test] fn broken_file_and_wrong_account_import_nothing() {
-    let (_dir, mut s, acc) = setup(); let before = dump(s.conn());
+#[test] fn broken_file_closed_account_and_wrong_account_import_nothing() {
+    let (_dir, mut s, acc) = setup(); close_account(s.conn(), acc["us-card"]).unwrap(); let before = dump(s.conn());
     let mut fail = |key: &str, file: &str| import_file(s.conn_mut(), &request(acc[key], &fixture(file)), &Settings::default()).err().unwrap().code();
     assert_eq!(fail("fr-checking", "bank/broken/csv-extra-footer.csv"), "import.csv.column_count");
     assert_eq!(fail("fr-ofx-card", "bank/fr-ofx-bank-1.ofx"), "import.account_mismatch");   // the file's last four characters are another account's
-    assert_eq!(dump(s.conn()), before);
+    assert_eq!(fail("us-card", "bank/us-card-1.csv"), "ledger.account_closed"); assert_eq!(dump(s.conn()), before);
 }
 #[test] fn closing_balance_disagreement_is_a_review_item_and_does_not_block() {
     let (_dir, mut s, acc) = setup(); import(s.conn_mut(), acc["fr-ofx-bank"], &fixture("bank/fr-ofx-bank-1.ofx")); assert!(open_items(s.conn()).unwrap().is_empty());
@@ -861,6 +905,14 @@ fn distinct(key: &str) -> i64 { expected()["accounts"].as_array().unwrap().iter(
     assert_eq!(import(s.conn_mut(), acc["fr-ofx-bank"], &bytes).review, 1);
     let items = open_items(s.conn()).unwrap(); assert_eq!((items[0].kind, items[0].reason.as_str()), (ReviewKind::BalanceMismatch, "balance.mismatch"));
     assert_eq!(count(s.conn(), &format!("SELECT count(*) FROM transactions WHERE account_id = {}", acc["fr-ofx-bank"].0)), distinct("fr-ofx-bank"));
+    assert_eq!(resolve(s.conn_mut(), items[0].id, Resolution::Merged).unwrap_err().code(), "review.resolution_not_allowed");
+}
+#[test] fn resolving_records_the_answer_and_a_merge_keeps_the_raw_record() {
+    let (_dir, mut s, acc) = setup(); let (item, near) = duplicate(&mut s, acc["us-checking"]); assert_eq!((item.kind, item.candidate), (ReviewKind::PossibleDuplicate, Some(near)));
+    resolve(s.conn_mut(), item.id, Resolution::Merged).unwrap(); assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 2); assert_eq!(count(s.conn(), &format!("SELECT count(*) FROM raw_records WHERE outcome = 'merged' AND transaction_id = {}", near.0)), 1);
+    assert_eq!(count(s.conn(), &format!("SELECT count(*) FROM review_items WHERE id = {} AND resolution = 'merged' AND resolved_at IS NOT NULL AND transaction_id IS NULL", item.id.0)), 1);
+    for answer in [Resolution::KeptBoth, Resolution::Dismissed] { let (_d, mut t, acc) = setup(); let (item, _) = duplicate(&mut t, acc["us-checking"]); resolve(t.conn_mut(), item.id, answer).unwrap(); assert_eq!((count(t.conn(), "SELECT count(*) FROM transactions"), open_items(t.conn()).unwrap().len()), (3, 0)); }
+    assert_eq!(resolve(s.conn_mut(), ReviewId(99), Resolution::Dismissed).unwrap_err().code(), "review.not_found");
 }
 #[test] fn saved_mapping_is_used_on_the_next_import() {
     let (_dir, mut s, acc) = setup(); let bytes = fixture("bank/broken/csv-columns-reordered.csv");
@@ -872,7 +924,7 @@ fn distinct(key: &str) -> i64 { expected()["accounts"].as_array().unwrap().iter(
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test batches` does not compile: `import::batch` does not exist.
-- [ ] **Step 3: Write `crates/core/migrations/0003_import.sql` exactly as below and register it after `0002`.**
+- [ ] **Step 3: Write `crates/core/migrations/0003_import.sql` exactly as below, register it after `0002` and raise `number_of_upgrade_files_is_pinned` to 3.**
 ```sql
 CREATE TABLE raw_records (
   id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES import_batches(id), row_number INTEGER NOT NULL,
@@ -899,16 +951,16 @@ CREATE TABLE review_items (
 CREATE TABLE import_mappings (id INTEGER PRIMARY KEY, heading_fingerprint TEXT NOT NULL UNIQUE, profile_toml TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
 ```
 - [ ] **Step 4: Implement `import_file`, the mapping functions, `review` and the support helpers.** `import_file`, in this order:
-  1. More than `MAX_FILE_BYTES`: `import.too_large`. Load the account; closed: `AccountClosed`. A batch of this account with the same SHA-256 of `bytes` and no `undone_at`: return `AlreadyImported`.
-  2. Read by `sniff_kind`: CSV with `built_in()` followed by `saved_mappings(conn)`; OFX; QIF with `qif_date_order`. `NeedsMapping` and `NeedsDateOrder` are returned as they are. When the file carries `account_last4` and the account has a `number_last4` that differs: `import.account_mismatch`.
-  3. Open one database transaction and take one `now_utc_text()` for every write in it. Insert the batch row, then every raw record.
+  1. `check_size`. Load the account; closed: `AccountClosed`. A batch of this account with the same SHA-256 of `bytes` and no `undone_at`: return `AlreadyImported`.
+  2. Read by `sniff_kind`: CSV with `built_in()` followed by `saved_mappings(conn)`; OFX; QIF with `qif_date_order`. `NeedsMapping` and `NeedsDateOrder` are returned as they are. When the file carries `account_last4` and the account has a `number_last4` that differs: `import.account_mismatch`, stage `import.account`.
+  3. Open one database transaction and take one `now_utc_text()` for every write in it. Insert the batch row.
   4. Build one `Incoming` per parsed row (`clean_description`, `fingerprint`, `ordinals` over the file; status posted). Load as `Stored` the account's transactions dated from `loose_match_days` before the file's first posted date to `loose_match_days` after its last. Call `decide`.
-  5. `Create` and `CreateAndReview`: `transactions::insert` with one Uncategorised split of the full amount and `fingerprint_ordinal` = the lowest ordinal no stored row of that account and fingerprint uses; `CreateAndReview` also adds a `PossibleDuplicate` item with the candidate and reason. `NeedsReview` rows add an `UnreadableRow` item pointing at the raw record.
-  6. `Merge`: write an `import_changes` row with field `matched`. If the stored row is pending or manual it takes the incoming row's `posted_date`, `transaction_date`, `cleaned_description`, `fingerprint` (with the lowest free ordinal), `source_kind` `file`, `source_id` and status `posted`; otherwise only a NULL `transaction_date` or `source_id` is filled. Every field that changes, and `updated_at`, gets one `import_changes` row holding the old value. `original_description` is never touched.
-  7. Closing balance: when the file has one, store it on the batch. If an earlier batch of this account that is not undone has a closing balance on an earlier date, check that the earlier balance plus every posted transaction of the account dated after it and up to this one equals this balance; if not, add a `BalanceMismatch` item (reason `balance.mismatch`, no transaction). No earlier balance: no check.
-  8. Write the counts (`rows_review` counts every review item added), run `check_invariants` (not clean: roll back and return `InvariantBroken`), `log::record(&tx, LogCode::ImportCommitted, &[batch])`, commit.
+  5. `Create` and `CreateAndReview`: `transactions::insert` with one Uncategorised split of the full amount and `fingerprint_ordinal` = the lowest ordinal no stored row of that account and fingerprint uses; `CreateAndReview` also adds a `PossibleDuplicate` item with the candidate and reason. Each row's raw record is inserted with it: outcome `created` (for `CreateAndReview` too) and the new id. A `NeedsReview` row's raw record has outcome `review` and no transaction, and an `UnreadableRow` item points at it.
+  6. `Merge`: insert the raw record with outcome `merged` and the stored row's id, and write an `import_changes` row with field `matched`. If the stored row is pending or manual it takes the incoming row's `posted_date`, `transaction_date`, `cleaned_description`, `fingerprint` (with the lowest free ordinal), `source_kind` `file`, `source_id` and status `posted`; otherwise only a NULL `transaction_date` or `source_id` is filled. Every field that changes, and `updated_at`, gets one `import_changes` row holding the old value. `original_description` is never touched.
+  7. Closing balance: when the file has one, store it on the batch. The anchor is the batch of this account, not undone, with the latest closing-balance date before this one (the higher id on a tie). Check that its balance plus every posted transaction of the account dated after it and up to this one equals this balance; if not, add a `BalanceMismatch` item (reason `balance.mismatch`, no transaction). No earlier balance: no check.
+  8. Write the counts (`rows_created` and `rows_merged` count file rows only, never an entry the app adds such as a card settlement in 2.10; `rows_review` counts every review item added), run `check_invariants` (not clean: roll back and return `InvariantBroken`), `log::record(&tx, LogCode::ImportCommitted, &[batch])`, commit.
 
-  `save_mapping` parses with `Profile::from_toml`, requires the id to be `mapping-` plus the first 12 hex characters of the profile's heading fingerprint and the fingerprint not to belong to a built-in profile (else `ProfileInvalid { field: "id" }` or `"heading"`), and stores the text. `resolve`: any kind accepts `KeptBoth` and `Dismissed`, which only record the answer. `Merged` is for `PossibleDuplicate` whose transaction has no transfer partner: it deletes `transaction`, points that row's raw records at `candidate` with outcome `merged`, and records the answer. `Linked` is `ResolutionNotAllowed` until task 2.10 adds it.
+  `save_mapping` parses with `Profile::from_toml`, requires the id to be `mapping-` plus the first 12 hex characters of the profile's heading fingerprint and the fingerprint not to belong to a built-in profile (else `ProfileInvalid { field: "id" }` or `"heading"`), and stores the text. `resolve`: any kind accepts `KeptBoth` and `Dismissed`, which only record the answer. `Merged` is for `PossibleDuplicate` whose transaction has no transfer partner, otherwise `ResolutionNotAllowed`; in one database transaction and in this order it points that row's raw records at `candidate` with outcome `merged`, sets the item's `transaction_id` to NULL while recording the answer (the cascade would otherwise delete the item), then deletes the row. `Linked` is `ResolutionNotAllowed` until task 2.10 adds it. An unknown or already resolved id is `ReviewNotFound`.
 - [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core --test batches`
 - [ ] **Step 6: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Import files as batches with a review queue"`
 
@@ -919,7 +971,7 @@ CREATE TABLE import_mappings (id INTEGER PRIMARY KEY, heading_fingerprint TEXT N
 
 **Interfaces:**
 - Consumes: everything in 2.9a; `transactions::set_splits` (2.2).
-- Produces: `pub struct UndoReport { pub removed: u32, pub restored: u32, pub edited_since: u32 }` and `pub fn undo(conn: &mut rusqlite::Connection, batch: BatchId, confirm_edited: bool) -> Result<UndoReport>;`. Errors: `BatchNotFound` (`import.batch_not_found`), `BatchAlreadyUndone` (`import.already_undone`), `UndoBlocked { by: BatchId }` (`import.undo_blocked`), `UndoNeedsConfirmation { edited: u32 }` (`import.undo_needs_confirmation`). Log code `LogCode::ImportUndone` (`import.undone`).
+- Produces: `pub struct UndoReport { pub removed: u32, pub restored: u32, pub edited_since: u32 }` and `pub fn undo(conn: &mut rusqlite::Connection, batch: BatchId, confirm_edited: bool) -> Result<UndoReport>;`. Errors: `BatchNotFound` (`import.batch_not_found`), `BatchAlreadyUndone` (`import.already_undone`), `UndoBlocked { by: BatchId }` (`import.undo_blocked`), `UndoNeedsConfirmation { edited: u32 }` (`import.undo_needs_confirmation`). Log code `LogCode::ImportUndone` (`as_str()` `import.undone`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
@@ -951,8 +1003,8 @@ CREATE TABLE import_mappings (id INTEGER PRIMARY KEY, heading_fingerprint TEXT N
   1. No such batch: `BatchNotFound`. `undone_at` set: `BatchAlreadyUndone`.
   2. If a later batch that is not undone has an `import_changes` row for any transaction this batch created or changed: `UndoBlocked` naming the earliest such batch. (Every merge leaves a `matched` row, so an overlapping later file counts.)
   3. `edited_since` = transactions this batch created whose `updated_at` differs from `created_at`. Not zero and `confirm_edited` false: `UndoNeedsConfirmation`.
-  4. Walk this batch's `import_changes` from the newest to the oldest and put each old value back: a column for the plain fields; `splits` holds a JSON array of `[id, category_id, amount_minor, item_id, note]`, restored by inserting those rows with their ids and then deleting the others; `review` holds a review item id whose `resolved_at` and `resolution` go back to NULL; `matched` restores nothing. A row outside the batch that is still the transfer partner of a row this batch created (linked by hand, so no change row exists) is unlinked and gets one Uncategorised split. `restored` = the number of distinct transactions touched.
-  5. Delete this batch's review items, exchange-rate rows (from task 2.11b on), raw records, then its transactions in one `DELETE … WHERE import_batch_id = ?` statement (splits follow by cascade), then its `import_changes`. `removed` = transactions deleted.
+  4. Walk this batch's `import_changes` from the newest to the oldest and put each old value back: a column for the plain fields; `splits` holds a JSON array of `[id, category_id, amount_minor, item_id, note]`, restored by inserting those rows with their ids and then deleting the others; `review` holds a review item id whose `resolved_at` and `resolution` go back to NULL; `matched` restores nothing. A row outside the batch that is still the transfer partner of a row this batch created with no change row (a manual entry linked by `ledger::manual::add`) is unlinked and gets one Uncategorised split. `restored` = the number of distinct transactions touched.
+  5. Delete this batch's review items, exchange-rate rows (from task 2.11b on), raw records, then its transactions in one `DELETE … WHERE import_batch_id = ?` statement (splits follow by cascade), then its `import_changes`. `removed` = file rows deleted (an entry the app made in this batch, such as a card settlement, is deleted but not counted, as in `rows_created`).
   6. Set `undone_at`, `log::record(&tx, LogCode::ImportUndone, &[batch])`, commit.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --test batches`
 - [ ] **Step 5: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Undo an import batch exactly"`
@@ -962,7 +1014,7 @@ Cross-currency pairs are added in task 2.11b, after the rate table exists.
 
 **Files:**
 - Create: `crates/core/src/ledger/transfer.rs`
-- Modify: `crates/core/src/import/batch.rs` (call `detect` after step 6 of `import_file` with the rows the batch created or merged, fill `transfers_linked`, add its review items to `review`), `crates/core/src/ledger/review.rs` (`Linked`), `crates/core/src/ledger/mod.rs`, `crates/core/src/error.rs`
+- Modify: `crates/core/src/import/batch.rs` (call `detect` after step 6 of `import_file` with the rows the batch created or merged, fill `transfers_linked`, add its review items to `review`), `crates/core/src/ledger/review.rs` (`Linked`), `crates/core/src/ledger/mod.rs`, `crates/core/src/error.rs`, the layouts-and-wording note from 2.4
 - Test: `crates/core/tests/transfers.rs`
 
 **Interfaces:**
@@ -970,7 +1022,7 @@ Cross-currency pairs are added in task 2.11b, after the rate table exists.
 - Produces:
 ```rust
 pub struct TransferReport { pub linked: u32, pub review: u32 }      // also derives Default
-pub const SETTLEMENT_PHRASES: [&str; 3] = ["DEBIT DIFFERE", "DÉBIT DIFFÉRÉ", "RELEVE CARTE"];
+pub const SETTLEMENT_PHRASES: [&str; 3] = ["DEBIT DIFFERE", "DÉBIT DIFFÉRÉ", "RELEVE CARTE"];   // under the comment "General knowledge of French card wording, not read from a source: see the decision note."
 pub fn detect(tx: &rusqlite::Transaction<'_>, batch: Option<BatchId>, new_rows: &[TransactionId], settings: &Settings, at: &str) -> Result<TransferReport>;
 pub fn link(tx: &rusqlite::Transaction<'_>, a: TransactionId, b: TransactionId, batch: Option<BatchId>, at: &str) -> Result<()>;
 ```
@@ -989,11 +1041,13 @@ fn category(s: &VaultSession, t: TransactionId) -> i64 { s.conn().query_row("SEL
     let into = posted(s.conn_mut(), b, ymd(2026, 9, 15), 50000, "TRANSFER IN"); assert_eq!(run(&mut s, &[into]), TransferReport { linked: 1, review: 0 });
     assert_eq!((partner(&s, out), partner(&s, into)), (Some(into.0), Some(out.0))); assert_eq!((category(&s, out), category(&s, into)), (2, 2)); assert!(check_invariants(s.conn()).unwrap().is_clean());
 }
-#[test] fn two_candidates_become_one_review_item() {
-    let (_dir, mut s, a, b) = two_accounts(); let out = posted(s.conn_mut(), a, ymd(2026, 9, 10), -50000, "OUT"); posted(s.conn_mut(), b, ymd(2026, 9, 9), 50000, "FIRST"); let near = posted(s.conn_mut(), b, ymd(2026, 9, 10), 50000, "SECOND");
-    assert_eq!(run(&mut s, &[out]), TransferReport { linked: 0, review: 1 }); assert_eq!(partner(&s, out), None);
-    let item = &open_items(s.conn()).unwrap()[0]; assert_eq!((item.kind, item.reason.as_str(), item.transaction, item.candidate), (ReviewKind::PossibleTransfer, "transfer.several_candidates", Some(out), Some(near)));
-    resolve(s.conn_mut(), item.id, Resolution::Linked).unwrap(); assert_eq!(partner(&s, out), Some(near.0));
+#[test] fn two_candidates_become_one_review_item_whichever_side_is_new() {
+    for deposits_are_new in [false, true] {
+        let (_dir, mut s, a, b) = two_accounts(); let out = posted(s.conn_mut(), a, ymd(2026, 9, 10), -50000, "OUT"); let first = posted(s.conn_mut(), b, ymd(2026, 9, 9), 50000, "FIRST"); let near = posted(s.conn_mut(), b, ymd(2026, 9, 10), 50000, "SECOND");   // either side may be the new one
+        assert_eq!(run(&mut s, &if deposits_are_new { vec![first, near] } else { vec![out] }), TransferReport { linked: 0, review: 1 }); assert_eq!(partner(&s, out), None);
+        let item = &open_items(s.conn()).unwrap()[0]; assert_eq!((item.kind, item.reason.as_str(), item.transaction, item.candidate), (ReviewKind::PossibleTransfer, "transfer.several_candidates", Some(out), Some(near)));
+        resolve(s.conn_mut(), item.id, Resolution::Linked).unwrap(); assert_eq!(partner(&s, out), Some(near.0));
+    }
 }
 fn card_setup() -> (tempfile::TempDir, VaultSession, AccountId, AccountId) {
     let (dir, s) = invented_vault(); let main = open_account(s.conn(), "Courant", AccountType::Checking, Currency::Eur); let bank = add_institution(s.conn(), "Card Bank", Country::Fr).unwrap();
@@ -1005,6 +1059,15 @@ fn card_setup() -> (tempfile::TempDir, VaultSession, AccountId, AccountId) {
     let entry: (i64, i64, String, String, String, String) = s.conn().query_row("SELECT id, amount_minor, posted_date, transaction_date, source_kind, cleaned_description FROM transactions WHERE account_id = ?1 AND amount_minor > 0", [card.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
     assert_eq!((entry.1, entry.2.as_str(), entry.3.as_str(), entry.4.as_str(), entry.5.as_str()), (3000, "2026-09-30", "2026-09-20", "manual", "CARD SETTLEMENT"));
     assert_eq!(partner(&s, settlement), Some(entry.0)); assert_eq!(category(&s, settlement), 2); assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+#[test] fn second_settlement_links_too_and_a_third_can_be_linked_by_hand() {
+    let (_dir, mut s, main, card) = card_setup(); for (m, d, minor) in [(9, 3, -1000), (9, 20, -2000), (9, 28, -700), (10, 15, -800)] { posted(s.conn_mut(), card, ymd(2026, m, d), minor, "ACHAT"); }
+    let entry_date = |s: &VaultSession, settlement: TransactionId| -> String { s.conn().query_row("SELECT transaction_date FROM transactions WHERE id = (SELECT transfer_partner_id FROM transactions WHERE id = ?1)", [settlement.0], |r| r.get(0)).unwrap() };
+    let first = posted(s.conn_mut(), main, ymd(2026, 9, 30), -3000, "PRELEVEMENT CARTE DEBIT DIFFERE"); assert_eq!(run(&mut s, &[first]), TransferReport { linked: 1, review: 0 });
+    let second = posted(s.conn_mut(), main, ymd(2026, 10, 31), -1500, "PRELEVEMENT CARTE DEBIT DIFFERE"); assert_eq!(run(&mut s, &[second]), TransferReport { linked: 1, review: 0 });   // the first entry, which has a partner, is not a purchase
+    assert_eq!((entry_date(&s, first), entry_date(&s, second)), ("2026-09-20".to_string(), "2026-10-15".to_string()));
+    let third = posted(s.conn_mut(), main, ymd(2026, 11, 30), -999, "PRELEVEMENT CARTE DEBIT DIFFERE"); assert_eq!(run(&mut s, &[third]), TransferReport { linked: 0, review: 1 });
+    resolve(s.conn_mut(), open_items(s.conn()).unwrap()[0].id, Resolution::Linked).unwrap(); assert_eq!((entry_date(&s, third), category(&s, third)), ("2026-11-30".to_string(), 2)); assert!(check_invariants(s.conn()).unwrap().is_clean());
 }
 #[test] fn settlement_without_purchases_stays_spending_until_they_arrive() {
     let (_dir, mut s, main, card) = card_setup(); let settlement = posted(s.conn_mut(), main, ymd(2026, 9, 30), -3000, "PRELEVEMENT CARTE DEBIT DIFFERE");
@@ -1027,16 +1090,16 @@ fn card_setup() -> (tempfile::TempDir, VaultSession, AccountId, AccountId) {
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test transfers` does not compile: `ledger::transfer` does not exist.
 - [ ] **Step 3: Implement `link` and `detect` in `ledger/transfer.rs`.**
   - `link`: refuse with `TransferNotAllowed` as listed above. Set each row's `transfer_partner_id` to the other and replace each row's splits with one split of the full amount in the Transfer category. When `batch` is given, for each of the two rows that this batch did not create, first write `import_changes` rows for `transfer_partner_id`, `splits` (the old splits as the JSON array described in 2.9b) and `updated_at`.
-  - `detect`, part 1, pairs: the candidates of a row are the rows in another, open account with no partner, the same currency, the exactly opposite amount and a posted date at most `transfer_days` away. For each row of `new_rows` without a partner: exactly one candidate, whose own only candidate is this row, links. More than one candidate adds one `PossibleTransfer` item (candidate: nearest date, then lowest id; reason `transfer.several_candidates`). None does nothing.
-  - `detect`, part 2, settlements (run after part 1, over every unlinked negative row whose account settles a card and whose cleaned description contains one of `SETTLEMENT_PHRASES`, new or already stored): for each card the account settles, order the card's posted rows that are dated after the `transaction_date` of its newest linked settlement entry (all of them if there is none) and not later than the settlement, by date, and add them up day by day. If on exactly one card the running total at the end of some day equals the settlement amount: insert on that card a row of the opposite amount, posted on the settlement's date, `transaction_date` that day, source `manual`, status posted, description `Card settlement`, in this batch; `link` the two; and close any open `CardSettlement` item of the settlement with `linked` (writing an `import_changes` row with field `review` and the item id when `batch` is given). Otherwise, if the settlement has no `CardSettlement` item yet, add one with reason `settlement.no_purchases`; its category stays as it was.
-  - `review::resolve` with `Linked` on a `PossibleTransfer` item calls `link(tx, transaction, candidate, None, at)`.
+  - `detect`, part 1, pairs: the candidates of a row are the rows in another, open account with no partner, the same currency, the exactly opposite amount and a posted date at most `transfer_days` away. For each row of `new_rows` without a partner: exactly one candidate, whose own only candidate is this row, links. Exactly one candidate that has other candidates itself: one `PossibleTransfer` item on that candidate row. More than one candidate: one `PossibleTransfer` item on this row. Such an item names the nearest of its row's candidates (nearest date, then lowest id), has reason `transfer.several_candidates`, and is not added while its row already has an open `PossibleTransfer` item. None does nothing.
+  - `detect`, part 2, settlements (run after part 1, over every unlinked negative row whose account settles a card and whose cleaned description contains one of `SETTLEMENT_PHRASES`, new or already stored): for each card the account settles, take the card's posted rows with no transfer partner whose `posted_date` is after the cut-off (the `transaction_date` of the card's newest linked settlement entry; no cut-off if there is none) and not later than the settlement's `posted_date`, order them by date, and add them up day by day. If on exactly one card the running total at the end of some day equals the settlement amount: insert on that card a row of the opposite amount, posted on the settlement's date, `transaction_date` that day, source `manual`, status posted, description `Card settlement`, in this batch; `link` the two; and close any open `CardSettlement` item of the settlement with `linked` (writing an `import_changes` row with field `review` and the item id when `batch` is given). Otherwise, if the settlement has no `CardSettlement` item yet, add one with reason `settlement.no_purchases`; its category stays as it was.
+  - `review::resolve` with `Linked`: on a `PossibleTransfer` item it calls `link(tx, transaction, candidate, item.batch, at)`, so that undoing the item's batch restores the other row exactly; on a `CardSettlement` item whose account settles exactly one card it inserts that card's counter-entry as part 2 does, posted and dated on the settlement's date, in the item's batch, and links the two; on any other item, or an account settling several cards, it is `ResolutionNotAllowed`.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --test transfers && cargo test --locked -p croesus-core --test batches`
 - [ ] **Step 5: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Link transfers and deferred-debit card settlements"`
 
 ### Task 2.11a: Exchange rates
 **Files:**
 - Create: `crates/core/migrations/0004_fx.sql`, `crates/core/src/fx.rs`, `docs/decisions/<next free number>-central-bank-rate-file-unconfirmed.md`
-- Modify: `crates/core/src/vault/db.rs` (register `0004`; dated line in the stage 2 decision note; pinned `user_version` now 4), `crates/core/src/lib.rs`, `crates/core/src/error.rs`
+- Modify: `crates/core/src/vault/db.rs` (append `Migration { number: 4, name: "fx", … }`; a dated line in the stage 2 library note), `crates/core/tests/vault_versions.rs` (`number_of_upgrade_files_is_pinned`: 4), `crates/core/src/lib.rs`, `crates/core/src/error.rs`
 - Test: inline in `fx.rs`; `crates/core/tests/rates.rs`
 
 **Interfaces:**
@@ -1094,7 +1157,7 @@ fn on(s: &VaultSession, m: u8, d: u8) -> Option<(time::Date, i64)> { lookup(s.co
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- fx:: && cargo test --locked -p croesus-core --test rates` does not compile: `fx` does not exist.
-- [ ] **Step 3: Write `crates/core/migrations/0004_fx.sql` exactly as below and register it after `0003`.**
+- [ ] **Step 3: Write `crates/core/migrations/0004_fx.sql` exactly as below, register it after `0003` and raise `number_of_upgrade_files_is_pinned` to 4.**
 ```sql
 CREATE TABLE exchange_rates (
   id INTEGER PRIMARY KEY, rate_date TEXT NOT NULL,
@@ -1117,7 +1180,7 @@ CREATE INDEX exchange_rates_by_date ON exchange_rates (rate_date);
 - Test: `crates/core/tests/transfers.rs`
 
 **Interfaces:**
-- Consumes: `fx::lookup`, `fx::implied_rate`, `fx::add_from_transfer`, `fx::set_manual`, `fx::import_ecb_history` (2.11a); `detect`, `link` (2.10); `Settings::rate_max_age_days`, `transfer_rate_tolerance_percent`, `transfer_rate_band_e8` (2.8).
+- Consumes: `fx::lookup`, `fx::implied_rate`, `fx::add_from_transfer`, `fx::set_manual`, `fx::import_ecb_history` (2.11a); `detect`, `link` (2.10); `Settings::rate_max_age_days`, `transfer_rate_tolerance_percent`, `transfer_review_tolerance_percent`, `transfer_rate_band_e8` (2.8).
 - Produces: no new signatures. `detect` and `link` now handle a pair in two currencies; `link` no longer refuses different currencies.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -1130,10 +1193,12 @@ fn transfer_rates(s: &VaultSession) -> Vec<(String, i64)> { let mut q = s.conn()
     assert_eq!(run(&mut s, &[into]), TransferReport { linked: 1, review: 0 }); assert_eq!(partner(&s, out), Some(into.0)); assert_eq!(transfer_rates(&s), [("2026-09-15".to_string(), 108_500_000)]);
     assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions WHERE amount_minor IN (-108500, 100000)"), 2);   // stored amounts are never converted
 }
-#[test] fn implied_rate_must_be_within_three_percent_of_the_stored_one() {
+#[test] fn implied_rate_within_three_percent_links_up_to_ten_asks_and_beyond_is_nothing() {
     let (_dir, mut s, us, fr) = two_currencies(); set_manual(s.conn(), ymd(2026, 9, 15), 108_500_000).unwrap();
-    let far = posted(s.conn_mut(), us, ymd(2026, 9, 15), -111800, "3.04 PERCENT OFF"); let into = posted(s.conn_mut(), fr, ymd(2026, 9, 17), 100000, "VIREMENT RECU");
-    assert_eq!(run(&mut s, &[far, into]), TransferReport::default()); assert!(open_items(s.conn()).unwrap().is_empty());
+    let into = posted(s.conn_mut(), fr, ymd(2026, 9, 17), 100000, "VIREMENT RECU"); let wide = posted(s.conn_mut(), us, ymd(2026, 9, 14), -121520, "12 PERCENT OFF");
+    assert_eq!(run(&mut s, &[wide, into]), TransferReport::default()); assert!(open_items(s.conn()).unwrap().is_empty());
+    let far = posted(s.conn_mut(), us, ymd(2026, 9, 15), -111800, "3.04 PERCENT OFF"); assert_eq!(run(&mut s, &[far]), TransferReport { linked: 0, review: 1 });
+    let item = &open_items(s.conn()).unwrap()[0]; assert_eq!((item.reason.as_str(), item.transaction, item.candidate), ("transfer.rate_off", Some(far), Some(into)));
     let near = posted(s.conn_mut(), us, ymd(2026, 9, 16), -111700, "2.95 PERCENT OFF"); assert_eq!(run(&mut s, &[near]), TransferReport { linked: 1, review: 0 }); assert_eq!(partner(&s, near), Some(into.0));
 }
 #[test] fn with_no_stored_rate_a_plausible_pair_is_a_review_item_and_an_implausible_one_is_nothing() {
@@ -1144,14 +1209,17 @@ fn transfer_rates(s: &VaultSession) -> Vec<(String, i64)> { let mut q = s.conn()
     resolve(s.conn_mut(), item.id, Resolution::Linked).unwrap(); assert_eq!(partner(&s, out), Some(into.0)); assert_eq!(transfer_rates(&s), [("2026-09-15".to_string(), 108_500_000)]);
 }
 #[test] fn fixture_cross_currency_transfer_links_and_undo_removes_its_rate() {
-    let (_dir, mut s) = invented_vault(); let acc = fixture_accounts(s.conn()); import_ecb_history(s.conn_mut(), &fixture("rates/ecb-history-invented.csv")).unwrap();
-    import(s.conn_mut(), acc["us-checking"], &fixture("bank/us-checking-1.csv")); let before = dump_without_batches(s.conn());
+    let (_dir, mut s) = invented_vault(); let acc = fixture_accounts(s.conn()); import(s.conn_mut(), acc["us-checking"], &fixture("bank/us-checking-1.csv")); let before = dump_without_batches(s.conn());
+    let fr = import(s.conn_mut(), acc["fr-checking"], &fixture("bank/fr-checking-1.csv")); assert_eq!(fr.transfers_linked, 0);   // no rate yet: a question, linked by hand
+    let item = open_items(s.conn()).unwrap().into_iter().find(|i| i.reason == "transfer.no_rate").unwrap(); resolve(s.conn_mut(), item.id, Resolution::Linked).unwrap(); assert_eq!(transfer_rates(&s).len(), 1);
+    undo(s.conn_mut(), fr.batch, false).unwrap(); assert_eq!(dump_without_batches(s.conn()), before);   // the link made by hand belongs to the item's batch, its rate too
+    import_ecb_history(s.conn_mut(), &fixture("rates/ecb-history-invented.csv")).unwrap(); let before = dump_without_batches(s.conn());
     let fr = import(s.conn_mut(), acc["fr-checking"], &fixture("bank/fr-checking-1.csv")); assert_eq!(fr.transfers_linked, 1); assert_eq!(transfer_rates(&s), [("2026-09-15".to_string(), 108_500_000)]);
     undo(s.conn_mut(), fr.batch, false).unwrap(); assert_eq!(dump_without_batches(s.conn()), before);
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test transfers cross` fails: the first test reports `linked: 0`.
-- [ ] **Step 3: Extend `detect` and `link`.** In part 1 of `detect`, a row's candidates now also include rows in the other currency with the opposite sign and a posted date at most `transfer_days` away, judged like this: compute `implied_rate` from the euro and dollar amounts, and `lookup` the rate for the negative row's date with `rate_max_age_days`. A stored rate exists: the row is a candidate only when `|implied - stored| * 100 <= stored * transfer_rate_tolerance_percent`; otherwise it is not a candidate and nothing is recorded. No stored rate: the row is never linked automatically; if `implied` lies inside `transfer_rate_band_e8` and the new row has no other candidate, add one `PossibleTransfer` item with reason `transfer.no_rate` (nearest date, then lowest id). The band is a plausibility check for raising a question; it is never used as a rate. `link` on two currencies skips the opposite-amount check and calls `add_from_transfer(tx, date of the negative row, implied, batch, at)`. `undo` step 5 deletes `exchange_rates` rows of the batch.
+- [ ] **Step 3: Extend `detect` and `link`.** In part 1 of `detect`, a row's candidates now also include rows in the other currency with the opposite sign and a posted date at most `transfer_days` away, judged like this: compute `implied_rate` from the euro and dollar amounts, and `lookup` the rate for the negative row's date with `rate_max_age_days`. A stored rate exists: the row is a candidate only when `|implied - stored| * 100 <= stored * transfer_rate_tolerance_percent`; otherwise, when `|implied - stored| * 100 <= stored * transfer_review_tolerance_percent`, one `PossibleTransfer` item with reason `transfer.rate_off` is added for the pair (on the negative row, the other as candidate; not while that row has an open `PossibleTransfer` item), and beyond that nothing is recorded. No stored rate: the row is never linked automatically; if `implied` lies inside `transfer_rate_band_e8` and the new row has no other candidate, add one `PossibleTransfer` item with reason `transfer.no_rate` (nearest date, then lowest id). The band is a plausibility check for raising a question; it is never used as a rate. `link` on two currencies skips the opposite-amount check and calls `add_from_transfer(tx, date of the negative row, implied, batch, at)`; a link made by `resolve` passes the item's batch (2.10), so its rate goes with that batch. `undo` step 5 deletes `exchange_rates` rows of the batch.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --test transfers && cargo test --locked -p croesus-core --test batches`
 - [ ] **Step 5: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Link cross-currency transfers and record their rates"`
 
@@ -1199,29 +1267,31 @@ const ONE_ROW: &[u8] = b"Date,Description,Amount,Balance\n09/03/2026,BRASSFERN C
     assert_eq!(edit(s.conn_mut(), t, &Edit { amount_minor: Some(-600), ..Edit::default() }).unwrap_err().code(), "ledger.split_sum");   // two splits: say how the new amount divides
     assert_eq!(edit(s.conn_mut(), TransactionId(1), &Edit { amount_minor: Some(-500), ..Edit::default() }).unwrap_err().code(), "ledger.not_editable");
     edit(s.conn_mut(), TransactionId(1), &Edit { splits: Some(vec![split(-400), split(-50)]), ..Edit::default() }).unwrap(); assert!(check_invariants(s.conn()).unwrap().is_clean());
+    let b = open_account(s.conn(), "B", AccountType::Savings, Currency::Usd); let out = add(s.conn_mut(), &entry(a, 20, -700, "TO SAVINGS"), &Settings::default()).unwrap().id; add(s.conn_mut(), &entry(b, 20, 700, "FROM CHECKING"), &Settings::default()).unwrap();
+    assert_eq!(edit(s.conn_mut(), out, &Edit { splits: Some(vec![split(-700)]), ..Edit::default() }).unwrap_err().code(), "ledger.not_editable");   // linked by the second add: no field may change
 }
 ```
 - [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test ledger manual` does not compile: `ledger::manual` does not exist.
-- [ ] **Step 3: Implement `add` and `edit` in `ledger/manual.rs`,** each in one database transaction. `add`: clean, fingerprint, lowest free ordinal; run `decide` with this one row against the account's stored rows in the loose window (`stable_ids` false, every stored row counted as not `same_source`); always insert the row; if the decision was a merge or a review, add a `PossibleDuplicate` item naming that stored row; then `transfer::detect(&tx, None, &[id], settings, at)`. `edit`: a row whose `source_kind` is not `manual` accepts only `splits`, otherwise `NotEditable`; a manual row may change date, amount and status, after which its fingerprint and ordinal are recomputed; a new amount without new splits moves a single split to the new amount and is `SplitSum` when there are several; `updated_at` is set to now.
+- [ ] **Step 3: Implement `add` and `edit` in `ledger/manual.rs`,** each in one database transaction. `add`: clean, fingerprint, lowest free ordinal; run `decide` with this one row against the account's stored rows in the loose window (`stable_ids` false, every stored row counted as not `same_source`); always insert the row; if the decision was a merge or a review, add a `PossibleDuplicate` item naming that stored row; then `transfer::detect(&tx, None, &[id], settings, at)`. `edit`: a row with a transfer partner is `NotEditable` whatever the field; a row whose `source_kind` is not `manual` accepts only `splits`, otherwise `NotEditable`; a manual row may change date, amount and status, after which its fingerprint and ordinal are recomputed; a new amount without new splits moves a single split to the new amount and is `SplitSum` when there are several; `updated_at` is set to now.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --test ledger`
 - [ ] **Step 5: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add manual entry through the import pipeline"`
 
 ### Task 2.13: Export
 **Files:**
 - Create: `crates/core/src/export/mod.rs`, `crates/core/src/export/csv.rs`, `crates/core/src/export/beancount.rs`, `crates/core/src/export/bundle.rs`, `docs/decisions/<next free number>-beancount-layout-checked.md`
-- Modify: `crates/core/src/lib.rs`, `crates/core/src/log.rs`, `justfile`, `docs/plan.md` (section 5.2: add the `bean-check` line; section 5.4: add the two stage 1 signatures named below)
+- Modify: `crates/core/src/lib.rs`, `crates/core/src/log.rs`, `justfile`, `docs/plan.md` (section 5.2: add the `bean-check` line; section 5.4: add `Passphrase::check_strength`, `VaultSession::reauth_at` and the crate-internal `Passphrase::expose` and `Reauth::check`, which this task consumes and 5.4 does not list)
 - Test: inline in `beancount.rs`; `crates/core/tests/export.rs`
 
 **Interfaces:**
-- Consumes: `Reauth`, `VaultSession::reauth(&Passphrase) -> Result<Reauth>`, `Passphrase::new(&str)` (`docs/plan.md` 5.4); from stage 1's `vault/passphrase.rs`, the strength-floor check for a self-chosen passphrase and the crate-internal way to read a `Passphrase`'s text (roadmap task 1.1 builds both; section 5.4 gives neither signature: use them as they stand and add them to section 5.4 in this commit, with a decision note); `decimal_text`, `date_to_text` (2.1); `AccountType`, `Country` (2.2); `age` and `tar`.
+- Consumes, from stage 1 as built: `Reauth` (not `Clone`; made only by `VaultSession::reauth_at(&Passphrase, OffsetDateTime) -> Result<Reauth>`) and the crate-internal `Reauth::check(&self, session: &VaultSession, now: OffsetDateTime) -> Result<()>`, which is `vault.reauth_expired` unless the proof is for this session's vault and 0 to `REAUTH_FRESH_SECONDS` (120) seconds old; `Passphrase::new(&str)`, `Passphrase::check_strength(&self) -> Result<()>` (`vault.passphrase_too_weak`), the crate-internal `Passphrase::expose(&self) -> &[u8]`; `VaultSession::conn()`; `Error::Io { op, kind }`. `age` =0.13.0: `age::Encryptor::with_user_passphrase(age::secrecy::SecretString)`, `wrap_output(W) -> io::Result<StreamWriter<W>>`, `StreamWriter::finish() -> io::Result<W>`. From this stage: `decimal_text`, `date_to_text` (2.1); `AccountType`, `Country` (2.2); `tar`.
 - Produces:
 ```rust
 // export/mod.rs
 pub struct PlainExportAcknowledged(());
 impl PlainExportAcknowledged { pub fn i_understand_the_file_is_not_encrypted() -> Self; }
 pub fn file_name(date: time::Date, encrypted: bool) -> String;   // "croesus-export-20261211.tar.age" | "croesus-export-20261211.tar"
-pub fn export_encrypted<W: std::io::Write>(conn: &rusqlite::Connection, reauth: &Reauth, export_passphrase: &Passphrase, date: time::Date, out: W) -> Result<()>;
-pub fn export_plain<W: std::io::Write>(conn: &rusqlite::Connection, reauth: &Reauth, acknowledged: PlainExportAcknowledged, date: time::Date, out: W) -> Result<()>;
+pub fn export_encrypted<W: std::io::Write>(session: &VaultSession, reauth: &Reauth, export_passphrase: &Passphrase, now: OffsetDateTime, out: W) -> Result<()>;
+pub fn export_plain<W: std::io::Write>(session: &VaultSession, reauth: &Reauth, acknowledged: PlainExportAcknowledged, now: OffsetDateTime, out: W) -> Result<()>;   // both: reauth.check(session, now)? before anything else
 // export/csv.rs
 pub fn tables(conn: &rusqlite::Connection) -> Result<Vec<(&'static str, Vec<u8>)>>;   // seven files, in the order listed below
 // export/beancount.rs
@@ -1232,7 +1302,7 @@ pub fn journal(conn: &rusqlite::Connection) -> Result<String>;
 pub const README: &str;
 pub fn write_tar<W: std::io::Write>(folder: &str, files: &[(&str, Vec<u8>)], out: W) -> Result<W>;
 ```
-Log codes: `LogCode::ExportEncrypted` (`export.encrypted`), `LogCode::ExportPlain` (`export.plain`).
+Log codes: `LogCode::ExportEncrypted` (`as_str()` `export.encrypted`), `LogCode::ExportPlain` (`export.plain`).
 
 - [ ] **Step 1: Write the failing tests.**
 ```rust
@@ -1244,14 +1314,19 @@ Log codes: `LogCode::ExportEncrypted` (`export.encrypted`), `LogCode::ExportPlai
 }
 // tests/export.rs
 const NAMES: [&str; 9] = ["README.txt", "institutions.csv", "accounts.csv", "categories.csv", "transactions.csv", "splits.csv", "exchange_rates.csv", "import_batches.csv", "journal.beancount"];
-fn full_vault() -> (tempfile::TempDir, VaultSession, Reauth);     // write here: invented_vault, the rate file, every "files"[0] of expected.json in order, then session.reauth with the support passphrase
+fn t() -> OffsetDateTime { OffsetDateTime::from_unix_timestamp(1_796_979_600).unwrap() }   // 2026-12-11T09:00:00Z
+fn full_vault() -> (tempfile::TempDir, VaultSession, Reauth);     // write here: invented_vault, the rate file, every "files"[0] of expected.json in order, then s.reauth_at(&Passphrase::new(P1), t())
 fn entries(tar_bytes: &[u8]) -> Vec<(String, Vec<u8>)>;           // write here: tar::Archive over the bytes -> (path, content)
 fn minor(decimal: &str) -> i64 { decimal.replace('.', "").parse().unwrap() }
-fn plain(s: &VaultSession, reauth: &Reauth) -> Vec<u8> { let mut out = vec![]; export_plain(s.conn(), reauth, PlainExportAcknowledged::i_understand_the_file_is_not_encrypted(), ymd(2026, 12, 11), &mut out).unwrap(); out }
-#[test] fn encrypted_bundle_opens_with_its_own_passphrase_and_holds_nine_files() {
+fn ack() -> PlainExportAcknowledged { PlainExportAcknowledged::i_understand_the_file_is_not_encrypted() }
+fn plain(s: &VaultSession, reauth: &Reauth) -> Vec<u8> { let mut out = vec![]; export_plain(s, reauth, ack(), t(), &mut out).unwrap(); out }
+#[test] fn encrypted_bundle_needs_a_fresh_proof_opens_with_its_own_passphrase_and_holds_nine_files() {
     let (_dir, s, reauth) = full_vault(); let mut out = vec![]; let words = "orbit velvet thimble quartz lantern copper";
-    assert!(export_encrypted(s.conn(), &reauth, &Passphrase::new("password1"), ymd(2026, 12, 11), &mut out).is_err()); assert!(out.is_empty());   // the strength floor applies before a byte is written
-    export_encrypted(s.conn(), &reauth, &Passphrase::new(words), ymd(2026, 12, 11), &mut out).unwrap();
+    assert_eq!(export_encrypted(&s, &reauth, &Passphrase::new(words), t() + time::Duration::seconds(121), &mut out).unwrap_err().code(), "vault.reauth_expired");
+    let (_other_dir, other) = invented_vault(); let foreign = other.reauth_at(&Passphrase::new(P1), t()).unwrap();
+    assert_eq!(export_plain(&s, &foreign, ack(), t(), &mut out).unwrap_err().code(), "vault.reauth_expired");   // a proof for another vault
+    assert_eq!(export_encrypted(&s, &reauth, &Passphrase::new("password1"), t(), &mut out).unwrap_err().code(), "vault.passphrase_too_weak"); assert!(out.is_empty());   // nothing written before the checks pass
+    export_encrypted(&s, &reauth, &Passphrase::new(words), t(), &mut out).unwrap();
     assert!(out.starts_with(b"age-encryption.org/v1")); assert!(!out.windows(7).any(|w| w == b"CANARY-"));
     let identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(words.to_owned()));
     let mut tar_bytes = vec![]; std::io::Read::read_to_end(&mut age::Decryptor::new(&out[..]).unwrap().decrypt(std::iter::once(&identity as &dyn age::Identity)).unwrap(), &mut tar_bytes).unwrap();
@@ -1261,6 +1336,9 @@ fn plain(s: &VaultSession, reauth: &Reauth) -> Vec<u8> { let mut out = vec![]; e
 #[test] fn plain_bundle_is_the_same_bytes_twice_and_leaves_out_secrets_raw_records_and_the_log() {
     let (_dir, s, reauth) = full_vault(); let first = plain(&s, &reauth); assert_eq!(first, plain(&s, &reauth));
     let raw: String = s.conn().query_row("SELECT fields FROM raw_records ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap(); assert!(!first.windows(raw.len()).any(|w| w == raw.as_bytes()));
+    assert_eq!(entries(&first).iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), NAMES.map(|n| format!("croesus-export-20261211/{n}"))); assert!(!first.windows(16).any(|w| w == b"import.committed"));
+    let secrets: Vec<Vec<u8>> = s.conn().prepare("SELECT value FROM secrets").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(!secrets.is_empty()); for secret in &secrets { assert!(!first.windows(secret.len()).any(|w| w == secret.as_slice())); }
     let text = |name: &str| String::from_utf8(entries(&first).into_iter().find(|(p, _)| p.ends_with(name)).unwrap().1).unwrap(); assert!(text("README.txt").contains("age --decrypt"));
     assert!(text("transactions.csv").starts_with("id,account_id,posted_date,transaction_date,amount,currency,original_description,cleaned_description,status,source_kind,source_id,import_batch_id,transfer_partner_id\n"));
     assert_eq!(text("transactions.csv").lines().count() as i64 - 1, count(s.conn(), "SELECT count(*) FROM transactions"));
@@ -1284,7 +1362,7 @@ fn plain(s: &VaultSession, reauth: &Reauth) -> Vec<u8> { let mut out = vec![]; e
   - `component`: replace `àâä` with `a`, `ç` with `c`, `éèêë` with `e`, `îï` with `i`, `ôö` with `o`, `ùûü` with `u`, `ÿ` with `y`, `æ` with `ae`, `œ` with `oe` (and their capitals likewise); cut into words at every character outside `A–Z a–z 0–9`; upper-case each word's first character; join; an empty result is `X`. `account_name`: `Assets` for checking, savings, cash, investment and other, `Liabilities` for card and loan; then `US` or `FR`, the institution and the account through `component`, joined by `:`. Two accounts with the same name get `-<account id>` appended.
   - `journal`, in this order, blank line between blocks: `option "title" "Croesus export"`, `option "operating_currency" "USD"`, `option "operating_currency" "EUR"`; one `open` line per account (with its currency) and per category, dated the earliest posted date in the ledger (`1970-01-01` if empty); then one entry per transaction in posted-date then id order. A category is `Income:`, `Expenses:`, `Equity:`, `Assets:Categories:` or `Liabilities:Categories:` (for income, expense, transfer, saving, debt) plus its parent's and its own `component`. An entry is `YYYY-MM-DD * "<cleaned description, with \ and " each preceded by \>"` (`!` when pending), one posting `  <account>  <amount> <CUR>` with the transaction amount, and one posting per split on its category with the split amount negated. A linked pair is one entry, written at the row with the lower id: the two account postings and no category posting; when the currencies differ, the dollar posting carries ` @@ <absolute euro amount> EUR`.
   - `write_tar`: `tar::Builder` over `out`; for each file a `tar::Header::new_gnu()` with `set_size`, `set_mode(0o600)`, `set_mtime(0)`, `set_uid(0)`, `set_gid(0)`, `set_entry_type(tar::EntryType::Regular)`, appended with `append_data(&mut header, "<folder>/<name>", bytes)`; return `into_inner()`.
-  - `export_plain`: folder `croesus-export-<YYYYMMDD>`, `README` then `tables` then the journal, through `write_tar` into `out`; log `ExportPlain`. `export_encrypted`: run the strength-floor check on `export_passphrase` first and return its error untouched; then `age::Encryptor::with_user_passphrase(SecretString)`, `wrap_output(out)`, `write_tar` into that writer, `finish()`; log `ExportEncrypted`. `README` says in plain words what the bundle is, that the plain form is not protected, and how to open the encrypted form: `age --decrypt --output croesus-export.tar croesus-export-<date>.tar.age`, then `tar -xf croesus-export.tar` (confirm both command lines against the `age` project's own README on github.com before writing them).
+  - `export_plain`: `reauth.check(session, now)` first; folder `croesus-export-<YYYYMMDD>` from `now`'s date, `README` then `tables` then the journal, through `write_tar` into `out`; log `ExportPlain`. `export_encrypted`: `reauth.check(session, now)`, then `export_passphrase.check_strength()`, each error returned untouched before a byte is written; then `age::Encryptor::with_user_passphrase(SecretString::from(<the passphrase's text from expose()>))`, `wrap_output(out)`, `write_tar` into that writer, `finish()`; log `ExportEncrypted`. An I/O error is `Error::Io { op: "export.write", kind }`. The `SecretString` is one more heap copy of a passphrase, wiped on drop, like those stage 1's note 0010 lists (task 3.4 carries them); `age` panics if the operating system's randomness fails while it seals (note 0013, F12; task 3.2 carries it). `README` says in plain words what the bundle is, that the plain form is not protected, and how to open the encrypted form: `age --decrypt --output croesus-export.tar croesus-export-<date>.tar.age`, then `tar -xf croesus-export.tar` (confirm both command lines against the `age` project's own README on github.com before writing them).
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- export:: && cargo test --locked -p croesus-core --test export`
 - [ ] **Step 5: Validate one journal with the real checker.** The Beancount layout above is from general knowledge; a hand-written sample in exactly this layout passed `bean-check` from `beancount` 3.2.3 in a throwaway check on 2026-12-11. Add this target to the `justfile` and its line to `docs/plan.md` section 5.2 (`just bean-check`: validates an exported invented journal with the real Beancount checker; not part of `ci`), run `just bean-check`, and record the version (chosen under the 14-day rule) and the result in the decision note. Success is no output and exit 0. If `beancount` cannot be installed from the package registry, record that instead and leave the target in place.
 ```just
@@ -1303,26 +1381,30 @@ bean-check:
 ### Task 2.14: Layout sample and safe diagnostic
 **Files:**
 - Create: `crates/core/src/import/layout_sample.rs`, `crates/core/src/import/diagnostic.rs`
-- Modify: `crates/core/src/import/mod.rs`, `crates/core/src/error.rs`, `crates/core/tests/support/mod.rs`
+- Modify: `crates/core/src/import/mod.rs`, `crates/core/src/error.rs`, `crates/core/src/vault/mod.rs` (`pub(crate) use secret::random_array;`, and a dated line in the stage 2 library note, because this is the vault module), `crates/core/tests/support/mod.rs`
 - Test: `crates/core/tests/samples.rs`
 
 **Interfaces:**
-- Consumes: `decode`, `TextEncoding`, `detect_separator`, `heading_role`, `shape`, `field_kind`, `FieldKind`, `FieldShape`, `ImportFailure`, `Error::import_failure()`, `read_csv`, `built_in` (2.4); the OFX tokenizer (2.5, made `pub(crate)`); `import_file` (2.9a); `today_utc` (2.1); `rand` =0.10.4 (`rand::rng()`, `rand::RngExt::random_range`); `encoding_rs::WINDOWS_1252.encode`.
+- Consumes: `decode`, `TextEncoding`, `detect_separator`, `heading_role`, `char_class`, `CharClass`, `shape`, `field_kind`, `FieldKind`, `FieldShape`, `ImportFailure`, `Error::import_failure()`, `read_csv`, `built_in` (2.4); the OFX tokenizer (2.5, made `pub(crate)`); `import_file` (2.9a); `today_utc` (2.1); stage 1's `random_array::<N>() -> Result<[u8; N]>` (the operating system's randomness, `system.random_unavailable` on failure); `sha2`; `encoding_rs::WINDOWS_1252.encode`.
 - Produces:
 ```rust
 // import/layout_sample.rs
 pub enum SampleKind { Csv, Ofx, Qif }
+pub enum CellPlace { Csv, OfxHeader(String), OfxLeaf(String), Qif(char) }               // the header key, tag or field code the text sits under
+pub struct SampleCell { pub place: CellPlace, pub text: String }
 pub struct PreviewRow { pub original: Vec<String>, pub regenerated: Vec<String> }      // for the owner's eyes only; hand-written Debug prints the cell count, never a cell
-pub struct SampleRecord { pub tool_version: &'static str, pub kind: SampleKind, pub date: time::Date, pub note: &'static str }
+pub struct SampleRecord { pub tool_version: &'static str, pub kind: SampleKind, pub date: time::Date, pub note: &'static str, pub left_out: u32, pub sha256: String }
 pub struct LayoutSample { pub bytes: Vec<u8>, pub preview: Vec<PreviewRow>, pub record: SampleRecord }   // hand-written Debug prints byte and row counts only
+pub const SAMPLE_HEAD: usize = 220; pub const SAMPLE_TAIL: usize = 10; pub const SAMPLE_RECORDS: usize = 200;
 pub fn layout_sample(input: &[u8], kind: SampleKind) -> Result<LayoutSample>;
-pub fn values(input: &[u8], kind: SampleKind) -> Result<Vec<String>>;                   // every value in the file: CSV cells (all lines), OFX leaf texts, QIF line bodies
-pub fn is_layout_word(value: &str) -> bool;
+pub fn cells(input: &[u8], kind: SampleKind) -> Result<Vec<SampleCell>>;               // every cell of the lines or records a sample of this input keeps, in order
+pub fn is_kept(cell: &SampleCell) -> bool;                                             // copied unchanged into the sample
 // import/diagnostic.rs
 pub struct Diagnostic { pub tool_version: &'static str, pub stage: &'static str, pub code: &'static str, pub profile_id: Option<String>, pub row: Option<u32>, pub fields: Vec<FieldShape> }
 impl Diagnostic { pub fn from_error(err: &Error) -> Option<Diagnostic>; pub fn to_text(&self) -> String; }
 // tests/support/mod.rs — add
-pub fn windows_of_four(value: &str) -> Vec<String>;                                     // upper-cased; every 4-character window inside each run of letters or digits
+pub fn windows_of_four(value: &str) -> Vec<String>;                                     // upper-cased; every 4-character window inside each run of Digit, Upper or Lower characters
+pub fn leaks(input: &[u8], sample: &[u8], kind: SampleKind) -> Vec<String>;            // windows_of_four of the input's regenerated cells found in the sample's regenerated cells
 ```
 Error: `SampleFailed` (`sample.cannot_regenerate`).
 
@@ -1331,20 +1413,27 @@ Error: `SampleFailed` (`sample.cannot_regenerate`).
 const FILES: [(&str, SampleKind); 10] = [("bank/us-checking-1.csv", SampleKind::Csv), ("bank/us-card-1.csv", SampleKind::Csv), ("bank/fr-checking-1.csv", SampleKind::Csv), ("bank/fr-savings-1.csv", SampleKind::Csv), ("bank/broken/csv-unknown.csv", SampleKind::Csv),
     ("bank/fr-ofx-bank-1.ofx", SampleKind::Ofx), ("bank/fr-ofx-card-1.ofx", SampleKind::Ofx), ("bank/us-ofx2-bank-1.ofx", SampleKind::Ofx), ("bank/us-qfx-card-1.qfx", SampleKind::Ofx), ("bank/us-qif-1.qif", SampleKind::Qif)];
 #[test] fn no_run_of_four_from_any_input_value_survives() {
-    for (file, kind) in FILES {
-        let input = fixture(file); let sample = layout_sample(&input, kind).unwrap(); assert!(!sample.bytes.windows(7).any(|w| w == b"CANARY-"), "{file}");
-        let kept = |v: &str| heading_role(v).is_some() || is_layout_word(v);
-        let regenerated: Vec<String> = values(&sample.bytes, kind).unwrap().into_iter().filter(|v| !kept(v)).map(|v| v.to_uppercase()).collect();
-        for value in values(&input, kind).unwrap().into_iter().filter(|v| !kept(v)) { for window in windows_of_four(&value) { assert!(regenerated.iter().all(|out| !out.contains(&window)), "{file}"); } }
-    }
+    for (file, kind) in FILES { let input = fixture(file); let sample = layout_sample(&input, kind).unwrap(); assert!(!sample.bytes.windows(7).any(|w| w == b"CANARY-"), "{file}"); assert_eq!(leaks(&input, &sample.bytes, kind), Vec::<String>::new(), "{file}"); }
+}
+#[test] fn other_scripts_digits_and_ofx_identifiers_never_survive() {
+    let csv = String::from_utf8(layout_sample("Date,Description,Amount\n09/24/2026,東京メトロ שלום,١٢٣٤٥\n".as_bytes(), SampleKind::Csv).unwrap().bytes).unwrap();
+    assert!(csv.starts_with("Date,Description,Amount\n")); for c in "東京メトロשלום١٢٣٤٥".chars() { assert!(!csv.contains(c), "{c}"); }
+    let out = String::from_utf8(layout_sample(b"OFXHEADER:100\nDATA:OFXSGML\nNEWFILEUID:CANARY-7QX2M9KA\n\n<OFX><STMTTRN><TRNTYPE>CHECK<CHECKNUM>123<TRNAMT>500<CURDEF>USD</STMTTRN></OFX>\n", SampleKind::Ofx).unwrap().bytes).unwrap();
+    for kept in ["OFXHEADER:100\n", "DATA:OFXSGML\n", "NEWFILEUID:", "<TRNTYPE>CHECK<", "<CURDEF>USD<"] { assert!(out.contains(kept), "{kept}"); }
+    for gone in ["CANARY", "<CHECKNUM>123<", "<TRNAMT>500<"] { assert!(!out.contains(gone), "{gone}"); }   // short values are redrawn when they come out equal
+}
+#[test] fn real_size_file_is_sampled_in_part() {
+    let mut text = String::from("Date,Description,Card,Reference,Amount\n");
+    for i in 0..2000u64 { let n = i.wrapping_mul(0x9E37_79B9_7F4A_7C15); text += &format!("09/{:02}/2026,SHOP {i},{:016},{:010},-{}.{:02}\n", i % 28 + 1, n % 10u64.pow(16), (n >> 7) % 10u64.pow(10), n % 997, n % 100); }
+    let sample = layout_sample(text.as_bytes(), SampleKind::Csv).unwrap(); assert_eq!((sample.record.left_out, sample.bytes.iter().filter(|b| **b == b'\n').count()), (1771, 230)); assert_eq!(leaks(text.as_bytes(), &sample.bytes, SampleKind::Csv), Vec::<String>::new());   // 2,001 lines: the first 220 and the last 10 kept
 }
 #[test] fn layout_is_kept_cell_by_cell() {
     for (file, kind) in FILES {
         let input = fixture(file); let sample = layout_sample(&input, kind).unwrap();
         assert_eq!(sample.bytes.starts_with(&[0xEF, 0xBB, 0xBF]), input.starts_with(&[0xEF, 0xBB, 0xBF])); assert_eq!(std::str::from_utf8(&sample.bytes).is_ok(), std::str::from_utf8(&input).is_ok());
         assert_eq!(sample.bytes.iter().filter(|b| **b == b'\n').count(), input.iter().filter(|b| **b == b'\n').count()); assert_eq!(sample.bytes.windows(2).filter(|w| w == b"\r\n").count(), input.windows(2).filter(|w| w == b"\r\n").count());
-        let (before, after) = (values(&input, kind).unwrap(), values(&sample.bytes, kind).unwrap()); assert_eq!(before.len(), after.len());
-        for (a, b) in before.iter().zip(&after) { assert_eq!(shape(a), shape(b), "{file}"); }
+        let (before, after) = (cells(&input, kind).unwrap(), cells(&sample.bytes, kind).unwrap()); assert_eq!((before.len(), sample.record.left_out), (after.len(), 0));
+        for (a, b) in before.iter().zip(&after) { assert_eq!(shape(&a.text), shape(&b.text), "{file}"); }
     }
 }
 #[test] fn a_sample_still_matches_its_profile_keeps_its_date_order_and_hides_values_from_debug() {
@@ -1354,18 +1443,19 @@ const FILES: [(&str, SampleKind); 10] = [("bank/us-checking-1.csv", SampleKind::
         assert_eq!(r.profile_id, profile); assert_eq!(r.rows.len(), expected_rows(file.trim_start_matches("bank/")));
         assert_eq!((sample.record.note, sample.record.tool_version), ("every value regenerated", env!("CARGO_PKG_VERSION"))); assert!(!format!("{sample:?} {:?}", sample.preview[0]).contains("CANARY"));
     }
-    let one = String::from_utf8(layout_sample(b"Date,Description,Amount,Balance\n09/24/2026,X,-1.00,2.00\n", SampleKind::Csv).unwrap().bytes).unwrap();
-    let parts: Vec<u32> = one.lines().nth(1).unwrap().split(',').next().unwrap().split('/').map(|p| p.parse().unwrap()).collect();
-    assert!(parts[0] <= 12 && parts[1] > 12 && parts[1] <= 28);   // a day above 12 stays above 12, so the order can still be read off the sample
+    let one = String::from_utf8(layout_sample(b"Date,Description,Amount,Balance\n9/24/2026,X,-1.00,2.00\n", SampleKind::Csv).unwrap().bytes).unwrap();
+    let parts: Vec<&str> = one.lines().nth(1).unwrap().split(',').next().unwrap().split('/').collect(); let (m, d): (u32, u32) = (parts[0].parse().unwrap(), parts[1].parse().unwrap());
+    assert!(parts[0].len() == 1 && (1..=9).contains(&m) && (13..=28).contains(&d));   // a one-digit part stays one digit; a day above 12 stays above 12, so the order can still be read off the sample
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test samples` does not compile: `layout_sample` is not defined.
-- [ ] **Step 3: Implement `layout_sample`, `values` and `is_layout_word` in `import/layout_sample.rs`.**
-  - Work on the decoded text and write back in the same encoding, with the same byte-order mark; never re-serialise through the `csv` crate, so separators, quotes, line endings and line count stay byte for byte. CSV: find the separator with `detect_separator`; walk every line, preamble and footer included, cell by cell (a quoted cell keeps its quotes; its inside is the cell). OFX: header lines, tags and white space are kept; each leaf text is a cell. QIF: `!` lines and `^` are kept; on every other line the first character is kept and the rest is a cell.
-  - A cell is copied unchanged only if, trimmed and lower-cased, it has a `heading_role` (the list in task 2.4) or, in an OFX file, `is_layout_word` is true: one of `DEBIT, CREDIT, CHECK, POS, ATM, XFER, PAYMENT, DEP, INT, DIV, FEE, SRVCHG, DIRECTDEP, DIRECTDEBIT, REPEATPMT, CASH, OTHER, INFO, WARN, ERROR, CHECKING, SAVINGS, MONEYMRKT, CREDITLINE, USD, EUR, ENG, FRA, NONE` or a number of at most three digits. Every other cell, a preamble line and an unknown heading word included, is regenerated.
-  - Regenerating a cell, character by character: a digit becomes a random digit; an ASCII letter a random ASCII letter of the same case; any other lower-case letter a random one of `àâçéèêëîïôùûü`, any other upper-case letter a random one of `ÀÂÇÉÈÊËÎÏÔÙÛÜ`; everything else stays. A cell whose `field_kind` is `Date`, an OFX leaf whose tag starts `DT`, and a QIF `D` line are regenerated as a date instead: a four-digit part becomes a random year from 1990 to 2089; each of the two other parts becomes a random number from 13 to 28 if it was above 12, from 1 to 12 otherwise, written with the same number of digits; in `YYYYMMDD` text the month is 1 to 12 and the day 1 to 28; any characters after the date are regenerated character by character.
-  - Before starting, collect every 4-character window (upper-cased, inside runs of letters or digits) of every input cell that will be regenerated. A regenerated cell that contains one of them, compared in upper case, is drawn again, up to 200 times; then `SampleFailed`.
-  - `preview` has one `PreviewRow` per line (CSV), statement record (OFX) or record (QIF) and is returned to the caller only; nothing in this module writes a file or a log. `record` is `env!("CARGO_PKG_VERSION")`, the kind, `today_utc()` and the fixed text `every value regenerated`.
+- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test samples` does not compile: `cannot find function` `layout_sample`, `cells`, `is_kept`.
+- [ ] **Step 3: Implement `layout_sample`, `cells` and `is_kept` in `import/layout_sample.rs`.**
+  - What is kept. Work on the decoded text and write back in the same encoding, with the same byte-order mark; never re-serialise through the `csv` crate, so separators, quotes, line endings and line count stay byte for byte. CSV: find the separator with `detect_separator`; walk every line, preamble and footer included, cell by cell (a quoted cell keeps its quotes; its inside is the cell). OFX: tags and white space are kept; each header value (`KEY:VALUE` lines, and the attributes of `<?xml …?>` and `<?OFX …?>`) is an `OfxHeader` cell and each leaf text an `OfxLeaf` cell. QIF: `!` lines and `^` are kept; on every other line the first character is kept and the rest is a `Qif` cell. A file of more than `SAMPLE_HEAD + SAMPLE_TAIL` lines (CSV) keeps its first `SAMPLE_HEAD` and last `SAMPLE_TAIL` lines; an OFX or QIF file keeps its first `SAMPLE_RECORDS` `STMTTRN` aggregates or records and everything outside them. `left_out` counts the lines or records dropped; `cells` and `preview` cover only what is kept.
+  - `is_kept`, a closed list: a `Csv` cell whose text, trimmed and lower-cased, has a `heading_role`; an `OfxHeader` cell under `OFXHEADER`, `DATA`, `VERSION`, `SECURITY`, `ENCODING`, `CHARSET` or `COMPRESSION` (case ignored, so the XML declaration's `version` and `encoding` count); an `OfxLeaf` cell under `TRNTYPE`, `SEVERITY`, `ACCTTYPE`, `CURDEF` or `LANGUAGE` whose text is one of `DEBIT, CREDIT, CHECK, POS, ATM, XFER, PAYMENT, DEP, INT, DIV, FEE, SRVCHG, DIRECTDEP, DIRECTDEBIT, REPEATPMT, CASH, OTHER, INFO, WARN, ERROR, CHECKING, SAVINGS, MONEYMRKT, CREDITLINE, USD, EUR, ENG, FRA, NONE`; an `OfxLeaf` cell under `CODE` of one to three ASCII digits. Every other cell, an identifier in the header, a preamble line and an unknown heading word included, is regenerated.
+  - Regenerating, character by character by `char_class`: `Digit` becomes a random ASCII digit; `Upper` a random ASCII capital, or one of `ÀÂÇÉÈÊËÎÏÔÙÛÜ` if it was not ASCII; `Lower` a random ASCII small letter, or one of `àâçéèêëîïôùûü` if it was not ASCII (caseless scripts included); `Kept` stays; `Other` becomes `?`. Every character this can write exists in Windows-1252, so `encode` never writes `&#…;`. A `Csv` cell whose `field_kind` is `Date`, an `OfxLeaf` under a tag starting `DT`, and a `Qif` cell under `D` are regenerated as a date instead: a four-digit part becomes a year from 1990 to 2089; a one-digit part a number from 1 to 9; a two-digit part a number from 13 to 28 if it was above 12, from 01 to 12 otherwise; in `YYYYMMDD` text the month is 01 to 12 and the day 01 to 28; characters after the date are regenerated as above.
+  - No run of four survives, built in, not retried. First collect the forbidden set: every 4-character window, upper-cased, inside each run of `Digit`, `Upper` or `Lower` characters of every cell to be regenerated among those kept. Build each cell left to right: at each letter or digit position draw a character; when it closes a run of four whose upper-cased text is in the set, draw another among those not yet tried at that position; when none is left, step back one position and take its next choice. A date is drawn whole, again up to 1,000 times while it holds a forbidden window. A cell that comes out equal to its input while holding a letter or digit is built again. More than 100,000 draws for one cell: `SampleFailed`. The set is bounded by the kept lines, so a file of any size costs the same.
+  - Randomness: a private `Draw` holding `random_array::<256>()` bytes, refilled when used up, choosing among `n` by rejection (a byte of `256 - 256 % n` or more is discarded), as `passphrase.rs` does with `DRAW_LIMIT`. Nothing else draws a random number in this module.
+  - `preview` has one `PreviewRow` per kept line (CSV) or record (OFX, QIF) and is returned to the caller only; nothing in this module writes a file or a log. `record` is `env!("CARGO_PKG_VERSION")`, the kind, `today_utc()`, the fixed text `every value regenerated`, `left_out`, and the lower-case hex SHA-256 of `bytes`.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --test samples`
 - [ ] **Step 5: Write the failing tests for the diagnostic.**
 ```rust
@@ -1391,70 +1481,87 @@ const FILES: [(&str, SampleKind); 10] = [("bank/us-checking-1.csv", SampleKind::
 - [ ] **Step 6: Run and see them fail.** `cargo test --locked -p croesus-core --test samples -- diagnostic markers` does not compile: `Diagnostic` is not defined.
 - [ ] **Step 7: Implement `Diagnostic` in `import/diagnostic.rs`.** `from_error` copies the `ImportFailure` and adds `env!("CARGO_PKG_VERSION")`. `to_text` writes exactly these lines, leaving out `profile:` or `row:` when absent: `croesus safe diagnostic`, `tool: <version>`, `stage: <stage>`, `code: <code>`, `profile: <id>`, `row: <n>`, then `field <index>: <empty|number|date|text> <shape>` per field. If the second test finds a marker in an error's `Debug` text, the fix is in that `Error` variant: it must not hold text from a file.
 - [ ] **Step 8: Run and see them pass.** `cargo test --locked -p croesus-core --test samples`
-- [ ] **Step 9: Commit.** `git add crates/core docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add layout sample and safe diagnostic"`
+- [ ] **Step 9: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add layout sample and safe diagnostic"`
 
 ### Task 2.15: Command-line tool and close
 **Files:**
-- Create: `crates/cli/src/gate.rs`, `crates/cli/src/ledger_cmd.rs`, `crates/cli/src/sample_cmd.rs`, `crates/cli/tests/stage2_cli.rs`, `crates/cli/tests/closing.rs`
-- Modify: `crates/cli/src/main.rs`, `crates/cli/Cargo.toml`, `docs/progress.md`, `docs/plan.md`, `README.md` (status line)
-- Test: inline in `gate.rs`; `crates/cli/tests/stage2_cli.rs`; `crates/cli/tests/closing.rs`
+- Create: `crates/cli/src/ledger_cmd.rs`, `crates/cli/src/sample_cmd.rs`, `crates/cli/tests/stage2_cli.rs`, `crates/cli/tests/closing.rs`
+- Modify: `crates/cli/src/main.rs`, `crates/cli/src/vault_cmd.rs`, `crates/cli/Cargo.toml` (dev-dependency `serde_json = { workspace = true }`), `Cargo.lock` (the cli's entry gains it; no new package), the stage 2 library note (a dated line for that change), `crates/cli/tests/common/mod.rs`, `crates/cli/tests/vault_cli.rs`, `docs/progress.md`, `docs/plan.md`, `README.md` (status line)
+- Test: inline in `vault_cmd.rs`; `crates/cli/tests/stage2_cli.rs`; `crates/cli/tests/vault_cli.rs`; `crates/cli/tests/closing.rs`
 
 **Interfaces:**
-- Consumes: stage 1's command-line code: the function its `vault verify` command uses to find and unlock a vault (prompt only for a Real vault), the `vault verify` command itself, and the helper its tests use to run `croesus` against an invented vault. `docs/plan.md` section 5 gives none of these signatures: use them as they stand; do not write a second way to read a passphrase. `vault::unlock(&VaultPaths, &Passphrase) -> Result<VaultSession>` (5.4). From this stage: `import_file`, `undo`, `open_items`, `add_institution`, `add_account`, `account_by_name`, `set_manual`, `import_ecb_history`, `parse_rate`, `export_encrypted`, `export_plain`, `file_name`, `layout_sample`, `check_invariants`, `Diagnostic`.
-- Produces: `pub enum Command { Import, ImportUndo, AccountAdd, Review, Rates, Export, LayoutSample }` and `pub fn allowed(kind: VaultKind, command: Command) -> bool` in `gate.rs`, and these commands (`<vault>` stands for stage 1's options for naming and unlocking a vault):
+- Consumes, from stage 1's `crates/cli/src/vault_cmd.rs` as built: `Common { dir, passphrase_stdin }` (flattened into every new command, so a vault is named with `--dir <folder>`, and `--passphrase-stdin`, invented vaults only, reads each secret from a line of standard input); `Input::new(passphrase_stdin)` with `passphrase()` and `new_passphrase(false)`; `checked_paths(&Common, Action) -> Result<VaultPaths, CliError>` (`vault::peek`, then `rules` for the kind the header states, before any secret is read); `unlock(&VaultPaths, &mut Input) -> Result<(VaultSession, Passphrase), CliError>`; `Action`, `rules`, `CliError`, `say`. The private ones among them become `pub(crate)`; write no second way to read a passphrase. From `crates/cli/tests/common/mod.rs`: `P1`, `run(args, stdin_lines) -> Run { code, out, err }`, `run_with`. From this stage: `import_file`, `undo`, `open_items`, `add_institution`, `add_account`, `account_by_name`, `set_manual`, `import_ecb_history`, `parse_rate`, `export_encrypted`, `export_plain`, `file_name`, `layout_sample`, `ledger::verify`, `Diagnostic`.
+- Produces: `Action::InventedOnly` in stage 1's rules (rule 3 refuses it on a real vault with `cli.not_available_for_real_vault`, exit 1, before any secret is read, as it does `change-passphrase`); `CliError::NeedsChoice` (`cli.needs_choice`), which `main` turns into exit code 3; `CliError::OutInsideVault` (`cli.out_inside_vault`); and these commands, each taking stage 1's `--dir <folder> [--passphrase-stdin]` except `layout-sample`:
 ```text
-croesus account add <vault> --name <text> --institution <text> --country US|FR --type checking|savings|card|cash|loan|investment|other --currency USD|EUR [--last4 <text>] [--settled-by <account name>]
-croesus import <file> --account <name> <vault> [--date-order dmy|mdy]
-croesus import undo <batch> <vault> [--confirm-edited]
-croesus review <vault> [--show-values]
-croesus rates add <YYYY-MM-DD> <rate> <vault>      |  croesus rates import <file> <vault>
-croesus export --out <file> <vault> [--plain --i-understand-plain]
-croesus layout-sample <file> --out <file> [--kind csv|ofx|qif]
+croesus account add --name <text> --institution <text> --country US|FR --type checking|savings|card|cash|loan|investment|other --currency USD|EUR [--last4 <text>] [--settled-by <account name>]
+croesus import <file> --account <name> [--date-order dmy|mdy]        (Action::Open: design 9.7 allows import on a real vault)
+croesus import undo <batch> [--confirm-edited]                         (every other command: Action::InventedOnly)
+croesus review [--show-values]
+croesus rates add <YYYY-MM-DD> <rate>   |   croesus rates import <file>
+croesus export --out <file> [--plain --i-understand-plain]
+croesus layout-sample <file> --out <file> [--kind csv|ofx|qif]         (opens no vault)
 ```
 
-- [ ] **Step 1: Write the failing tests for the commands.** Write four helpers at the top of `stage2_cli.rs` on stage 1's test helper: `new_vault()` (a fresh invented vault with the accounts `Everyday`, USD checking, and `Livret`, EUR savings, added through `account add`), `run(&vault, args, stdin) -> (exit code, stdout, stderr)`, `run_without_vault(args, stdin)`, and `fx(name)` (the path of `fixtures/<name>`).
+- [ ] **Step 1: Write the failing tests for the commands.** Move `new_vault` and `make_real` from `vault_cli.rs` into `common/mod.rs` unchanged, and add there `files_under(folder) -> BTreeMap<PathBuf, Vec<u8>>` (every file below it, with its bytes), `fx(name) -> String` (the path of `fixtures/<name>`), `expected() -> serde_json::Value` and `expected_rows(file) -> usize` (the core's test support cannot be reached from this crate). At the top of `stage2_cli.rs` write `vault() -> (tempfile::TempDir, String)` (a `new_vault` with `Everyday`, USD checking, and `Livret`, EUR savings, added through `account add`) and `cli(dir, args, stdin) -> Run` (`run` with `--dir <dir> --passphrase-stdin` appended and `P1` as the first line of standard input).
 ```rust
-// gate.rs
-#[test] fn a_real_vault_gets_import_and_nothing_else_from_this_stage() {
-    assert!(allowed(VaultKind::Real, Command::Import)); assert!(allowed(VaultKind::Real, Command::LayoutSample));
-    for command in [Command::ImportUndo, Command::AccountAdd, Command::Review, Command::Rates, Command::Export] { assert!(!allowed(VaultKind::Real, command)); assert!(allowed(VaultKind::Invented, command)); }
-}
+// vault_cmd.rs: one more row in each_rule_for_a_real_vault_holds_whatever_the_terminals
+(Action::InventedOnly, [NOT, NOT, NOT, NOT]),
+// tests/vault_cli.rs: in create_verify_round_trip and backup_then_restore_round_trip
+assert_eq!(v.out, "vault ok\ndocuments: 0\nkey generation: 1\nledger rules: clean\n");
 // tests/stage2_cli.rs
 #[test] fn import_prints_counts_only_and_says_when_nothing_changed() {
-    let vault = new_vault(); let n = expected_rows("us-checking-1.csv"); let args = ["import", &fx("bank/us-checking-1.csv"), "--account", "Everyday"];
-    let (code, out, _) = run(&vault, &args, ""); assert_eq!((code, out), (0, format!("batch 1: {n} read, {n} created, 0 merged, 0 for review, 0 transfers linked\n")));
-    assert_eq!(run(&vault, &args, "").1, "already imported as batch 1; nothing changed\n"); assert!(run(&vault, &["import", "undo", "1"], "").1.starts_with("batch 1 undone: "));
-    assert_eq!(run(&vault, &["import", &fx("bank/us-checking-1.csv"), "--account", "Nobody"], "").0, 1); assert!(run(&vault, &["vault", "verify"], "").1.contains("ledger rules: clean\n"));
+    let (_tmp, d) = vault(); let n = expected_rows("us-checking-1.csv"); let file = fx("bank/us-checking-1.csv"); let args = ["import", file.as_str(), "--account", "Everyday"];
+    let r = cli(&d, &args, &[]); assert_eq!((r.code, r.out), (0, format!("batch 1: {n} read, {n} created, 0 merged, 0 for review, 0 transfers linked\n")));
+    assert_eq!(cli(&d, &args, &[]).out, "already imported as batch 1; nothing changed\n"); assert!(cli(&d, &["import", "undo", "1"], &[]).out.starts_with("batch 1 undone: "));
+    assert_eq!(cli(&d, &["import", &file, "--account", "Nobody"], &[]).code, 1); assert!(cli(&d, &["vault", "verify"], &[]).out.ends_with("ledger rules: clean\n"));
 }
 #[test] fn unknown_layout_failure_and_review_show_shapes_and_codes_but_no_values() {
-    let vault = new_vault(); let (code, out, _) = run(&vault, &["import", &fx("bank/broken/csv-columns-reordered.csv"), "--account", "Everyday"], ""); assert_eq!(code, 3);
-    assert!(out.contains("no known layout matches this file; nothing was imported")); assert!(out.contains("column 1: amount (from its heading), shape -"));
-    let (code, _, err) = run(&vault, &["import", &fx("bank/broken/csv-day-first.csv"), "--account", "Everyday"], ""); assert_eq!(code, 1); assert!(err.contains("croesus safe diagnostic")); assert!(err.contains("code: import.csv.date"));
-    run(&vault, &["import", &fx("bank/broken/csv-other-currency.csv"), "--account", "Livret"], "");
-    let hidden = run(&vault, &["review"], "").1; assert!(hidden.contains("unreadable_row amount.other_currency")); assert!(!hidden.contains("USD")); assert!(!hidden.contains("CANARY")); assert!(run(&vault, &["review", "--show-values"], "").1.contains("USD"));
+    let (_tmp, d) = vault(); let r = cli(&d, &["import", &fx("bank/broken/csv-columns-reordered.csv"), "--account", "Everyday"], &[]); assert_eq!(r.code, 3);
+    assert!(r.out.contains("no known layout matches this file; nothing was imported")); assert!(r.out.contains("column 1: amount (from its heading), shape -"));
+    let r = cli(&d, &["import", &fx("bank/broken/csv-day-first.csv"), "--account", "Everyday"], &[]); assert_eq!(r.code, 1); assert!(r.err.contains("croesus safe diagnostic")); assert!(r.err.contains("code: import.csv.date"));
+    cli(&d, &["import", &fx("bank/broken/csv-other-currency.csv"), "--account", "Livret"], &[]);
+    let hidden = cli(&d, &["review"], &[]).out; assert!(hidden.contains("unreadable_row amount.other_currency")); assert!(!hidden.contains("USD")); assert!(!hidden.contains("CANARY")); assert!(cli(&d, &["review", "--show-values"], &[]).out.contains("USD"));
+}
+#[test] fn qif_date_order_is_asked_for_then_taken() {
+    let (_tmp, d) = vault(); let file = fx("bank/broken/qif-ambiguous-dates.qif"); let r = cli(&d, &["import", &file, "--account", "Everyday"], &[]); assert_eq!(r.code, 3); assert!(r.out.contains("this QIF file fits both date orders; run again with --date-order dmy or --date-order mdy"));
+    let r = cli(&d, &["import", &file, "--account", "Everyday", "--date-order", "dmy"], &[]); assert_eq!(r.code, 0); assert!(r.out.starts_with("batch 1: 5 read, 5 created"));
+}
+#[test] fn rates_and_export_confirm_without_amounts() {
+    let (tmp, d) = vault(); assert_eq!(cli(&d, &["rates", "add", "2026-09-15", "1.0850"], &[]).out, "rate stored for 2026-09-15\n");
+    let plain = tmp.path().join("p.tar"); let r = cli(&d, &["export", "--out", plain.to_str().unwrap(), "--plain"], &[]); assert_eq!(r.code, 2); assert!(r.err.starts_with("error: cli.usage kind=MissingRequiredArgument")); assert!(!plain.exists());
+    let inside = format!("{d}/e.tar.age"); assert_eq!(cli(&d, &["export", "--out", &inside], &[]).err.trim(), "error: cli.out_inside_vault");
+    let sealed = tmp.path().join("e.tar.age"); let r = cli(&d, &["export", "--out", sealed.to_str().unwrap()], &["orbit velvet thimble quartz lantern copper"]);
+    assert_eq!((r.code, r.out.as_str()), (0, "export written\n")); assert!(std::fs::read(&sealed).unwrap().starts_with(b"age-encryption.org/v1"));
+}
+#[test] fn stage_2_commands_refuse_a_real_vault_and_change_nothing() {
+    let tmp = tempfile::tempdir().unwrap(); let dir = tmp.path().join("v"); let d = dir.to_str().unwrap(); new_vault(&dir); make_real(&dir); let before = files_under(&dir); let out = tmp.path().join("x.tar.age"); let file = fx("bank/us-checking-1.csv");
+    for args in [&["account", "add", "--name", "A", "--institution", "B", "--country", "US", "--type", "checking", "--currency", "USD"][..], &["import", "undo", "1"], &["review"], &["rates", "add", "2026-09-15", "1.0850"], &["export", "--out", out.to_str().unwrap()]] {
+        let r = run(&[args, &["--dir", d]].concat(), &[]); assert_eq!((r.code, r.err.trim()), (1, "error: cli.not_available_for_real_vault"), "{args:?}");
+    }
+    assert_eq!(run(&["import", &file, "--account", "A", "--dir", d, "--passphrase-stdin"], &[P1]).err.trim(), "error: cli.passphrase_stdin_real_vault"); assert_eq!(files_under(&dir), before); assert!(!out.exists());
 }
 #[test] fn layout_sample_shows_the_preview_then_asks_before_saving() {
-    let out_dir = tempfile::tempdir().unwrap(); let target = out_dir.path().join("sample.csv"); let args = ["layout-sample", &fx("bank/fr-checking-1.csv"), "--out", target.to_str().unwrap()];
-    let (code, out, _) = run_without_vault(&args, "n\n"); assert_eq!(code, 0); assert!(out.contains("Save this sample? [y/N]")); assert!(!target.exists());
-    let (_, out, _) = run_without_vault(&args, "y\n"); assert!(out.contains("\"note\": \"every value regenerated\"")); assert!(!std::fs::read(&target).unwrap().windows(7).any(|w| w == b"CANARY-"));
+    let out_dir = tempfile::tempdir().unwrap(); let target = out_dir.path().join("sample.csv"); let file = fx("bank/fr-checking-1.csv"); let args = ["layout-sample", file.as_str(), "--out", target.to_str().unwrap()];
+    let r = run(&args, &["n"]); assert_eq!(r.code, 0); assert!(r.out.contains("Save this sample? [y/N]")); assert!(r.out.lines().any(|l| l.contains(" | "))); assert!(!target.exists());
+    let r = run(&args, &["y"]); assert!(r.out.contains("\"note\": \"every value regenerated\"")); assert!(!std::fs::read(&target).unwrap().windows(7).any(|w| w == b"CANARY-"));
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-cli` fails: `error: unrecognized subcommand 'account'`.
-- [ ] **Step 3: Implement the commands.** `import` with an optional `undo` subcommand uses `clap`'s `args_conflicts_with_subcommands` and `subcommand_negates_reqs` (checked with `clap` 4.6.10 on 2026-12-11). Every command except `layout-sample` unlocks the vault through stage 1's function, then asks `gate::allowed`; refused: print `this command works only on an invented vault` to standard error and exit 2. Exit codes: 0 done, 1 an error (print `Display` of the error, and the safe diagnostic text when there is one, to standard error), 2 usage or refused, 3 the file needs a mapping or a QIF date order (print the proposal as `column <n>: <role> (from its heading|from its shape), shape <shape>` lines, or `this QIF file fits both date orders; run again with --date-order dmy or --date-order mdy`). Output lines are exactly those in the tests; `review` prints `<id> <kind> <reason> transaction <id|-> candidate <id|->` per open item and, only with `--show-values`, the raw record's fields or the two rows' date, amount and original description. `rates` and `export` print one confirmation line with no amounts; `export` asks for the vault passphrase again through stage 1's prompt to get a `Reauth`, then for the export passphrase, and refuses `--plain` without `--i-understand-plain`. `layout-sample` opens no vault: it prints the first 20 preview rows as `original | regenerated` to the terminal, asks `Save this sample? [y/N]`, and on `y` writes the file and prints the record as one JSON line `{"tool": "croesus <version>", "kind": "csv", "date": "2026-12-11", "note": "every value regenerated", "sha256": "<of the saved file>"}`. `vault verify` additionally runs `check_invariants` and prints `ledger rules: clean` or `ledger rules: <n> transactions break a rule (ids …)` with exit 1.
+- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-cli` does not compile (`no variant named InventedOnly`); with the variant added, the command tests fail with `error: cli.usage kind=InvalidSubcommand` and the two `vault verify` tests on the missing last line.
+- [ ] **Step 3: Implement the commands.** `import` with an optional `undo` subcommand uses `clap`'s `args_conflicts_with_subcommands` and `subcommand_negates_reqs` (checked with `clap` 4.6.10 on 2026-12-11; check again before relying on it); `--plain` `requires` `--i-understand-plain`, so `clap` refuses it alone with exit 2. Each vault command first calls `checked_paths` with its `Action`, so a real vault is judged before any secret is read, then `unlock`. Exit codes: 0 done; 1 an error, printed by `main` in stage 1's form `error: <Display>` (refusals of a real vault included), followed on standard error by the safe diagnostic text when there is one; 2 usage, from `clap` through stage 1's `print_parse_error`; 3 the file needs a mapping or a QIF date order (`CliError::NeedsChoice`, after printing the proposal as `no known layout matches this file; nothing was imported` and one `column <n>: <role> (from its heading|from its shape), shape <shape>` line per column, or `this QIF file fits both date orders; run again with --date-order dmy or --date-order mdy`). Output lines are exactly those in the tests; `review` prints `<id> <kind> <reason> transaction <id|-> candidate <id|->` per open item and, only with `--show-values`, the raw record's fields or the two rows' date, amount and original description. `rates add` prints `rate stored for <date>`, `rates import` `<n> rates stored`, `export` `export written`, none with an amount. `export` refuses an `--out` inside `--dir` (`OutInsideVault`) before anything is read, reauthenticates with the passphrase just typed to unlock (`session.reauth`, as stage 1's `change-passphrase` does), reads the export passphrase with `Input::new_passphrase(false)`, writes a new file (never over an existing one, mode 0600) and removes it if the export fails. `layout-sample` opens no vault: it prints the first 20 preview rows as `original | regenerated` to the terminal, asks `Save this sample? [y/N]`, and on `y` writes the file and prints the record as one JSON line `{"tool": "croesus <version>", "kind": "csv", "date": "2026-12-11", "note": "every value regenerated", "left_out": 0, "sha256": "<record.sha256>"}`, built with `format!` from those fixed fields. `vault verify` calls `ledger::verify` instead of `VaultSession::verify`, prints stage 1's lines, then last `ledger rules: clean`, or `ledger rules: <n> transactions break a rule (ids …)` and exit 1 with `ledger.invariant`.
 - [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-cli`
-- [ ] **Step 5: Write the closing test in `closing.rs`.** Helpers to write in the file: `cli` runs the built `croesus` with `TMPDIR` set to `tmp` and returns standard output, panicking on a non-zero exit; `account_add_args` turns one `expected.json` account into `account add` arguments, naming the account by its key; `unlock_for_test` calls `vault::unlock` with the test passphrase; `files_under` walks a folder.
+- [ ] **Step 5: Write the closing test in `closing.rs`.** Helpers to write in the file: `cli(dir, tmp, args)` is `run_with` setting `TMPDIR` to `tmp`, with `--dir <dir> --passphrase-stdin` appended and `P1` on standard input, returning standard output and panicking on a non-zero exit; `account_add_args` turns one `expected.json` account into `account add` arguments, naming the account by its key; `unlock_for_test(dir)` is `vault::unlock` with `P1`. `new_vault`, `fx`, `expected` and `files_under` come from `common`.
 ```rust
 #[test] fn every_invented_file_imports_once_and_leaves_no_trace_outside_the_vault() {
     let vault = tempfile::tempdir().unwrap(); let tmp = tempfile::tempdir().unwrap(); let expected = expected(); let accounts = expected["accounts"].as_array().unwrap();
-    create_invented_vault(&vault, &tmp);                                                        // stage 1's `vault create`, through its test helper
-    cli(&vault, &tmp, &["rates", "import", &fx("rates/ecb-history-invented.csv")]);
-    for a in accounts { cli(&vault, &tmp, &account_add_args(a)); }                              // main accounts before the card they settle
-    let import = |a: &serde_json::Value, i: usize| cli(&vault, &tmp, &["import", &fx(&format!("bank/{}", a["files"][i].as_str().unwrap())), "--account", a["key"].as_str().unwrap()]);
+    let dir = vault.path().join("v"); new_vault(&dir);                                         // an invented vault made through the core, as stage 1's tests do
+    cli(&dir, &tmp, &["rates", "import", &fx("rates/ecb-history-invented.csv")]);
+    for a in accounts { cli(&dir, &tmp, &account_add_args(a)); }                                // main accounts before the card they settle
+    let import = |a: &serde_json::Value, i: usize| cli(&dir, &tmp, &["import", &fx(&format!("bank/{}", a["files"][i].as_str().unwrap())), "--account", a["key"].as_str().unwrap()]);
     for a in accounts { assert!(import(a, 0).starts_with("batch ")); }
     for a in accounts { assert!(import(a, 0).starts_with("already imported")); }
     for a in accounts { assert!(import(a, 1).starts_with("batch ")); }
-    assert!(cli(&vault, &tmp, &["vault", "verify"]).contains("ledger rules: clean\n"));
-    let session = unlock_for_test(&vault); let conn = session.conn(); let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert!(cli(&dir, &tmp, &["vault", "verify"]).ends_with("ledger rules: clean\n"));
+    let session = unlock_for_test(&dir); let conn = session.conn(); let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     for a in accounts {
         let key = a["key"].as_str().unwrap(); let entry = i64::from(key == expected["settlement"]["card"].as_str().unwrap());      // the card also holds the settlement entry
         assert_eq!(n(&format!("SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.name = '{key}'")), a["distinct"].as_i64().unwrap() + entry, "{key}");   // no duplicate, nothing lost
@@ -1463,20 +1570,20 @@ croesus layout-sample <file> --out <file> [--kind csv|ofx|qif]
     assert_eq!(n("SELECT count(*) FROM transactions WHERE transfer_partner_id IS NOT NULL"), 6);                                   // two transfers and the card settlement, both sides each
     assert_eq!(n("SELECT count(*) FROM exchange_rates WHERE source = 'transfer'"), 1); assert_eq!(n("SELECT count(*) FROM review_items WHERE resolved_at IS NULL"), 0);
     assert!(croesus_core::ledger::check_invariants(conn).unwrap().is_clean()); session.lock();
-    for folder in [vault.path(), tmp.path()] { for file in files_under(folder) { assert!(!std::fs::read(&file).unwrap().windows(7).any(|w| w == b"CANARY-"), "{}", file.display()); } }
+    for folder in [vault.path(), tmp.path()] { for (file, bytes) in files_under(folder) { assert!(!bytes.windows(7).any(|w| w == b"CANARY-"), "{}", file.display()); } }
 }
 ```
 - [ ] **Step 6: Run it.** `cargo test --locked -p croesus-cli --test closing`. Every piece exists, so this test may pass on its first run; if it does, prove it can fail by temporarily changing the expected `6` to `8`, seeing the failure, and changing it back. If it fails for a real reason, fix the task that owns the code, not this test. Then `just ci` passes.
-- [ ] **Step 7: Write the owner's report into `docs/progress.md`** as a new entry, in plain words, under these headings: what now works (bank files in four formats import once, both currencies, transfers linked, undo, export, layout sample); what was checked and how (the closing test, in one sentence); what is not confirmed (the OFX, QFX and QIF layouts and the central bank's file come from invented samples; real bank layouts arrive in stage 3 from layout samples); what the owner can do now (nothing is needed; optional: answer questions 1 to 3 in the conversation, not in the file, while the repository is public); how long the stage took; every dependency added, with the note that none touches the vault or network code. No amounts, bank names or file contents.
-- [ ] **Step 8: Commit and push.** `git add crates/cli docs/progress.md docs/plan.md README.md docs/plans/stage-2-ledger-import.md && git commit -m "Add stage 2 commands and close the stage"` then `git push`.
+- [ ] **Step 7: Write the owner's report into `docs/progress.md`** as a new entry, in plain words, under these headings: what now works (bank files in four formats import once, both currencies, transfers linked, undo, export, layout sample); what was checked and how (the closing test, in one sentence); what is not confirmed (the OFX, QFX and QIF layouts and the central bank's file come from invented samples; real bank layouts arrive in stage 3 from layout samples); what the owner can do now (nothing is needed; optional: answer questions 1 to 3 in the conversation, not in the file, while the repository is public); how long the stage took; every dependency added (none is used by the vault or network code), and what the vault module gained (three migrations registered, `random_array` re-exported to the crate). No amounts, bank names or file contents.
+- [ ] **Step 8: Commit and push.** `git add Cargo.lock crates/cli docs/decisions docs/progress.md docs/plan.md README.md docs/plans/stage-2-ledger-import.md && git commit -m "Add stage 2 commands and close the stage"` then `git push`.
 
 ## Decisions made in this plan
 
-Each line can be copied into `docs/decisions/` as a dated note (stage 2, task shown).
+Each line can be copied into `docs/decisions/` as a dated note (stage 2, task shown). Lines marked 2026-12-17 were changed or added when this plan was revised against its review and against stage 1 as built.
 
 1. (2.1) Date formats are the nine listed; a two-digit year means 2000 to 2099. Reason: bank exports older than 2000 are not expected, and a pivot year would be a guess.
 2. (2.1) Amount reading accepts no leading `+`, and cells in debit and credit columns must be unsigned. Reason: neither is in the list of stated styles; a profile field can add them when a layout sample shows the need.
-3. (2.1) Instants are written with six fraction digits. Reason: fixed width sorts as text, and undo tells "edited since import" by comparing two instants.
+3. (2.1) Instants in the ledger tables are written with six fraction digits. Reason: fixed width sorts as text, and undo tells "edited since import" by comparing two instants, which whole seconds could not tell apart. 2026-12-17: stage 1's `log` and `settings` keep whole seconds (`settings::time_text`); no column of one form is compared with the other.
 4. (2.2) `categories` has a `system_key` column and Uncategorised is of kind `expense`. Reason: the owner may rename system rows; reports in stage 3 treat Uncategorised by sign.
 5. (2.2) `import_batches` is created in migration `0002`, with `account_id` and two closing-balance columns added to the brief's list. Reason: `transactions` refers to it; "same file" is judged per account; the balance check needs an anchor.
 6. (2.4) A CSV row with the wrong number of cells or an unreadable date fails the whole file; an unreadable amount or another currency is a review item for that row. Reason: a wrong date order parses for days 1 to 12 and would import half a file with wrong dates.
@@ -1485,26 +1592,29 @@ Each line can be copied into `docs/decisions/` as a dated note (stage 2, task sh
 9. (2.5) An OFX file must hold exactly one statement in the account's currency; a last-four mismatch with the account refuses the file; a comma is accepted as the decimal mark because OFX amounts carry no grouping; identifiers count as stable only when every row has one and none repeats, and an identifier match also needs the same amount.
 10. (2.6) A QIF file whose dates fit both orders imports nothing until the caller states the order. Reason: a guessed order would be written into dates and fingerprints.
 11. (2.7) The cleaning list is the closed version 1 in task 2.7. Reason: it covers the invented files; real noise words are added from layout samples, with every stored fingerprint recomputed.
-12. (2.8) Thresholds are a `Settings` struct with defaults, passed by the caller; nothing stores owner changes until stage 3's settings screen. Shared words are compared in thousandths (600), with no floating point.
+12. (2.8) Thresholds are a `Settings` struct with defaults, passed by the caller; nothing stores owner changes until stage 3's settings screen. Shared words are compared in thousandths (600), with no floating point. 2026-12-17: the struct lives in stage 1's `settings.rs` and stores nothing in its table.
 13. (2.8) The loose layer merges only into a row that could not have matched exactly (pending, manual, another source). A posted look-alike from the same source inside the file's days becomes a review item; outside them it is ignored. Reason: review focus 4.
 14. (2.9a) A merge keeps the stored row, its id and its original description; a pending or manual row takes the incoming row's other fields. A new row's stored ordinal is the lowest free one.
 15. (2.9b) Every merge leaves a `matched` change row, and undo is refused while a later batch that is not undone touched a row this batch created or changed. Reason: otherwise undo could not restore the earlier state exactly. Undo deletes the batch's raw records, review items, change rows and rate rows; the batch row stays with its undone time.
-16. (2.9a) The OFX closing balance is checked against the previous batch's closing balance of the same account plus the transactions between the two dates; the first import has nothing to check against.
+16. (2.9a) The OFX closing balance is checked against the previous batch's closing balance of the same account plus the transactions between the two dates; the first import has nothing to check against. 2026-12-17: the previous batch is the one with the latest earlier closing-balance date.
 17. (2.9a) An owner-made mapping is a profile in the same TOML form, stored in the database, with the id `mapping-<first 12 hex of its heading fingerprint>`. Reason: the id appears in diagnostics and must not be owner-typed text.
-18. (2.10) A pair links only when each row is the other's only candidate; linked rows' splits are replaced by one Transfer split.
-19. (2.10) A deferred-debit settlement is recognised by a phrase list, matched to the card's oldest unsettled purchases by running total, and linked to a counter-entry the app creates on the card account (source `manual`, description `Card settlement`). Reason: the data model links transactions, not accounts, and no bank file holds the card-side entry.
+18. (2.10) A pair links only when each row is the other's only candidate; linked rows' splits are replaced by one Transfer split. 2026-12-17: when a row's one candidate has others, the question is raised on that candidate, so the order of arrival does not matter; a link made by answering a question belongs to the question's batch, so undoing that batch restores the other row exactly and removes the rate the link added.
+19. (2.10) A deferred-debit settlement is recognised by a phrase list, matched to the card's oldest unsettled purchases by running total, and linked to a counter-entry the app creates on the card account (source `manual`, description `Card settlement`). Reason: the data model links transactions, not accounts, and no bank file holds the card-side entry. 2026-12-17: rows that already have a partner, earlier counter-entries included, are not purchases; a settlement nothing adds up to can be linked by hand, which creates the counter-entry dated on the settlement.
 20. (2.11a) Rate precedence on one date is manual, central-bank file, transfer; several transfer rows may share a date.
-21. (2.11b) A cross-currency pair is judged at the negative row's date. With a stored rate, a pair outside 3 percent is not a transfer and raises nothing; with none, a review item is raised only when the implied rate is between 0.5 and 2.0 dollars per euro (a setting). Reason: without the band every purchase near a deposit in the other currency would raise a question.
-22. (2.13) The plain export is the same tar, not encrypted; entries have time 0 and mode 0600; Beancount names are reduced to ASCII as in task 2.13.
-23. (2.14) A regenerated cell is redrawn until it shares no 4-character run with any input value; OFX enumeration words and numbers of up to three digits are kept; a date part above 12 stays above 12.
-24. (2.15) The undo command is `croesus import undo <batch>`; a QIF order is given with `--date-order`.
-25. (2.1) Libraries adopted: `time`, `serde`, `serde_json`, `csv`, `encoding_rs`, `toml`, `tar`. `quick-xml` is not adopted in this stage.
+21. (2.11b) A cross-currency pair is judged at the negative row's date. With a stored rate, a pair within 3 percent is a candidate; 2026-12-17: from 3 to 10 percent it raises a `transfer.rate_off` question (`transfer_review_tolerance_percent`), and beyond 10 percent nothing. With no stored rate, a question is raised only when the implied rate is between 0.5 and 2.0 dollars per euro (a setting). Reason: without the band every purchase near a deposit in the other currency would raise a question; without the middle band a transfer with a large fee would vanish silently.
+22. (2.13) The plain export is the same tar, not encrypted; entries have time 0 and mode 0600; Beancount names are reduced to ASCII as in task 2.13. 2026-12-17: both exports take the session and the time and check the `Reauth` themselves before anything else; a proof older than 120 seconds or for another vault is `vault.reauth_expired`.
+23. (2.14) 2026-12-17: a regenerated cell is built left to right so that it shares no 4-character run with a regenerated input value among the kept lines; every character keeps only its class, other scripts and digits included; OFX header values and leaf texts are kept only from closed lists of keys, tags and words; a sample keeps the first 220 and last 10 lines (200 records) and says how many it left out, so its cost does not grow with the file; a date part above 12 stays above 12 and a one-digit part stays one digit; randomness is the operating system's, through stage 1's `random_array`.
+24. (2.15) The undo command is `croesus import undo <batch>`; a QIF order is given with `--date-order`. 2026-12-17: every command names its vault with stage 1's `--dir` and `--passphrase-stdin`; on a real vault only `import` runs, and stage 1's rules refuse the others (`Action::InventedOnly`) before any secret is read; exit code 3 means a mapping or a date order is needed.
+25. (2.1) Libraries adopted: `csv`, `encoding_rs`, `toml`, `tar`. `quick-xml` is not adopted in this stage. 2026-12-17: `time`, `serde` and `serde_json` came with stage 1; `toml` is 1.2.3, the version `Cargo.lock` already holds, not 0.9.8.
 26. (2.14, 2.15) Roadmap tasks 2.9 and 2.11 are each split in two; 2.14 and 2.15 are kept whole with two test rounds each. Reason: undo and cross-currency linking can each be rejected on their own.
+27. (2.2) 2026-12-17: `ledger::verify` is the core's full check, stage 1's `VaultSession::verify` then the ledger rules; it sits outside the vault module so that the vault does not depend on the ledger, and both `vault verify` and stage 3's app call it.
+28. (2.4) 2026-12-17: `ImportFailure::stage` takes one of ten fixed values, listed in task 2.4; a decoding failure is `import.encoding` whatever the format.
+29. (2.4 to 2.10) 2026-12-17: the heading words, card-payment prefixes, settlement phrases and the OFX, QFX and QIF layouts come from general knowledge; each list carries a comment saying so and one note lists them all until layout samples confirm them.
 
 ## Problems found in the design or roadmap
 
 1. **Order of 2.10 and 2.11.** `docs/plan.md` lists "2.10 Transfers and deferred-debit cards" before "2.11 Exchange rates", but a cross-currency transfer cannot be judged without the rate lookup. This plan keeps both numbers and moves only the cross-currency part into 2.11b, which fits 2.11's own words "From the owner's own transfers".
-2. **Section 5.4 leaves out things stage 2 must call:** the strength-floor check and a way to read a `Passphrase`'s text (export), how a `KdfParams` value is built (every test vault), where migrations are registered, the name of the log table and the shape of `LogCode`, and the command-line tool's function for opening a vault. Section 5.7 likewise gives no signatures for the generator's random stream, name tables and `canary()`. The tasks say "use them as they stand"; section 5 should gain these signatures once stages 0 and 1 are built.
+2. **Section 5.4 leaves out things stage 2 must call.** 2026-12-17: stages 0 and 1 are built, and each task now names what it uses as it stands: `Passphrase::check_strength` and the crate-internal `expose`, `VaultSession::reauth_at` and the crate-internal `Reauth::check` (task 2.13 adds these four to 5.4); `KdfParams::FLOOR` and `create_at` (test vaults); `db::MIGRATIONS` and `map_sqlite`; `LogCode::as_str`; the CLI's `Common`, `checked_paths`, `unlock` and `Action`; the generator's `rng`, `names`, `accounts` and `tree` modules (section 5.7 still gives no signatures).
 3. **"Replaced" against "never altered".** Design 11.1: "A pending item is replaced when its posted version arrives." Design 12: "Original descriptions are never altered." Both cannot hold for one row if the bank words the posted version differently. This plan keeps the row and its first description, updates the cleaned description, and keeps the posted wording in the raw record.
 4. **Loose matching as written loses repeat purchases.** Design 11.1: "a loose match: same account, same amount, dates within 7 days, and descriptions sharing most of their words. Only when exactly one candidate remains does it merge automatically." A weekly identical purchase in an overlapping file has exactly one such candidate (last week's) and would be merged away. Decision 13 narrows the layer.
 5. **"byte-for-byte equal".** Roadmap 2.9: "import then undo leaves the database byte-for-byte equal in content to before." The batch row must remain to carry "undone-at" (design 12), and the log gains entries. The test compares every table except those two.
@@ -1512,21 +1622,22 @@ Each line can be copied into `docs/decisions/` as a dated note (stage 2, task sh
 7. **Cross-currency review items.** The rule as given to this plan ("needs a stored rate within 7 days and an implied rate within 3 percent of it, otherwise it is a review item") would, read literally, raise a question for every pair of opposite-sign rows in the two currencies within five days. Decision 21 limits it.
 8. **Command names.** Roadmap 2.15 lists "`croesus import | undo | export | layout-sample | rates`"; this plan was told to build `croesus import undo`, and also needs `account add` and `review`, which the roadmap line omits. Design 9.7 allows only "import, backup, restore, recover, rotate and verify" on a real vault, so on a real vault `import` can work only once stage 3's app has created an account.
 9. **`just` only.** Section 1 says "`just` targets are the only way anything is run", while each step here needs to run one test file; the steps use `cargo test --locked` filters for that and `just` for everything else. If that is not acceptable, add a `just test-one <args>` target in task 2.1.
-10. **`serde_json`** is needed and is not in section 4's table; **`quick-xml`** is in the table but this stage does not use it.
-11. **Stage 1's pinned database version.** Roadmap 1.11 has "the database version pinned by a test"; tasks 2.2, 2.9a and 2.11a each raise it and must update that test.
-12. **Module name `time`.** Roadmap 2.1 names the file `time.rs`, which gives the crate a module with the same name as the `time` library; inside the crate the library must then be written `::time` wherever the module is in scope.
+10. **Section 4's library table.** 2026-12-17: `serde_json` came with stage 1 and is in the table; `quick-xml` is in the table but this stage does not use it; the table names `toml` 0.9.8 while `Cargo.lock` already holds 1.2.3, which this plan takes, so task 2.1 corrects the row.
+11. **Stage 1's pinned database version.** 2026-12-17: the pin is `number_of_upgrade_files_is_pinned` in `crates/core/tests/vault_versions.rs` (`database_versions_are_pinned` beside it pins SQLCipher and SQLite); tasks 2.2, 2.9a and 2.11a raise it to 2, 3 and 4. Stage 1's migration tests count `MIGRATIONS.len()` and number their test file past the last, so they need no change; `fixtures/vault-v1` is the only database on which the real upgrade files run over data, and task 2.2 tests it, snapshot included.
+12. **Module name `time`.** Roadmap 2.1 names the file `time.rs`, which gives the crate a module with the same name as the `time` library; inside the crate the library must then be written `::time` wherever the module is in scope (stage 1's `settings.rs` and `vault/` write `use time::…` in their own modules, where the local module is not in scope, and are unaffected).
+13. **A real-size file and the layout sample.** 2026-12-17: design 9.9 asks for "the same layout, every value regenerated". Regenerating a whole 2,000-line export against every 4-character window of every line cannot be done reliably, and the builder needs the layout, not the bulk; a sample keeps the first 220 and last 10 lines (200 records) and its record says how many it left out (decision 23).
 
 ## Self-review
 
 | Requirement (design section) | Task |
 |---|---|
 | 9.6 export on demand: one CSV per kind of record and a Beancount journal; secrets, raw service responses and logs never exported | 2.13 |
-| 9.6 bundle encrypted by default in a standard open container; plain needs an explicit choice and the passphrase | 2.13 (age; `PlainExportAcknowledged`; `&Reauth`) |
+| 9.6 bundle encrypted by default in a standard open container; plain needs an explicit choice and the passphrase | 2.13 (age; `PlainExportAcknowledged`; a `&Reauth` the export checks itself) |
 | 9.6 warning text, save dialog opened by the core, synced-folder warning; backups | not covered here: stage 3, task 3.12 (backup core: stage 1, task 1.8) |
-| 9.7 real vault: only import (of this stage's commands); nothing printed unless asked | 2.15 (`gate.rs`, `--show-values`) |
+| 9.7 real vault: only import (of this stage's commands); nothing printed unless asked | 2.15 (`Action::InventedOnly` in stage 1's rules, `stage_2_commands_refuse_a_real_vault_and_change_nothing`; `--show-values`) |
 | 9.7 passphrase from a prompt only; cannot run while the app has the vault open | not covered here: stage 1, tasks 1.6 and 1.10 (reused unchanged) |
 | 9.7 networking off unless enabled | nothing in this stage opens a connection; the network module is stage 3, task 3.10 |
-| 9.9 layout sample: same layout, every value regenerated, side-by-side preview before saving | 2.14, 2.15 |
+| 9.9 layout sample: same layout, every value regenerated, side-by-side preview before saving | 2.14 (other scripts, OFX identifiers, real-size files), 2.15 |
 | 9.9 safe diagnostic: stage, profile, type and shape of each field, no values | 2.14; the "copy" button is stage 3, task 3.6 |
 | 9.9 credit-report layout description | not covered here: stage 8, task 8.2 |
 | 9.9 every fixture reproducible by the generator or listed by the layout-sample tool | 2.3; 2.15 (the record line) |
@@ -1547,11 +1658,12 @@ Each line can be copied into `docs/decisions/` as a dated note (stage 2, task sh
 | 12 whole numbers of the smallest unit with a currency code; no floating point | 2.1, 2.11a |
 | 12 institutions, accounts, transactions, splits, minimal categories, exchange rates, import batches, raw records, import profiles | 2.2, 2.9a, 2.11a, 2.4; connections are stage 4, task 4.2; payees, aliases, rules and the full category list are stage 3, task 3.5; items are stage 7 |
 | 12 one currency per account; every transaction has a split; original never altered; every import undoable | 2.2, 2.9b, 2.11b |
+| roadmap 2.2: the invariant check after every import and inside `vault verify` | 2.2 (`ledger::verify`), 2.9a, 2.15 |
 | 14 unit tests for parsers and matching; one sample file per layout and format; malformed input for file readers | 2.1, 2.3 to 2.8 |
 | 14 no plaintext on disk: marker search | 2.15 (import cycle); the full cycle with viewing is stage 3, task 3.11 |
 | 14 storage, network, connector, interface, Mac and hands-on tests | not covered here: stages 1, 3 and 4, as `docs/plan.md` section 9 lists |
 
 - Forbidden phrases found: none.
-- Names checked against `docs/plan.md` section 5: `Currency { Usd, Eur }` with `code()`, `Money { minor, currency }`, `time::Date` stored as `YYYY-MM-DD`, UTC instants as RFC 3339 text, `AccountId(i64)`-style ids, `VaultSession::conn()`, `conn_mut()`, `reauth()`, `Reauth`, `Passphrase::new`, `vault::create` and `vault::unlock`, `Error::code()`, `log::record(conn, LogCode, &[i64])`, migrations `0002` to `0004` after stage 1's `0001`, `CANARY-` markers, `just fixtures`, `just fixtures-check`, `just ci`. One addition to section 5.2 (`just bean-check`) and two to 5.4 (task 2.13) are made in their tasks.
-- Each Review Focus test is present in its task: item 1 in 2.4 (six tests), item 2 in 2.8 (three), 2.9a (two) and 2.9b (one), item 3 in 2.1 (six) and 2.6 (one), item 4 in 2.8, item 5 in 2.14 (two).
-- Line count: 1,557. That is over the 600 to 1,100 aimed for. About 580 lines are test code, 185 are signatures and 160 are exact file contents (three table files, the profile form, the fixture layouts, one `just` target); no step holds a function body. If the plan must shrink, the tests that the Review Focus does not name are the part to cut.
+- Names checked against `docs/plan.md` section 5: `Currency { Usd, Eur }` with `code()`, `Money { minor, currency }`, `time::Date` stored as `YYYY-MM-DD`, UTC instants as RFC 3339 text, `AccountId(i64)`-style ids, `VaultSession::conn()`, `conn_mut()`, `reauth()`, `Reauth`, `Passphrase::new`, `vault::create` and `vault::unlock`, `Error::code()`, `log::record(conn, LogCode, &[i64])`, migrations `0002` to `0004` after stage 1's `0001`, `CANARY-` markers, `just fixtures`, `just fixtures-check`, `just ci`. 2026-12-17: every name, signature, error code and test name this plan takes from stages 0 and 1 was checked again against their code (`crates/core/src/{error,log,settings}.rs`, `crates/core/src/vault/`, `crates/core/tests/`, `crates/cli/src/`, `crates/cli/tests/`, `crates/fixturegen/src/`), and the library versions against `Cargo.lock` and crates.io. One addition to section 5.2 (`just bean-check`) and four to 5.4 (task 2.13) are made in their tasks.
+- Each Review Focus test is present in its task: item 1 in 2.4 (six tests), item 2 in 2.8 (three), 2.9a (two) and 2.9b (one), item 3 in 2.1 (six) and 2.6 (one), item 4 in 2.8, item 5 in 2.14 (four), item 6 in 2.15 (one).
+- Line count: 1,557 when written; about 1,670 after the 2026-12-17 revision, the difference being the tests its review asked for. That is over the 600 to 1,100 aimed for. About 580 lines are test code, 185 are signatures and 160 are exact file contents (three table files, the profile form, the fixture layouts, one `just` target); no step holds a function body. If the plan must shrink, the tests that the Review Focus does not name are the part to cut.
