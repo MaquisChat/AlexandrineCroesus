@@ -1404,3 +1404,26 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   New test `moving_a_secret_copies_no_key_byte` in `secret.rs` (the type is
   one address wide; moving a key and a recovery key into a box keeps the
   address of their bytes); it failed before with `left: 32, right: 8`.
+- 2026-12-17, stage 1 security review, findings F13 and F20 (item 12;
+  major): a swap or a repair cut short between two renames (only
+  `<root>.old`, with `<root>.rotating` or an empty root or nothing beside
+  it) left an intact vault that every command but `restore` answered with
+  `vault.not_found`, because `checked_paths` stopped at `vault::peek` of the
+  root before the core's unlock, whose repair moves the vault back, was
+  reached. The line above for task 1.10 said this would last until "a
+  program that unlocks through the core repairs it"; in stage 1 `croesus`
+  is the only such program, and plan item 12 asks that `croesus vault
+  verify` pass after an abrupt stop. Now, when `peek` of the root says
+  `vault.not_found` and `peek` of `<root>.old` reads a header, the rules for
+  that vault alone decide and the command goes on to the core, which
+  repairs before it tries the secret. `test-recovery` still answers
+  `vault.not_found` there: `test_recovery_key` takes no lock and repairs
+  nothing, and any other command puts the vault back first. New test
+  `a_vault_left_in_dir_old_is_put_back_by_the_next_command` in
+  `vault_cli.rs` (debug builds only: it arms `swap.old_renamed` in a
+  rotation through the core; then an empty root beside `.old`, and `.old`
+  alone with `backup` and `rotate`); it failed before with
+  `error: vault.not_found`. `rules_hold_for_a_vault_left_beside_by_an_interrupted_swap`
+  now expects `verify` and `rotate` there to be refused by the rules for the
+  real vault in `.old` (`cli.passphrase_stdin_real_vault`) instead of
+  `vault.not_found`.

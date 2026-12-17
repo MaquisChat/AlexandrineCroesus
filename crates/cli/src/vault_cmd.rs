@@ -359,11 +359,18 @@ fn check_left_by_a_swap(
 }
 
 /// The paths of `--dir`, as typed, once the rules for `action` allow the kind the header there
-/// states (`vault::peek`; its error when it reads none) and the kind of a vault an interrupted
-/// swap left in `<root>.old`.
+/// states (`vault::peek`) and the kind of a vault an interrupted swap left in `<root>.old`.
+/// When the root holds no vault but `<root>.old` does (a swap or its repair cut short between
+/// two renames), the rules for that vault decide alone and the command goes on: the core's
+/// unlock moves the vault back before it tries the secret (security review, findings F13 and
+/// F20). Otherwise `vault::peek`'s error is returned when it reads no vault.
 fn checked_paths(common: &Common, action: Action) -> Result<VaultPaths, CliError> {
     let paths = VaultPaths::new(&common.dir);
-    check_rules(action, vault::peek(&paths)?.kind, common.passphrase_stdin)?;
+    match vault::peek(&paths) {
+        Ok(found) => check_rules(action, found.kind, common.passphrase_stdin)?,
+        Err(Error::NotFound) if vault::peek(&left_by_a_swap(&paths)).is_ok() => {}
+        Err(e) => return Err(e.into()),
+    }
     check_left_by_a_swap(&paths, action, common.passphrase_stdin)?;
     Ok(paths)
 }

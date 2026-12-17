@@ -278,12 +278,10 @@ fn rules_hold_for_a_vault_left_beside_by_an_interrupted_swap() {
         "--from",
         s(&invented),
     ]);
-    // The other commands read no secret: the root holds no vault (note 0010).
-    let r = run(
-        &["vault", "verify", "--passphrase-stdin", "--dir", s(&v)],
-        &[P1],
-    );
-    assert_eq!((r.code, r.err.trim()), (1, "error: vault.not_found"));
+    // The other commands take the rules from the vault in v.old too, whose repair they would
+    // start (security review, findings F13 and F20).
+    refused(&["vault", "verify", "--dir", s(&v)]);
+    refused(&["vault", "rotate", "--dir", s(&v)]);
     assert!(!v.exists());
     assert!(v_old.join("vault.json").exists());
 
@@ -324,6 +322,70 @@ fn rules_hold_for_a_vault_left_beside_by_an_interrupted_swap() {
     assert!(x.join("COMPLETE").exists());
     assert!(x_old.join("vault.json").exists());
     assert!(!to.exists());
+}
+
+/// Every command that unlocks finishes the repair of a swap cut short between its two renames,
+/// or of a repair cut short itself, where the vault is whole in `<dir>.old` and the root holds
+/// none: the core's unlock moves it back before it tries the passphrase (security review,
+/// findings F13 and F20; before, each answered `vault.not_found`).
+#[cfg(debug_assertions)]
+#[test]
+fn a_vault_left_in_dir_old_is_put_back_by_the_next_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let verify = |dir: &Path| {
+        let r = run(
+            &["vault", "verify", "--passphrase-stdin", "--dir", s(dir)],
+            &[P1],
+        );
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{}", dir.display());
+        assert_eq!(after(&r.out, "key generation: "), "1");
+        for gone in [".old", ".rotating", ".trash"] {
+            let mut sibling = dir.as_os_str().to_owned();
+            sibling.push(gone);
+            assert!(!Path::new(&sibling).exists(), "{gone}");
+        }
+    };
+
+    // A rotation stopped after the root was renamed to v.old: no root, the rotated vault in
+    // v.rotating.
+    let v = tmp.path().join("v");
+    new_vault(&v);
+    {
+        let _starting = no_program_starting();
+        let now = OffsetDateTime::now_utc();
+        let session = vault::unlock_at(&VaultPaths::new(&v), &Passphrase::new(P1), now).unwrap();
+        vault::fault::arm("swap.old_renamed");
+        let failed = vault::rotate::rotate(session, &Passphrase::new(P1), now).unwrap_err();
+        assert_eq!(failed.error.code(), "test.injected_fault");
+    }
+    assert!(!v.exists());
+    assert!(tmp.path().join("v.old").join("vault.json").exists());
+    assert!(tmp.path().join("v.rotating").join("COMPLETE").exists());
+    verify(&v);
+
+    // A roll-back stopped after it emptied the root: an empty root beside w.old.
+    let w = tmp.path().join("w");
+    new_vault(&w);
+    fs::rename(&w, tmp.path().join("w.old")).unwrap();
+    fs::create_dir(&w).unwrap();
+    verify(&w);
+
+    // Stopped after that: w.old alone. `backup` and `rotate` finish the repair as well.
+    for (dir, args) in [("x", vec!["backup", "--to", "bx"]), ("y", vec!["rotate"])] {
+        let dir = tmp.path().join(dir);
+        new_vault(&dir);
+        let mut old = dir.as_os_str().to_owned();
+        old.push(".old");
+        fs::rename(&dir, &old).unwrap();
+        let to = tmp.path().join("bx");
+        let mut full = vec!["vault"];
+        full.extend(args.iter().map(|a| if *a == "bx" { s(&to) } else { a }));
+        full.extend(["--passphrase-stdin", "--dir", s(&dir)]);
+        let r = run(&full, &[P1]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{full:?}");
+        assert!(dir.join("vault.json").exists());
+        assert!(!Path::new(&old).exists());
+    }
 }
 
 #[test]

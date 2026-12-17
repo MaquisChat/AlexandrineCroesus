@@ -1547,7 +1547,9 @@ exit status: 0 on success; 1 with "error: <the CliError's Display>" on standard 
 rules checked in this order before any secret is read or anything is changed (kind comes from vault::peek; for restore from backup::describe_backup,
   and the rules are checked again for the vault at --dir when vault::peek reads one there: the same secret opens both; every command but create
   checks them once more for the vault in <dir>.old when vault::peek reads one there: a swap cut short leaves the vault it was replacing there,
-  and the core's repair moves it back before an unlock or a restore tries the secret, added by the review of tasks 1.10 to 1.11b):
+  and the core's repair moves it back before an unlock or a restore tries the secret, added by the review of tasks 1.10 to 1.11b; when the root
+  holds no vault but <dir>.old does, the rules for that vault alone decide and the command goes on, so that its unlock finishes the repair, added by
+  the security review, findings F13 and F20):
   1 --passphrase-stdin with a vault that is not invented, or create --passphrase-stdin without --invented    -> "cli.passphrase_stdin_real_vault"
   2 create (not --invented), recover, rotate or restore --recovery-key on a real vault while standard output is not a terminal,
     or recover or restore --recovery-key on a real vault while standard input is not a terminal              -> "cli.recovery_key_needs_terminal"
@@ -1580,10 +1582,15 @@ mod common; use common::{run, run_with, P1, P2};
 // build tried the line from standard input on the real vault.
 #[test] fn rules_hold_for_a_vault_left_beside_by_an_interrupted_swap() { /* each run with --passphrase-stdin and the lines [P1, P2] must give exit status 1,
        "error: cli.passphrase_stdin_real_vault" and nothing on standard output. (1) An invented vault v, a backup of it, its header made real, v renamed to
-       v.old: restore --dir v --from <that backup>, with and without --recovery-key; verify --dir v gives "error: vault.not_found" (note 0010); v is
-       absent and v.old/vault.json present afterwards. (2) An invented vault x holding the file COMPLETE, and a second vault with the real header renamed
+       v.old: restore --dir v --from <that backup>, with and without --recovery-key, verify --dir v and rotate --dir v (security review, F13 and F20);
+       v is absent and v.old/vault.json present afterwards. (2) An invented vault x holding the file COMPLETE, and a second vault with the real header renamed
        to x.old: verify, change-passphrase, recover, test-recovery, rotate, backup --to <new folder>, restore --from <the backup of (1)> with and without
        --recovery-key; x/vault.json unchanged, x/COMPLETE and x.old/vault.json present, the backup folder absent afterwards */ }
+// Added by the security review (findings F13 and F20); debug builds only, as it arms a failure point in the test process.
+#[test] fn a_vault_left_in_dir_old_is_put_back_by_the_next_command() { /* verify --passphrase-stdin [P1] gives exit 0, "key generation: 1" and leaves no
+       .old, .rotating or .trash: (1) after a rotation through the core with "swap.old_renamed" armed (no v, v.old, v.rotating with COMPLETE); (2) w
+       renamed to w.old and an empty w made; then (3) x renamed to x.old: backup --to <new folder> exits 0, and y renamed to y.old: rotate exits 0,
+       each leaving the root holding vault.json and no .old */ }
 #[test] fn change_passphrase_prints_the_warning() { /* lines [P1, P2]: output holds EARLIER_COPIES_WARNING; verify with P2 is ok, with P1 fails */ }
 #[test] fn recover_then_old_passphrase_fails() { /* lines [key, P2]: a new 77-character key is printed and no "passphrase: " line; verify with P1 fails;
        test-recovery with the old key gives "error: vault.wrong_recovery_key" */ }
