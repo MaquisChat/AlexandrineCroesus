@@ -4,9 +4,12 @@ A single-user Mac app for one person's money in the United States and France.
 Everything is stored encrypted on the owner's own machine.
 
 **Status:** stage 0 (foundations) is built: the checks run on every push, and
-an empty app window builds and opens on GitHub's Mac machines. It is waiting
-for the owner to open that build on their own Mac. Nothing holds money yet.
-`docs/progress.md` has the latest.
+an empty app window builds and opens on GitHub's Mac machines. A downloaded
+build would not open on the owner's Mac, so the owner builds the app on that
+Mac instead ([docs/build-on-my-mac.md](docs/build-on-my-mac.md)); stage 0
+closes when that build opens. Stage 1 (the encrypted vault) is built and in
+its security review. Nothing holds money yet. `docs/progress.md` has the
+latest.
 
 ## Where to start
 
@@ -18,6 +21,7 @@ for the owner to open that build on their own Mac. Nothing holds money yet.
 | docs/plans/ | Step-by-step plans for stages 0 to 2; later stages get theirs before their code |
 | [docs/progress.md](docs/progress.md) | The log of what was done and what is next |
 | [docs/handoff-prompt.md](docs/handoff-prompt.md) | The message to paste into a coding tool to start or continue the build |
+| [docs/build-on-my-mac.md](docs/build-on-my-mac.md) | The owner's steps to build and install the app on their own Mac |
 | [docs/owner-answers.md](docs/owner-answers.md) | Questions only the owner can answer |
 | [docs/decisions/](docs/decisions/) | Dated notes on choices made along the way |
 | [docs/research/](docs/research/) | The research the design rests on, with confidence marks |

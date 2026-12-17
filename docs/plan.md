@@ -267,6 +267,7 @@ It may not change one without a decision note and a matching edit here.
 | `just build` | Builds the interface bundle and the command-line tool |
 | `just build-app` | Builds the window app for the current machine |
 | `just smoke-app` | Starts the built app on a virtual display for ten seconds and checks that the bundled page loaded (Linux) |
+| `just mac-app` | On a Mac: prepares the machine (`scripts/setup-mac.sh`), builds the app and leaves it in `/Users/Shared/Croesus.app` for the owner to copy into Applications (`docs/build-on-my-mac.md`) |
 | `just dev` | Runs the app in development mode against a fresh invented vault |
 | `just e2e` | Browser tests against the test server (stage 3) |
 | `just ci` | `lint`, `test`, `guards`, `audit`, `fixtures-check`: what runs on every push |
@@ -463,10 +464,11 @@ an empty app opens on the owner's Mac.
   Files: `.github/workflows/ci.yml`, a decision note recording each pinned action revision.
   Proves it: a push runs `just ci` on Linux and it passes.
   Done when: the workflow has read-only access and every action is pinned to a full revision.
-- [ ] **0.8 Mac build of the bare app. [owner]**
+- [x] **0.8 Mac build of the bare app. [owner]**
   Files: `.github/workflows/mac-build.yml`.
   Proves it: a run started by hand builds the app, runs `scripts/setup-mac.sh`, and publishes the app with its checksum.
   Done when: the owner has downloaded it, approved it in macOS settings and seen the empty window (check 3), and the result is in the progress log. If it will not open, record the choice between the two fallbacks in check 3.
+  Result (2026-12-17, note 0009): the download did not open and no "Open Anyway" button appeared; the owner chose to build on their own Mac (`docs/build-on-my-mac.md`, `just mac-app`). Task 0.9 closes the stage once the owner reports that their own build opened.
 - [ ] **0.9 Close the stage.** Tick boxes, update `README.md` status, write the progress entry including how long the stage took, so the owner can judge the rest.
 
 ---
