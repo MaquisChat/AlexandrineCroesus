@@ -1367,3 +1367,23 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
 - 2026-12-16, review of tasks 1.10 to 1.11b: no vault code and no
   dependency changed; only `crates/cli` and the documents. Clippy is clean
   with and without test targets.
+- 2026-12-17, the second Mac run of task 1.11b (run 49937831987, commit
+  f4d351b): `stdin_passphrase_is_refused_for_a_real_vault` failed once with
+  `InUse` when `backup_of` unlocked a vault that `new_vault` had just
+  locked. The first Mac run had passed it. The same failure appeared on
+  Linux in 20 of 25 runs of `vault_cli` with 32 test threads, in several
+  tests. Cause: while one test thread starts a program, the new process
+  holds a copy of every open file of the test process until the program
+  has started (Rust opens files close-on-exec, so the copy goes then). A
+  vault lock that another test thread closes in that moment stays held by
+  the copy, and an unlock right after it gets `vault.in_use`. The vault
+  code is right: the lock is still held, only by a moment's copy. The
+  tests now share a guard, `common::no_program_starting`. `run_with` holds
+  it while it starts `croesus`, and `new_vault`, `backup_of` and the two
+  tests that open a vault in the test process hold it around that work.
+  With the guard: 0 failures in 25 runs at 32 threads, and 0 in 10 runs of
+  `vault_leak` and the generator's tests at 16. The core starts no
+  programs (the network guard refuses it outside `crates/core/src/net/`),
+  so a real vault does not meet this. For stage 3: if the app ever starts
+  another program from its own process while it locks a vault, unlocking
+  again at once can give `vault.in_use` for a moment.

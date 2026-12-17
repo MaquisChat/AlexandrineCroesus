@@ -3,7 +3,7 @@
 //! `"kind": "real"`: nothing opens it any more, but the rules are checked before anything is.
 
 mod common;
-use common::{P1, P2, run, run_with};
+use common::{P1, P2, no_program_starting, run, run_with};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ fn s(path: &Path) -> &str {
 /// An invented vault at `dir`, made through the core at the hashing floor (the binary
 /// calibrates, which is slower); its recovery key.
 fn new_vault(dir: &Path) -> String {
+    let _starting = no_program_starting();
     let (session, key) = vault::create_at(
         &VaultPaths::new(dir),
         &Passphrase::new(P1),
@@ -36,6 +37,7 @@ fn new_vault(dir: &Path) -> String {
 /// A backup of the vault at `dir` (passphrase `P1`) written through the core into `dest`; its
 /// folder.
 fn backup_of(dir: &Path, dest: &Path) -> PathBuf {
+    let _starting = no_program_starting();
     let now = OffsetDateTime::now_utc();
     let session = vault::unlock_at(&VaultPaths::new(dir), &Passphrase::new(P1), now).unwrap();
     let info = backup::create(&session, dest, now).unwrap();
@@ -701,12 +703,15 @@ fn second_process_gets_in_use() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("v");
     new_vault(&dir);
-    let held = vault::unlock_at(
-        &VaultPaths::new(&dir),
-        &Passphrase::new(P1),
-        OffsetDateTime::now_utc(),
-    )
-    .unwrap();
+    let held = {
+        let _starting = no_program_starting();
+        vault::unlock_at(
+            &VaultPaths::new(&dir),
+            &Passphrase::new(P1),
+            OffsetDateTime::now_utc(),
+        )
+        .unwrap()
+    };
     let stale = dir.join("vault.json.new");
     fs::write(&stale, b"left by the holder").unwrap();
     let v = run(
@@ -715,6 +720,7 @@ fn second_process_gets_in_use() {
     );
     assert_eq!((v.code, v.err.trim()), (1, "error: vault.in_use"));
     assert_eq!(fs::read(&stale).unwrap(), b"left by the holder");
+    let _starting = no_program_starting();
     held.lock();
 }
 
@@ -726,6 +732,7 @@ fn output_never_contains_a_marker_or_a_typed_passphrase() {
     let d = s(&dir);
     let b = tmp.path().join("b");
     let now = OffsetDateTime::now_utc();
+    let starting = no_program_starting();
     let (session, _) = vault::create_at(
         &VaultPaths::new(&dir),
         &Passphrase::new(P1),
@@ -746,6 +753,7 @@ fn output_never_contains_a_marker_or_a_typed_passphrase() {
         .put(format!("invented receipt {MARKER}").as_bytes(), now)
         .unwrap();
     session.lock();
+    drop(starting);
 
     let runs = [
         run(
