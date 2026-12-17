@@ -2,8 +2,11 @@
 //! It has no dependency on the window toolkit.
 
 pub mod error;
+pub mod import;
 pub mod log;
+pub mod money;
 pub mod settings;
+pub mod time;
 pub mod vault;
 
 /// The version and commit a build came from. The app and the command-line tool show it.

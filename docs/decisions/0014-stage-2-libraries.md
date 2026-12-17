@@ -1,0 +1,140 @@
+# 0014 — Stage 2 libraries, and stage 2's changes to the vault module
+
+- **Date:** 2026-12-17
+- **Stage and task:** 2.1; tasks 2.2, 2.9a, 2.11a and 2.14 add a dated line
+  when they change the vault module
+- **Status:** decided
+
+## What was decided
+
+- **2026-12-17, task 2.1. Four libraries are adopted for the import and
+  export code, in `croesus-core` only**: `csv` 1.4.0, `encoding_rs` 0.8.44,
+  `toml` 1.2.3 (no default features; features `parse` and `serde`) and `tar`
+  0.4.46 (no default features). Versions live in `[workspace.dependencies]`,
+  as in stage 1 (note 0011). `quick-xml` is not adopted in this stage: the
+  OFX reader is written in the core (stage 2 plan, decision 25).
+- **2026-12-17, task 2.1. `toml` is 1.2.3, not 0.9.8** as `docs/plan.md`
+  section 4 had it: 1.2.3 is the version `Cargo.lock` already held (under
+  `tauri`'s build tools), so the core adds no second copy. Section 4's row is
+  corrected.
+- **2026-12-17, task 2.1. `tar` stays at 0.4.46**, not 0.4.47
+  (2026-12-14T18:30:50Z, too young before 2026-12-28): the advisory database
+  holds no advisory that 0.4.47 fixes, so there is no security exception.
+- **2026-12-17, task 2.1. The stage plan's expected failure text is
+  corrected** (task 2.1, step 3): Rust 1.97 reports a test that builds
+  `Money { … }` or `NumberFormat { … }` with braces as `cannot find struct,
+  variant or union type`, not `cannot find type`; the other names fail as the
+  plan said (`cannot find function`, `cannot find type`).
+- **2026-12-17, task 2.1. `Money` also derives `Copy`, `PartialEq` and
+  `Eq`**: its methods take `self` by value and both fields are `Copy`; later
+  tasks compare amounts. Two tests were added beside the plan's
+  (`currency_codes_round_trip`, `text_forms_names_and_day_counts`: the text
+  forms, the nine format names in order, and six fraction digits for an
+  instant).
+- **2026-12-17, task 2.1. A minus in front of a currency mark (`-$12.34`)
+  goes to review** as `amount.malformed`: the plan's rule 2 looks for a mark
+  only at the two ends of the cell, and rule 3 then leaves `$12.34`. It is
+  read as the rules say, not guessed; if a layout sample shows such cells, a
+  profile field adds the reading (as the plan's decision 2 says for a leading
+  `+`).
+
+## Crates
+
+Publication times as the crates.io index gave them on 2026-12-17
+(`just lock-report`).
+
+| Crate | Exact version | Published | Licence | Why |
+|---|---|---|---|---|
+| `csv` | 1.4.0 | 2025-10-17T13:56:07Z | Unlicense/MIT | Reading bank CSV files (task 2.4); writing the export's CSV files (task 2.13) |
+| `encoding_rs` | 0.8.44 | 2026-10-30T14:56:20Z | (Apache-2.0 OR MIT) AND BSD-3-Clause | Decoding Windows-1252 bank files (task 2.4) |
+| `toml` (no default features; `parse`, `serde`) | 1.2.3+spec-1.1.0 | 2026-11-25T01:44:12Z | MIT OR Apache-2.0 | Reading import profiles (task 2.4); already in the lock |
+| `tar` (no default features) | 0.4.46 | 2026-05-18T19:12:11Z | MIT OR Apache-2.0 | The export bundle (task 2.13) |
+
+## Why
+
+Design 10.3 marks `csv` and `encoding_rs` "not verified": the builder
+confirms each is maintained before adopting it. What was read on
+2026-12-17, for all four:
+
+- **crates.io** (the crate's record, `https://crates.io/api/v1/crates/<name>`):
+  `csv`'s newest release is 1.4.0 (2025-10-17); `encoding_rs`'s 0.8.44
+  (2026-10-30, after 0.8.43 the same day and 0.8.42 on 2026-09-24); `toml`'s
+  1.2.3 (2026-11-25, after 1.2.2 on 2026-11-21); `tar`'s 0.4.47
+  (2026-12-14, too young), then 0.4.46. None of the locked versions is
+  yanked.
+- **The repository on github.com**, through `git` (the address crates.io
+  gives: `BurntSushi/rust-csv`, `hsivonen/encoding_rs`, `toml-rs/toml`,
+  `composefs/tar-rs`): each holds the tag of the locked release (`1.4.0`,
+  `v0.8.44`, `toml-v1.2.3`, `0.4.46`), and the last commit on its default
+  branch is recent: 2026-08-04, 2026-11-18, 2026-12-16 and 2026-12-11. `tar`
+  moved from its first author's account to the `composefs` organisation;
+  crates.io names the new place. Whether a repository is marked archived is
+  shown only on its web page and in GitHub's interface for programs, and both
+  answered "access to this repository is not enabled for this session" for
+  all four, so the archived mark itself was not read; a branch with commits
+  this autumn and a release since May is what was checked instead.
+- **Advisories** (the RustSec database as `cargo audit` fetched it,
+  last commit 2026-12-16): none for `csv`, `csv-core`, `encoding_rs`, `toml`
+  or any package below them. `tar` has four, all fixed before the locked
+  version: RUSTSEC-2018-0002 (from 0.4.16), RUSTSEC-2021-0080 (from 0.4.36),
+  RUSTSEC-2026-0067 and RUSTSEC-2026-0068 (from 0.4.45).
+
+`tar` loses its default feature `xattr`: the export writes plain files
+with fixed modes and times (task 2.13) and needs no extended attributes.
+`toml` loses `std` and `display`: profiles are read, never written by the
+library (an owner-made mapping is stored as the text that was read, task
+2.9a).
+
+## Task 2.1: what the lock gained
+
+`Cargo.lock` went from 540 packages to 549 (9 new; none removed or moved),
+exactly the nine the stage plan foresaw. `cargo fetch` chose nothing younger
+than 14 days: `just guards` printed no `try:` line and no version was moved
+back. `just audit` ended `advisories ok, bans ok, licenses ok, sources ok`;
+`cargo audit` found no vulnerability and printed the same two warnings as in
+stage 1 (`basic-toml` 0.1.10, RUSTSEC-2026-0374; `chrono` 0.4.45,
+RUSTSEC-2026-0543; both unmaintained, neither under the new crates), not
+silenced. No licence was added to `deny.toml`.
+
+| Package | Version | Published | Licence |
+|---|---|---|---|
+| core_detect | 1.0.0 | 2021-05-09 | MIT/Apache-2.0 |
+| csv | 1.4.0 | 2025-10-17 | Unlicense/MIT |
+| csv-core | 0.1.13 | 2025-10-17 | Unlicense/MIT |
+| encoding_rs | 0.8.44 | 2026-10-30 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
+| filetime | 0.2.30 | 2026-11-16 | MIT/Apache-2.0 |
+| multiversion_no_op | 1.0.0 | 2026-07-30 | Apache-2.0 OR MIT |
+| ryu | 1.0.23 | 2026-02-08 | Apache-2.0 OR BSL-1.0 |
+| simdutf8 | 0.1.5 | 2024-09-22 | MIT OR Apache-2.0 |
+| tar | 0.4.46 | 2026-05-18 | MIT OR Apache-2.0 |
+
+Already in the lock and now also used by the core: `toml` 1.2.3 with
+`toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`; `serde_core`,
+`itoa` and `memchr` (under `csv`); `cfg-if`, `scopeguard` and, at build
+time, `rustversion` (under `encoding_rs`); `libc` 0.2.191 (under `tar` and
+`filetime`). `core_detect` is in the Linux tree of the core but not in the
+Mac (`aarch64-apple-darwin`) tree.
+
+## Keys and network
+
+None of the four is used by the vault module, and none opens a connection;
+`just guards` passes (`check-net-boundary.sh` looks at the core's whole
+graph). The readers see bank files, which are the owner's data but not
+secrets; the export (task 2.13) hands `tar`'s output to `age`, which stage 1
+already uses. `filetime` sets file times when `tar` unpacks an archive; this stage only
+writes archives.
+
+## What else was considered
+
+- `quick-xml` (in section 4, looked up only): not adopted; the OFX reader is
+  a small tokenizer in the core (stage 2 plan, decision 25).
+- `toml` 0.9.8, as section 4 had it: a second copy beside the 1.2.3 already
+  locked.
+- `tar` 0.4.47: younger than 14 days and not a security fix.
+
+## What changes because of it
+
+The root `Cargo.toml` (four `[workspace.dependencies]` lines),
+`crates/core/Cargo.toml`, `Cargo.lock`, and the row of `docs/plan.md`
+section 4 (now two rows: the four crates locked, `quick-xml` still looked up
+only). The owner sees nothing.

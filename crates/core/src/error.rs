@@ -97,6 +97,19 @@ pub enum Error {
     BackupExists,
     #[error("backup.other_vault")]
     BackupOtherVault,
+    /// Arithmetic on amounts would leave the range of a 64-bit whole number.
+    #[error("money.overflow")]
+    AmountOverflow,
+    /// Two amounts in different currencies were combined.
+    #[error("money.currency_mismatch")]
+    CurrencyMismatch,
+    /// A currency code other than `USD` and `EUR`. No field: the code may come from a file.
+    #[error("money.unknown_currency")]
+    UnknownCurrency,
+    /// Date text that is not a real date in the form asked for. No field: the text may come
+    /// from a file.
+    #[error("time.invalid_date")]
+    InvalidDate,
     /// The operating system's randomness failed.
     #[error("system.random_unavailable")]
     Random,
@@ -149,6 +162,10 @@ impl Error {
             Error::BackupInvalid { .. } => "backup.invalid",
             Error::BackupExists => "backup.already_exists",
             Error::BackupOtherVault => "backup.other_vault",
+            Error::AmountOverflow => "money.overflow",
+            Error::CurrencyMismatch => "money.currency_mismatch",
+            Error::UnknownCurrency => "money.unknown_currency",
+            Error::InvalidDate => "time.invalid_date",
             Error::Random => "system.random_unavailable",
             Error::Database { .. } => "database.failed",
             Error::Io { .. } => "io.failed",
@@ -248,6 +265,10 @@ mod tests {
             Error::BackupInvalid { reason: "manifest" },
             Error::BackupExists,
             Error::BackupOtherVault,
+            Error::AmountOverflow,
+            Error::CurrencyMismatch,
+            Error::UnknownCurrency,
+            Error::InvalidDate,
             Error::Random,
             Error::Database { code: -1 },
             Error::Io {
@@ -263,7 +284,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 34);
+        assert_eq!(codes.len(), 38);
     }
 
     #[test]

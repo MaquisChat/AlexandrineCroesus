@@ -149,7 +149,7 @@ pub fn read_amount(cells: AmountCells<'_>, format: &NumberFormat, currency: Curr
 ```
 `DateFormat` names, in variant order: `DD/MM/YYYY`, `MM/DD/YYYY`, `DD.MM.YYYY`, `DD-MM-YYYY`, `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYYMMDD`, `DD/MM/YY`, `MM/DD/YY`. Errors: `AmountOverflow` (`money.overflow`), `CurrencyMismatch` (`money.currency_mismatch`), `UnknownCurrency` (`money.unknown_currency`), `InvalidDate` (`time.invalid_date`).
 
-- [ ] **Step 1: Add the stage's libraries (a check, not a test).** Before: `cargo tree --locked -p croesus-core --depth 1` lists `time`, `serde` and `serde_json` (stage 1) and none of `csv`, `encoding_rs`, `toml`, `tar`. Add these four to the root `Cargo.toml`'s `[workspace.dependencies]`, as stage 1 does, and `<name> = { workspace = true }` to `crates/core/Cargo.toml`; then run `cargo fetch` once without `--locked` and check that `git diff Cargo.lock` only adds packages (a scratch copy on 2026-12-17 added exactly nine: `core_detect`, `csv`, `csv-core`, `encoding_rs`, `filetime`, `multiversion_no_op`, `ryu`, `simdutf8`, `tar`; `cargo deny` found no advisory and no licence outside the list):
+- [x] **Step 1: Add the stage's libraries (a check, not a test).** Before: `cargo tree --locked -p croesus-core --depth 1` lists `time`, `serde` and `serde_json` (stage 1) and none of `csv`, `encoding_rs`, `toml`, `tar`. Add these four to the root `Cargo.toml`'s `[workspace.dependencies]`, as stage 1 does, and `<name> = { workspace = true }` to `crates/core/Cargo.toml`; then run `cargo fetch` once without `--locked` and check that `git diff Cargo.lock` only adds packages (a scratch copy on 2026-12-17 added exactly nine: `core_detect`, `csv`, `csv-core`, `encoding_rs`, `filetime`, `multiversion_no_op`, `ryu`, `simdutf8`, `tar`; `cargo deny` found no advisory and no licence outside the list):
 ```toml
 csv = "=1.4.0"
 encoding_rs = "=0.8.44"
@@ -157,7 +157,7 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "ser
 tar = { version = "=0.4.46", default-features = false }
 ```
 Read on crates.io on 2026-12-17: `csv` 1.4.0 published 2025-10-17, `encoding_rs` 0.8.44 2026-10-30, `toml` 1.2.3+spec-1.1.0 2026-11-25 (the version `Cargo.lock` already holds), `tar` 0.4.46 2026-05-18 (0.4.47, of 2026-12-14, is too young before 2026-12-28; the RustSec advisories on `tar` are fixed from 0.4.45). Design 10.3 marks `csv` and `encoding_rs` "not verified": for each of the four, read its page on crates.io and its repository on github.com again that day (last release, whether archived, any new advisory) and write what you found in the decision note. The same note gains one dated line each time a later task changes the vault module (the migrations in 2.2, 2.9a and 2.11a; the `random_array` re-export in 2.14). After: `just setup && just audit && just guards` pass and the `cargo tree` command lists all four.
-- [ ] **Step 2: Write the failing tests.**
+- [x] **Step 2: Write the failing tests.**
 ```rust
 // money.rs
 #[test] fn overflow_is_an_error_never_a_wrap() {
@@ -208,8 +208,8 @@ use AmountReading::{Minor, NeedsReview};
     assert_eq!(read_amount(AmountCells::Inverted("12.34"), &us(), Currency::Usd), Minor(-1234));   // a card's inverted column
 }
 ```
-- [ ] **Step 3: Run and see them fail.** With the modules declared in `lib.rs` and `import/mod.rs` and holding only these tests, `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers` does not compile: `cannot find function` (`parse_date`, `parse_amount`, …) and `cannot find type` (`Money`, …).
-- [ ] **Step 4: Implement the signatures above.** Dates: build with `time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)`, difference with `to_julian_day()`, split and check the digits by hand, not with `time`'s format descriptions (stage 1 turned on `formatting` and `parsing` for RFC 3339 only); with separators, day and month are one or two digits and the year exactly four (exactly two for the `YY` names, meaning 2000 plus that number); `YYYYMMDD` is exactly eight digits; surrounding white space is trimmed; anything else is `None`. Where the local module `time` is in scope, write the library as `::time`. `parse_amount` and `read_amount` apply these rules in this order and nothing else:
+- [x] **Step 3: Run and see them fail.** With the modules declared in `lib.rs` and `import/mod.rs` and holding only these tests, `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers` does not compile: `cannot find function` (`parse_date`, `parse_amount`, …), `cannot find type` (`Currency`, `DateFormat`, …) and, where a test builds `Money` or `NumberFormat` with braces, `cannot find struct, variant or union type` (Rust 1.97; corrected 2026-12-17, note 0014).
+- [x] **Step 4: Implement the signatures above.** Dates: build with `time::Date::from_calendar_date(year, time::Month::try_from(month)?, day)`, difference with `to_julian_day()`, split and check the digits by hand, not with `time`'s format descriptions (stage 1 turned on `formatting` and `parsing` for RFC 3339 only); with separators, day and month are one or two digits and the year exactly four (exactly two for the `YY` names, meaning 2000 plus that number); `YYYYMMDD` is exactly eight digits; surrounding white space is trimmed; anything else is `None`. Where the local module `time` is in scope, write the library as `::time`. `parse_amount` and `read_amount` apply these rules in this order and nothing else:
   1. Trim white space (including U+00A0 and U+202F) at both ends. Empty: `amount.empty`.
   2. A currency mark may stand at either end, with optional white space beside it: `$`, `US$`, `USD` for USD; `€`, `EUR` for EUR. The account's own is removed; the other currency's: `amount.other_currency`.
   3. Find the sign: a leading `-` (`LeadingMinus`), a leading U+2212 (`UnicodeMinus`), a trailing `-` (`TrailingMinus`), or surrounding `(` `)` (`Parentheses`). A style the format does not list, or two signs: `amount.sign_style`.
@@ -217,8 +217,8 @@ use AmountReading::{Minor, NeedsReview};
   5. The whole part is digits, or digit groups divided by one and the same mark from the format's grouping list, first group 1 to 3 digits, every later group exactly 3. Any other character: `amount.malformed`.
   6. Build the result with checked `i64` arithmetic; overflow: `amount.overflow`.
   7. `read_amount`: `Signed` is rules 1 to 6; `Inverted` is the same, negated; `DebitCredit` needs exactly one non-blank cell (`amount.both_columns`, `amount.empty`), which must carry no sign (`amount.sign_in_split_column`); a debit gives a negative amount, a credit a positive one.
-- [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers`
-- [ ] **Step 6: Commit.** `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add money, dates and profile-driven number reading"`
+- [x] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- money:: time:: import::numbers`
+- [x] **Step 6: Commit.** `git add Cargo.toml Cargo.lock crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add money, dates and profile-driven number reading"`
 
 ### Task 2.2: Ledger tables and rules
 **Files:**

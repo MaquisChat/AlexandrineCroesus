@@ -199,7 +199,8 @@ Nothing in this table has been run on a Mac yet.
 | `serde` / `thiserror` / `clap` / `rpassword` / `tempfile` | =1.0.228 (feature `derive`) / =2.0.21 / =4.6.10 (feature `derive`) / =7.5.5 / =3.27.0 | all before 2026-11-25 | `thiserror` locked 2026-12-16 (task 1.1a, note 0011); `serde` and `tempfile` (tests only) locked and ran 2026-12-16 (task 1.3b, note 0011); `clap` and `rpassword` locked and ran 2026-12-16 (task 1.10, note 0011): `croesus vault …`, with the error texts the stage 1 plan quotes; `rpassword` reads the hidden passphrase from `/dev/tty` on Unix and has no wiping feature (note 0010). `clap` brings `anstream`, `colorchoice` and the four `anstyle` packages, published 2026-12-02 from 19:20:24Z to 19:20:32Z: past 14 days only from 2026-12-16T19:20:32Z. |
 | `serde_json` | =1.0.157 | 2026-12-07 | Locked and ran 2026-12-16 (task 1.3b, note 0011): `vault.json`. Younger than 14 days: a security fix (RUSTSEC-2026-0649, -0650, -0659), excepted since note 0005; 1.0.154, the newest older version, is refused by `just audit` |
 | `time` | =0.3.55, features `formatting`, `parsing` | 2026-08-01 | Locked and ran 2026-12-16 (task 1.3b, note 0011): RFC 3339 times in the header; also `croesus-fixturegen` since task 1.11b, with `croesus-core` and (tests only) `tempfile` |
-| `csv` / `encoding_rs` / `quick-xml` / `toml` / `tar` | 1.4.0 / 0.8.44 / 0.42.0 / 0.9.8 / 0.4.46 | all before 2026-11-01 | Looked up only |
+| `csv` / `encoding_rs` / `toml` / `tar` | =1.4.0 / =0.8.44 / =1.2.3 (no default features; `parse`, `serde`) / =0.4.46 (no default features) | 2025-10-17 / 2026-10-30 / 2026-11-25 / 2026-05-18 | Locked 2026-12-17 (task 2.1, note 0014), in `croesus-core` only. `toml` is 1.2.3, the version the lock already held under `tauri`'s build tools, not 0.9.8 as first looked up. Do not take `tar` 0.4.47 (2026-12-14) before 2026-12-28. |
+| `quick-xml` | 0.42.0 | before 2026-11-01 | Looked up only; not used in stage 2 (the OFX reader is in-house, note 0014) |
 | `cargo-deny` / `cargo-audit` | 0.22.0 / 0.23.0 | 2026-11-19 / 2026-11-10 | Prebuilt Linux binaries downloaded from each project's GitHub releases; the advisory database is reachable |
 | `react`, `react-dom` | 19.3.1 | 2026-10-14 | Ran here |
 | `vite` / `@vitejs/plugin-react` | 8.4.0 / 6.3.0 | 2026-11-26 / 2026-11-09 | Ran here |
@@ -514,7 +515,7 @@ Step-by-step plan: `docs/plans/stage-2-ledger-import.md`. Design 11.1, 11.2, 11.
 Ends with: invented bank files in every format import cleanly and without duplicates.
 Before starting: check 1 (owner's banks and formats; fallback is the mapping route).
 
-- [ ] **2.1 Money, dates and number reading.** `money.rs`, `time.rs`, `import/numbers.rs`. Proves it: the cases in review focus 5.
+- [x] **2.1 Money, dates and number reading.** `money.rs`, `time.rs`, `import/numbers.rs`. Proves it: the cases in review focus 5.
 - [ ] **2.2 Ledger tables and rules.** `migrations/`, `ledger/`. Institutions, accounts, transactions, splits, a minimal category table. Proves it: the database itself refuses a changed original description; the ledger interface cannot write a transaction with no split or with splits that do not add up; an invariant check that runs after every import and inside `vault verify` finds none.
 - [ ] **2.3 Invented bank files.** `crates/fixturegen/`, `fixtures/bank/`. US and French CSV layouts, OFX in both forms, QFX, QIF; overlapping periods; identical twins. Proves it: `just fixtures-check`.
 - [ ] **2.4 CSV reader and profiles.** `import/csv.rs`, `import/profile.rs`, `import/detect.rs`, `data/import-profiles/`. Unknown layouts produce a mapping proposal, never a guess. Proves it: review focus 1.
