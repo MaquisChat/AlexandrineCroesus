@@ -69,7 +69,9 @@ commit carries it.
   sees them**, the log level and memory wiping are set before the key, and
   `cipher_use_hmac` is read back, not set. Reason: SQLite creates files
   readable by others; the first two settings must already hold when the key
-  arrives.
+  arrives. (Since the stage 1 security review, finding F9, `fast_kdf_iter`,
+  `cipher_hmac_salt_mask` and `cipher_hmac_pgno` are read back too, and
+  none of the four is recorded in the header; see the dated line for F9.)
 - **2026-12-16, task 1.6a. Staged swap with roll-back.** Create, restore and
   rotation build `<root>.rotating` and swap it in under a second lock,
   `<root>.swap.lock`; an interruption before the commit rename rolls back to
@@ -1845,3 +1847,29 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   header left at `FULL`): the new test failed (`database.synchronous`,
   left `"3"`, right `"2"`) and every other test passed. The code is
   unchanged.
+- 2026-12-17, stage 1 security review, finding F9 (item 6; minor): three
+  SQLCipher settings that shape each page's check were neither set, read
+  back nor recorded: `fast_kdf_iter` (2), `cipher_hmac_salt_mask`
+  (`3a`) and `cipher_hmac_pgno` (`le`). With a raw key SQLCipher still
+  derives the key of the page check from it, the file's salt XOR the mask,
+  with that many PBKDF2 rounds, and the page number enters the check in
+  that byte order (read in the bundled `sqlcipher.c` that day), so they
+  are part of the file's format. `db::open` now reads all three back
+  at every open, with `cipher_use_hmac` (1), and refuses any other value
+  with `database.failed code=-2`; `every_setting_reads_back` lists them.
+  They are not set: SQLCipher 4's format fixes them, setting each is
+  deprecated (SQLCipher answers with a note saying so), and the salt mask is
+  one value for the whole process. They are not recorded in the header:
+  the vault does not choose them, any other value would make every page
+  fail its check, and recording them would change the header's layout, its
+  known answers and the committed fixture for no gain in what a vault
+  opens with. So design 9.2's "every database encryption setting is set
+  explicitly and recorded in the header" holds for the settings the vault
+  chooses; these four are read back only. The stage plan lists this among
+  the problems found in the design (problem 20), for the owner. New test
+  `a_format_setting_left_to_the_library_is_read_back` (`db.rs`): a
+  connection given `cipher_hmac_pgno = be` or `fast_kdf_iter = 3` is
+  refused by `verify_settings`; it failed before (the first case passed
+  the check). The mask is not changed in a test, since it would change it
+  for every test running at the same time. The test of finding F8 names
+  the four as kept out of the header on purpose.

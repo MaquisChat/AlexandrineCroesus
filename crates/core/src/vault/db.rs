@@ -73,8 +73,13 @@ const AFTER_KEY: &str = "PRAGMA cipher_page_size = 4096; \
 /// The first read of the schema.
 const FIRST_READ: &str = "SELECT count(*) FROM sqlite_master;";
 
-/// Every setting as it reads back. `cipher_use_hmac` is read back, not set: SQLCipher 4 has
-/// it on by default, and reading it proves every page is checked.
+/// Every setting as it reads back. The last four `cipher_` settings are read back, not set:
+/// SQLCipher 4's format fixes them, and the header does not record them (note 0010).
+/// `cipher_use_hmac` on proves every page is checked; `fast_kdf_iter` and
+/// `cipher_hmac_salt_mask` shape how the key of that check is derived from the raw key, and
+/// `cipher_hmac_pgno` how the page number enters it (read back since the stage 1 security
+/// review, finding F9). Setting the last three is
+/// deprecated, and the salt mask is shared by the whole process.
 const TEXT_SETTINGS: &[(&str, &str)] = &[
     ("cipher_log_level", "NONE"),
     ("cipher_page_size", "4096"),
@@ -83,6 +88,9 @@ const TEXT_SETTINGS: &[(&str, &str)] = &[
     ("cipher_plaintext_header_size", "0"),
     ("cipher_memory_security", "1"),
     ("cipher_use_hmac", "1"),
+    ("fast_kdf_iter", "2"),
+    ("cipher_hmac_salt_mask", "3a"),
+    ("cipher_hmac_pgno", "le"),
     ("journal_mode", "delete"),
 ];
 const INTEGER_SETTINGS: &[(&str, i64)] = &[
@@ -515,6 +523,9 @@ mod tests {
                 text("cipher_plaintext_header_size"),
                 text("cipher_memory_security"),
                 text("cipher_use_hmac"),
+                text("fast_kdf_iter"),
+                text("cipher_hmac_salt_mask"),
+                text("cipher_hmac_pgno"),
                 text("journal_mode"),
             ],
             [
@@ -525,6 +536,9 @@ mod tests {
                 "0",
                 "1",
                 "1",
+                "2",
+                "3a",
+                "le",
                 "delete"
             ]
         );
@@ -545,6 +559,29 @@ mod tests {
                 code: SETTING_DIFFERS
             })
         ));
+    }
+
+    /// The settings SQLCipher 4's format fixes and `open` does not set are read back too: a
+    /// connection that numbers pages the other way in each page's check, or derives the key of
+    /// that check with another count, is refused (stage 1 security review, finding F9). The
+    /// third, `cipher_hmac_salt_mask`, is shared by the whole process, so it is not changed here.
+    #[test]
+    fn a_format_setting_left_to_the_library_is_read_back() {
+        for change in ["PRAGMA cipher_hmac_pgno = be", "PRAGMA fast_kdf_iter = 3"] {
+            let (_dir, conn) = fresh();
+            verify_settings(&conn).unwrap();
+            // Each answers with one row: SQLCipher's note that the setting is deprecated.
+            conn.query_row(change, [], |_| Ok(())).unwrap();
+            assert!(
+                matches!(
+                    verify_settings(&conn),
+                    Err(Error::Database {
+                        code: SETTING_DIFFERS
+                    })
+                ),
+                "{change}"
+            );
+        }
     }
 
     #[test]
@@ -796,9 +833,15 @@ mod tests {
     }
 
     /// Settings `open` reads back that the header does not record: the level of SQLCipher's
-    /// messages is not a property of the file, and `cipher_use_hmac` is fixed by SQLCipher 4's
-    /// format (note 0010).
-    const NOT_RECORDED: &[&str] = &["cipher_log_level", "cipher_use_hmac"];
+    /// messages is not a property of the file, and the other four are fixed by SQLCipher 4's
+    /// format (note 0010; stage 1 security review, finding F9).
+    const NOT_RECORDED: &[&str] = &[
+        "cipher_log_level",
+        "cipher_use_hmac",
+        "fast_kdf_iter",
+        "cipher_hmac_salt_mask",
+        "cipher_hmac_pgno",
+    ];
 
     /// Every field of a new vault's `database` block is what its database reads back, and every
     /// setting `open` reads back is in that block or in `NOT_RECORDED`. The header and `open`
