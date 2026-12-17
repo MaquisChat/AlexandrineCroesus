@@ -1427,3 +1427,26 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   now expects `verify` and `rotate` there to be refused by the rules for the
   real vault in `.old` (`cli.passphrase_stdin_real_vault`) instead of
   `vault.not_found`.
+- 2026-12-17, stage 1 security review, finding F14 (item 16; major): a
+  damaged database page gave "verified" backups holding zeros. SQLCipher
+  4.20.0 reads a page whose check fails as zeros, without an error, and
+  then refuses writes on that connection (`database.failed code=8`);
+  `VACUUM INTO` copied the zeros, and `write` checked only the copy, which
+  is whole. So `backup::create` left a backup folder that `list` showed and
+  that restored with the zeros, and a restore over the damaged vault took
+  such a backup of it (`Previous::BackedUp`) and deleted the original,
+  against decision 24 and plan item 16. `write` now runs
+  `PRAGMA cipher_integrity_check` on the source connection after
+  `refuse_inside_vault` and before anything is touched; a row is
+  `BackupInvalid { reason: "database" }`. Restore then sets the folder
+  aside whole, and the backup before an upgrade becomes the whole copy
+  (`copy_whole`), as for any vault that cannot be signed. The check reads
+  the file's pages itself (`sqlite3OsRead`), not through the connection's
+  page cache, so it does not itself make the connection refuse writes. It
+  reads the whole database once more per backup. New test
+  `a_damaged_database_page_is_never_copied_into_a_backup` in `backup.rs` (a
+  20,000-byte blob, one bit flipped in the last page, which it uses;
+  `create` must fail with `"database"` and make no folder, and a restore
+  must set the damaged folder aside with its bytes); it failed before with
+  `Err(Database { code: 8 })`. The plan's task 1.8a step 1 and problem 11
+  say the same.

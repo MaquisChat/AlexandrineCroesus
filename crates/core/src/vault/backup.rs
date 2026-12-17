@@ -580,7 +580,11 @@ pub fn backup_due(now: OffsetDateTime, last: Option<OffsetDateTime>) -> bool {
 /// 1. a destination that is the root, or lies inside it or inside `<root>.rotating`,
 ///    `<root>.old` or `<root>.trash`, is `BackupInvalid { reason: "inside_vault" }`, before
 ///    anything is touched (`refuse_inside_vault`): a rotation or a restore discards those folders
-///    whole, with every backup in them. A missing destination is created private, and each
+///    whole, with every backup in them. Then `PRAGMA cipher_integrity_check` on `conn` must
+///    return no row (`BackupInvalid { reason: "database" }`, before anything is touched):
+///    SQLCipher reads a page that fails its check as zeros without an error, so a copy of a
+///    damaged database would pass its own checks (security review, finding F14). A missing
+///    destination is created private, and each
 ///    folder created is flushed into the folder that holds it; every `*.partial` folder this
 ///    module makes in it is deleted (`remove_partial_folders`);
 /// 2. a folder of the final name already there is `BackupExists`;
@@ -606,6 +610,12 @@ pub(crate) fn write(
 ) -> Result<BackupInfo> {
     let created_at = whole_second(now)?;
     refuse_inside_vault(root, destination)?;
+    // SQLCipher hands `VACUUM INTO` a page whose check fails as zeros, with no error, so the
+    // copy alone would verify (security review, finding F14). The check reads the file's pages
+    // directly, not through this connection's page cache.
+    if !db::pragma_rows(conn, "cipher_integrity_check")?.is_empty() {
+        return Err(invalid("database"));
+    }
 
     if !swap::exists(destination)? {
         create_private_dir_flushed(destination)?;
@@ -1886,6 +1896,72 @@ mod tests {
             names_in(&paths.snapshots()),
             ["Croesus-replaced-20261201T010000Z"]
         );
+        unlock_at(&paths, &Passphrase::new(P1), t0())
+            .unwrap()
+            .verify()
+            .unwrap();
+    }
+
+    /// A vault at `paths` (passphrase P1) holding a 20,000-byte blob with no zero byte, a
+    /// backup of it in a new folder made at `t0()`, and the vault locked with one bit flipped in
+    /// its last page, which the blob uses. SQLCipher reads a page whose check fails as zeros, with
+    /// no error, and refuses writes on that connection afterwards.
+    fn vault_with_a_damaged_page(paths: &VaultPaths) -> (tempfile::TempDir, PathBuf) {
+        let (s, _rk) = new_vault(paths.root());
+        let blob: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8 + 1).collect();
+        s.conn()
+            .execute_batch("CREATE TABLE filler(b BLOB)")
+            .unwrap();
+        s.conn()
+            .execute("INSERT INTO filler (b) VALUES (?1)", [&blob])
+            .unwrap();
+        let free: i64 = s
+            .conn()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(free, 0, "every page is in use");
+        let dest = tempfile::tempdir().unwrap();
+        let backup = create(&s, dest.path(), t0()).unwrap().path;
+        s.lock();
+        let mut bytes = std::fs::read(paths.database()).unwrap();
+        let at = bytes.len() - 4096 + 100;
+        bytes[at] ^= 0x01;
+        std::fs::write(paths.database(), &bytes).unwrap();
+        (dest, backup)
+    }
+
+    // Added by the stage 1 security review (finding F14): the copy was checked, the source never,
+    // so a damaged page became zeros in a backup that verified, and a restore over the damaged
+    // vault backed that copy up and deleted the original.
+    #[test]
+    fn a_damaged_database_page_is_never_copied_into_a_backup() {
+        let (_tmp, paths) = fresh();
+        let (_dest, backup) = vault_with_a_damaged_page(&paths);
+        let damaged = std::fs::read(paths.database()).unwrap();
+
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        let later = tempfile::tempdir().unwrap();
+        let to = later.path().join("backups");
+        let result = create(&s, &to, t0() + SignedDuration::hours(1));
+        assert!(
+            matches!(result, Err(Error::BackupInvalid { reason: "database" })),
+            "{result:?}"
+        );
+        assert!(!to.exists(), "nothing is written for a damaged vault");
+        assert!(!paths.snapshots().exists());
+        s.lock();
+
+        let report = restore(
+            &backup,
+            &paths,
+            Credential::Passphrase(&Passphrase::new(P1)),
+            t0() + SignedDuration::hours(1),
+        )
+        .unwrap();
+        let Previous::SetAside(kept) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
+        assert_eq!(std::fs::read(kept.join("croesus.db")).unwrap(), damaged);
         unlock_at(&paths, &Passphrase::new(P1), t0())
             .unwrap()
             .verify()
