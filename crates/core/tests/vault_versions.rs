@@ -1,5 +1,6 @@
 //! The database library's versions and crypto provider, and the number of upgrade files, pinned
-//! (docs/plans/stage-1-vault.md, task 1.11b; design 9.8). A failure in
+//! (docs/plans/stage-1-vault.md, task 1.11b; design 9.8); and the `zeroize` features of the
+//! key-handling crates (task 1.12, item 7). A failure in
 //! `database_versions_are_pinned` means `rusqlite` or its bundled source changed: stop, run
 //! `just db-source-check`, write a decision note, then update these values.
 
@@ -62,4 +63,57 @@ fn number_of_upgrade_files_is_pinned() {
             .unwrap(),
         1
     );
+}
+
+/// The key-handling crates are built with their `zeroize` features (note 0010; task 1.12 item
+/// 7), as `cargo tree` reports them for the core's normal dependencies. `poly1305` is reached
+/// only through a direct line that exists for that feature (stage 1 security review, F7).
+#[test]
+fn zeroize_features_are_on() {
+    let out = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "--package",
+            "croesus-core",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p} [{f}]",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "cargo tree failed");
+    let tree = String::from_utf8(out.stdout).unwrap();
+    // A line is `name vX.Y.Z [feature,feature]`, then ` (*)` when it was printed before.
+    let has_zeroize = |line: &str| {
+        line.rsplit_once('[').is_some_and(|(_, features)| {
+            features
+                .trim_end_matches(" (*)")
+                .trim_end_matches(']')
+                .split(',')
+                .any(|f| f == "zeroize")
+        })
+    };
+    for name in [
+        "argon2",
+        "blake2",
+        "chacha20",
+        "chacha20poly1305",
+        "hmac",
+        "poly1305",
+        "sha2",
+        "x25519-dalek",
+    ] {
+        let prefix = format!("{name} v");
+        assert!(
+            tree.lines()
+                .any(|line| line.starts_with(&prefix) && has_zeroize(line)),
+            "{name} is built without its zeroize feature"
+        );
+    }
 }

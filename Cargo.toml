@@ -19,6 +19,8 @@ clap = { version = "=4.6.10", features = ["derive"] }
 croesus-core = { path = "crates/core" }
 hmac = { version = "=0.13.0", features = ["zeroize"] }
 libc = "=0.2.191"
+# Only to turn on its `zeroize` feature under `chacha20poly1305`, which does not (note 0010).
+poly1305 = { version = "=0.9.1", default-features = false, features = ["zeroize"] }
 rand = "=0.10.4"
 rpassword = "=7.5.5"
 rusqlite = { version = "=0.43.0", features = ["bundled-sqlcipher", "backup"] }

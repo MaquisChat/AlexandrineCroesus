@@ -363,7 +363,9 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   review of task 1.12 (item 7). (Corrected by the stage 1 security review,
   finding F6: this line said "None of it is on the heap", which is not so
   for the normalising iterator and `zxcvbn`, as the lines for 1.1a say; see
-  the dated line for F6.) Stack
+  the dated line for F6. Corrected by finding F7: a feature of `poly1305`
+  does reach its state, and is now on; and the `argon2`, `hmac` and SHA-256
+  copies give keys that open the vault; see the dated line for F7.) Stack
   copies inside library code that no feature reaches, overwritten by later
   calls but not wiped: in `argon2`, the output copy in `blake2b_long` (for
   the last hash, key A itself) and the hashes of the first two blocks of
@@ -1760,3 +1762,32 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   app keeps an unlocked session open, task 3.4 in `docs/plan.md` clears
   them (for example with a wiping allocator in each binary) or has the
   owner accept them in plain words. No code changed.
+- 2026-12-17, stage 1 security review, finding F7 (item 7; minor).
+  `poly1305` 0.9.1 has a `zeroize` feature that wipes its state when it is
+  dropped (`src/lib.rs` lines 122 to 129), which `chacha20poly1305`'s own
+  feature does not turn on; the line for the review of tasks 1.1a to 1.4
+  was wrong to count it among copies "that no feature reaches". A direct
+  line in the root `Cargo.toml` and the core manifest now turns it on, as
+  for `blake2` (note 0011), so the Poly1305 state of each wrap is wiped
+  where it is dropped (a copy a move leaves on the stack stays, like the
+  others). New test `zeroize_features_are_on`
+  (`crates/core/tests/vault_versions.rs`) reads `cargo tree` for the core
+  and fails unless `argon2`, `blake2`, `chacha20`, `chacha20poly1305`,
+  `hmac`, `poly1305`, `sha2` and `x25519-dalek` are built with `zeroize`;
+  it failed before with "poly1305 is built without its zeroize feature".
+  What the stack copies that stay give, which that line did not say (read
+  in the sources that day): the output copy in `argon2`'s `blake2b_long` is
+  key A; the padded key `hmac`'s `new_from_slice` leaves for the second
+  call of each HKDF is the pseudo-random key, which for the sub-keys is
+  HMAC(vault id, data key) and gives every sub-key, the database key among
+  them, and for key B is HMAC(recovery salt, recovery key) and gives key B;
+  the copy of each block the SHA-256 compression makes (`sha2` 0.11.1,
+  `to_u32s` in `src/sha256/soft.rs`) holds, for the first call of each
+  HKDF, the data key or the recovery key itself. Key A or key B opens the
+  vault with `vault.json`; the database key opens `croesus.db` alone. Only
+  the libraries could wipe these; they last until later calls overwrite
+  them, and `croesus` ends right after. They stay for stage 1. Before the
+  app keeps an unlocked session open, task 3.4 in `docs/plan.md` clears
+  them (for example by deriving the keys on a thread of their own whose
+  stack is wiped before it ends) or has the owner accept them in plain
+  words.

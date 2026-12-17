@@ -27,6 +27,12 @@
   `hmac`; `sha2` in the core manifest; `blake2` through a direct line that
   exists only for that feature), and `hkdf` is removed: HKDF-SHA256 is two
   `hmac` calls. Versions are unchanged. Reason: note 0010.
+- **2026-12-17, stage 1 security review, finding F7. `poly1305` gets a
+  direct line only to turn on its `zeroize` feature**, as `blake2` did:
+  `chacha20poly1305`'s own feature turns on `chacha20`'s but not
+  `poly1305`'s, so the Poly1305 state of each wrap was dropped unwiped.
+  Version unchanged (0.9.1, already in the lock); `Cargo.lock` gains only
+  the two dependency lines. Reason: note 0010.
 - **2026-12-16, task 1.5a. One licence exception**: `sqlcipher-src` may carry
   `blessing` and `WTFPL` (SQLite's public-domain text; libtomcrypt files that
   are not compiled). The general allow list is unchanged.
@@ -55,6 +61,7 @@ Publication times as the crates.io index gave them on the day of the task
 | `blake2` (no default features; feature `zeroize`) | 0.11.0 | 2026-08-26T13:23:38Z | Not in plan section 4 until the review. Under `argon2`; a direct line only to turn on `zeroize` | review |
 | `libc` | 0.2.191 | 2026-10-16T22:56:46Z | Not in plan section 4 until this task. Physical memory size (`sysconf`); the core-file limit (task 1.10) | 1.2 |
 | `chacha20poly1305` (feature `zeroize`) | 0.11.0 | 2026-06-28T17:41:38Z | Wrapping the data key (XChaCha20-Poly1305 with associated data) | 1.3a |
+| `poly1305` (no default features; feature `zeroize`) | 0.9.1 | 2026-07-08T16:33:33Z | Not in plan section 4 until the security review. Under `chacha20poly1305`; a direct line only to turn on `zeroize` (finding F7) | review |
 | `hkdf` (removed by the review) | 0.13.0 | 2026-03-30T14:36:50Z | Was: sub-keys of the data key and key B (HKDF-SHA256), now two `hmac` calls | 1.3a |
 | `hmac` (feature `zeroize`) | 0.13.0 | 2026-03-29T23:19:21Z | Not in plan section 4 until this task. HMAC-SHA256 for the header check (and the backup manifest, task 1.8a); since the review also HKDF | 1.3b |
 | `serde` (feature `derive`) | 1.0.228 | 2025-09-27T16:51:35Z | The header's structure (and the manifest's, task 1.8a) | 1.3b |
