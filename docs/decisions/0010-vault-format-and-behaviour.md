@@ -1387,3 +1387,20 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   so a real vault does not meet this. For stage 3: if the app ever starts
   another program from its own process while it locks a vault, unlocking
   again at once can give `vault.in_use` for a moment.
+- 2026-12-17, stage 1 security review, finding F5 (item 7; major): a move
+  left the key behind. `SecretBytes` held its bytes inline, so every move of
+  a key, a `RecoveryKey` or a `VaultSession` (returned from `unlock_at`,
+  passed by value to `rotate`, put in `Rotated` or in the command-line
+  tool's tuple) left a copy of the 32 bytes in the place it moved from,
+  which neither `lock` nor the drop wiped. The line above for the review of
+  tasks 1.1a to 1.4 said keys move "only on return"; that was not so, and
+  its last sentence no longer holds. `SecretBytes` now keeps its bytes in
+  one heap buffer (`Box<[u8; N]>`) allocated holding zeros and filled in
+  place by `random`, `from_slice` and `from_array` (which also wipes its own
+  copy of the array it is given), so a move copies only the address and the
+  derived drop wipes the one buffer. The buffer's `Zeroize` is written by
+  hand (the array's own, on the boxed array; `zeroize` has none for
+  `Box<[u8; N]>`); the `ZeroizeOnDrop` of `SecretBytes` is still derived.
+  New test `moving_a_secret_copies_no_key_byte` in `secret.rs` (the type is
+  one address wide; moving a key and a recovery key into a box keeps the
+  address of their bytes); it failed before with `left: 32, right: 8`.

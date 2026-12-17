@@ -8,21 +8,44 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::error::{Error, Result};
 
 /// `N` secret bytes. Wiped on drop, not `Clone`, and `Debug` prints no byte.
+///
+/// The bytes live in one heap buffer that is allocated holding zeros and filled in place, so
+/// moving a `SecretBytes` (or a session or recovery key that holds one) copies only the
+/// buffer's address and leaves no copy of the key behind; the drop wipes the one buffer
+/// (added by the stage 1 security review, finding F5).
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretBytes<const N: usize>([u8; N]);
+pub struct SecretBytes<const N: usize>(HeapBytes<N>);
+
+/// The heap buffer of a `SecretBytes`. Its `Zeroize` wipes the buffer in place (the array's
+/// own `Zeroize`, volatile writes); the `Drop` that calls it is the one `SecretBytes` derives.
+struct HeapBytes<const N: usize>(Box<[u8; N]>);
+
+impl<const N: usize> Zeroize for HeapBytes<N> {
+    fn zeroize(&mut self) {
+        self.0.as_mut().zeroize();
+    }
+}
 
 impl<const N: usize> SecretBytes<N> {
+    /// A buffer of `N` zero bytes on the heap.
+    fn zeroed() -> Self {
+        Self(HeapBytes(Box::new([0; N])))
+    }
+
     /// `N` bytes from the operating system, written straight into the wiped buffer.
     pub(crate) fn random() -> Result<Self> {
-        let mut secret = Self([0; N]);
-        fill_random(&mut secret.0)?;
+        let mut secret = Self::zeroed();
+        fill_random(secret.0.0.as_mut())?;
         Ok(secret)
     }
 
-    /// Takes the array by value: the caller's copy is not wiped. Code that makes a key copies
-    /// it from a wiped buffer with `from_slice` instead.
-    pub(crate) fn from_array(b: [u8; N]) -> Self {
-        Self(b)
+    /// Takes the array by value: the caller's copy is not wiped (this function's own copy is).
+    /// Code that makes a key copies it from a wiped buffer with `from_slice` instead.
+    pub(crate) fn from_array(mut b: [u8; N]) -> Self {
+        let mut secret = Self::zeroed();
+        secret.0.0.copy_from_slice(&b);
+        b.zeroize();
+        secret
     }
 
     /// A copy of exactly `N` bytes, written straight into the wiped buffer; `None` for any
@@ -31,13 +54,13 @@ impl<const N: usize> SecretBytes<N> {
         if b.len() != N {
             return None;
         }
-        let mut secret = Self([0; N]);
-        secret.0.copy_from_slice(b);
+        let mut secret = Self::zeroed();
+        secret.0.0.copy_from_slice(b);
         Some(secret)
     }
 
     pub(crate) fn expose(&self) -> &[u8; N] {
-        &self.0
+        &self.0.0
     }
 }
 
@@ -129,6 +152,26 @@ mod tests {
         );
         assert!(SecretBytes::<4>::from_slice(&[1, 2, 3]).is_none());
         assert!(SecretBytes::<4>::from_slice(&[0; 5]).is_none());
+    }
+
+    // Added by the stage 1 security review (finding F5): a session, a recovery key or a key is
+    // moved as a matter of course (returned, boxed, put in a tuple), and a move must not leave
+    // a copy of the key behind that `lock` and the drop never wipe. The bytes live in one heap
+    // buffer, so a move copies only its address.
+    #[test]
+    fn moving_a_secret_copies_no_key_byte() {
+        assert_eq!(
+            std::mem::size_of::<SecretBytes<32>>(),
+            std::mem::size_of::<usize>()
+        );
+        let secret = SecretBytes::<32>::random().unwrap();
+        let at = secret.expose().as_ptr();
+        let moved = Box::new(secret);
+        assert_eq!(moved.expose().as_ptr(), at);
+        let key = crate::vault::recovery::RecoveryKey::from_bytes([0xab; 32]);
+        let at = key.expose().as_ptr();
+        let moved = Box::new(key);
+        assert_eq!(moved.expose().as_ptr(), at);
     }
 
     #[test]

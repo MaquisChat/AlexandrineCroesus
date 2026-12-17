@@ -159,7 +159,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error { pub fn code(&self) -> &'static str; }
 // secret.rs
 #[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-pub struct SecretBytes<const N: usize>(/* private */);   // not Clone; Debug prints "SecretBytes<N>(..)"
+pub struct SecretBytes<const N: usize>(/* private: one heap buffer, Box<[u8; N]>, wiped in place */);   // not Clone; Debug prints "SecretBytes<N>(..)"; a move copies only the address (security review, F5)
 impl<const N: usize> SecretBytes<N> {
     pub(crate) fn random() -> Result<Self>;  pub(crate) fn from_array(b: [u8; N]) -> Self;  pub(crate) fn expose(&self) -> &[u8; N];
     pub(crate) fn from_slice(b: &[u8]) -> Option<Self>; }   // copies exactly N bytes into the wiped buffer; None for any other length
