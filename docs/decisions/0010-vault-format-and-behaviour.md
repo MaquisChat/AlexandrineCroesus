@@ -1560,3 +1560,16 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   before: the owner's `<root>.trash` was deleted, `Ok(FinishedCleanup)`)
   and `rotation_deletes_no_staged_folder_it_did_not_make` in `rotate.rs`
   (it failed before: rotation succeeded and deleted the folder).
+- 2026-12-17, stage 1 security review, finding F21 (minor):
+  `swap::refuse_real_in_debug` read the headers of the root and
+  `<root>.old` only. A create or a restore into an empty folder stopped
+  before its rename leaves a vault in `<root>.rotating` alone; when it was
+  real, a debug build's unlock, create, restore or repair took the swap
+  lock and repair row 5 deleted it. Nothing committed was lost, but debug
+  builds must refuse real vaults before touching them. The guard now reads
+  the header of `<root>.rotating` as well. A staged folder whose header was
+  not yet written is not refused: its database is encrypted, nothing in it
+  was committed, and the root or `<root>.old`, when present, decides. New
+  case in `a_debug_build_repairs_nothing_in_a_real_vault` (`swap.rs`): a
+  real header alone in `<root>.rotating`; it failed before
+  (`repair_interrupted` deleted the folder).

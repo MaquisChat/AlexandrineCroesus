@@ -103,14 +103,21 @@ pub(crate) fn refuse_unusable(paths: &VaultPaths) -> Result<()> {
 }
 
 /// In a release build, `Ok(())` at once. In a debug build, `RealVaultInDevBuild` when the
-/// header of R (`header::load`, with its fallback to `vault.json.prev`) or the header of O
-/// loads and says `Real`; anything else, a failed load included, is `Ok(())`. It takes no lock
-/// and writes nothing, so a debug build refuses a real vault before it has touched it.
+/// header of R (`header::load`, with its fallback to `vault.json.prev`), of O or of N loads and
+/// says `Real`; anything else, a failed load included, is `Ok(())`. N was added by the stage 1
+/// security review (finding F21): a create or a restore into an empty folder stopped before its
+/// rename leaves a real vault in N alone, which repair row 5 would delete. It takes no lock and
+/// writes nothing, so a debug build refuses a real vault before it has touched it.
 pub(crate) fn refuse_real_in_debug(paths: &VaultPaths) -> Result<()> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }
-    for folder in [paths.clone(), VaultPaths::new(paths.sibling(OLD))] {
+    let folders = [
+        paths.clone(),
+        VaultPaths::new(paths.sibling(OLD)),
+        VaultPaths::new(paths.sibling(NEW)),
+    ];
+    for folder in folders {
         if let Ok((found, _)) = header::load(&folder)
             && found.kind == VaultKind::Real
         {
@@ -924,6 +931,29 @@ mod tests {
         ));
         assert_eq!(listing(paths.root()), root_before);
         assert_eq!(listing(&paths.sibling(".old")), old_before);
+        assert!(!paths.sibling(".swap.lock").exists());
+
+        // Added by the stage 1 security review (finding F21): a real vault staged alone in N, as
+        // a create or a restore into an empty folder leaves it when stopped before its rename.
+        // Row 5 deleted it; neither the repair nor a new vault in its place touches it now.
+        let (_tmp, paths) = fresh();
+        put(&paths.sibling(".rotating"), "vault.json", &real);
+        put(&paths.sibling(".rotating"), "croesus.db", b"staged");
+        let new_before = listing(&paths.sibling(".rotating"));
+        assert!(matches!(
+            repair_interrupted(&paths),
+            Err(Error::RealVaultInDevBuild)
+        ));
+        let created = crate::vault::create_at(
+            &paths,
+            &crate::vault::Passphrase::new(crate::vault::testkit::P1),
+            VaultKind::Invented,
+            crate::vault::KdfParams::FLOOR,
+            crate::vault::testkit::t0(),
+        );
+        assert!(matches!(created, Err(Error::RealVaultInDevBuild)));
+        assert_eq!(listing(&paths.sibling(".rotating")), new_before);
+        assert!(!paths.root().exists());
         assert!(!paths.sibling(".swap.lock").exists());
     }
 }
