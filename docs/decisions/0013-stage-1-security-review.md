@@ -15,6 +15,13 @@
   stay, each with a reason and a later task. On re-check, 32 of the 33
   fixes held. One is reopened: **F18, minor**. Rotation still deletes a
   file of the owner's from the vault folder.
+- **2026-12-17, task 1.12. F18 fixed and re-checked.** The builder fixed
+  F18 for rotation in `27a394c`. Rotation now refuses a vault folder that
+  holds anything that is not the vault's own, before it hashes the
+  passphrase or writes anything (`vault.folder_holds_other_files`), and
+  hands the session back. A further session of the same kind, not a
+  builder, re-checked it at `27a394c` (below). The fix holds. All 33 fixes
+  now hold, and no finding is reopened.
 - **Who reviewed.** The reviewers were independent AI sessions, none of
   which wrote stage 1 code, each given only the repository and task 1.12.
   Five sessions shared the 20 items and a search for flaws outside the
@@ -28,11 +35,12 @@
   `dd2c66c`, `4fc9574`, `7df30e6`, `b268a32`, `4498407`, `621c21c`,
   `1a93116`, `96dd4db`, `377eebe`, `74edd86`, `084214c`, `abf564e`,
   `63d74fc`, `01d454f`, `66d5f5d`, `f1140c1`, `edc428d`, `05a13cd`,
-  `bdfdcf8`, `715af2f`, `b9b8f74`, `9e4072a`, `8c66ec1`, `b42b7a9`. Note
+  `bdfdcf8`, `715af2f`, `b9b8f74`, `9e4072a`, `8c66ec1`, `b42b7a9`, then
+  `27a394c` for F18 in rotation after the re-check. Note
   0010 has a dated line for each finding the builder answered. F17 is
   answered in the line for F15 and F28, and F16 has no line.
 
-### Table 1: the 20 items (reviewed at `738e67c`, re-checked at `b42b7a9`)
+### Table 1: the 20 items (reviewed at `738e67c`, re-checked at `b42b7a9`; F18 at `27a394c`)
 
 | # | Item | Result | Evidence |
 |---|---|---|---|
@@ -51,7 +59,7 @@
 | 13 | Typing the secret differently | pass | With five mistyped keys, the error named the right groups or `vault.recovery_key_length`. Both accent forms (NFC and NFD) opened the vault. Finding F33 beside it: fixed in `b42b7a9`, re-checked. |
 | 14 | Recovery | pass | A well-formed wrong key fails at the unwrap (`vault.wrong_recovery_key`), and the folder is unchanged. `recover` always sets a new passphrase and a new key, also after `restore --recovery-key`. 12 runs of `test-recovery` changed nothing. Findings F23, F24 and F35 beside it: fixed in `01d454f`, `66d5f5d` and `63d74fc`, re-checked. |
 | 15 | Rotation | fail (major), fixed in `4fc9574`, re-checked | Nothing under the vault folder opens with the old keys. F15, F28 (major) and F17 (minor): some older copies were not listed. They now are, through `backup::copies_in`. |
-| 16 | Backup and restore | fail (major), fixed in `dd2c66c`, `377eebe`, `74edd86`, `084214c`, re-checked; F18 reopened | F14: a damaged page gave backups holding zeros. F27: a `.DS_Store` blocked restoring and deleting a backup. F16, F18 and F31 are minor. Every restore check held. F18 is reopened for rotation; AppleDouble `._` files stay open (plan section 8, check 18). |
+| 16 | Backup and restore | fail (major), fixed in `dd2c66c`, `377eebe`, `74edd86`, `084214c`, `27a394c`, re-checked | F14: a damaged page gave backups holding zeros. F27: a `.DS_Store` blocked restoring and deleting a backup. F16, F18 and F31 are minor. Every restore check held. F18 was reopened for rotation, then fixed in `27a394c` and re-checked on 2026-12-17. AppleDouble `._` files stay open (plan section 8, check 18). |
 | 17 | Command-line tool and real vaults | pass | The rules are in `vault_cmd.rs`. They cover the vault a restore would replace and the one in `<dir>.old`. `rpassword` reads `/dev/tty`. Finding F34 beside it: fixed in `8c66ec1`, re-checked. |
 | 18 | Two programs at once | pass | With `vault.lock` and then the swap lock held through `flock`, 12 commands answered `vault.in_use`. The hash of the folder did not change. |
 | 19 | Debug builds and release builds | fail (minor), fixed in `621c21c`, `96dd4db`, `1a93116`, re-checked | F21, F22 and F32. On re-check, `cargo build --release -p croesus-cli` finished. `croesus vault self-check --limits` printed `error: cli.usage kind=InvalidSubcommand` with exit status 2, and `vault --help` does not list it. `grep -c -a` found 0 copies in the binary of each of `swap.marker_written`, `swap.old_renamed`, `rotate.header_written`, `restore.staged_built`, `backup.manifest_written`, `header.new_written` and `CANARY-7QX2M9KA`. |
@@ -81,7 +89,7 @@ one after the second check.
 | F15 | 15 | major | Rotation did not list set-aside folders, whole copies or unfinished backups | fixed, re-checked | `4fc9574` |
 | F16 | 16 | minor | Upgrading a vault with a damaged page failed at every unlock and took a new snapshot each time | no longer happens | Ended by `dd2c66c`: the upgrade now takes one whole copy. A probe showed it; there is no test of its own. |
 | F17 | 15 | minor | The first backup to a destination did not record it, so rotation did not look there | fixed, re-checked | `4fc9574` |
-| F18 | 16 | minor | A restore that backed up the present vault deleted any other file in its folder | fixed for restore; **reopened** | `74edd86`; rotation still deletes such a file (below) |
+| F18 | 16 | minor | A restore that backed up the present vault deleted any other file in its folder | fixed, re-checked | `74edd86`: restore keeps such a folder whole. Reopened because rotation still deleted such a file, then `27a394c`: rotation refuses such a folder (`vault.folder_holds_other_files`). Re-checked on 2026-12-17 (below). |
 | F19 | — | major | Create or rotate through a linked vault folder failed after its commit and locked the owner out | fixed, re-checked | `7df30e6` |
 | F20 | — | major | After a swap cut short between its renames, every command but restore said `vault.not_found` | fixed, re-checked | `4aeaa94` |
 | F21 | 19 | minor | A debug build could delete a real vault staged alone in `<root>.rotating` | fixed, re-checked | `621c21c` |
@@ -194,6 +202,62 @@ rotation refuses such a folder before it starts, as its step 3 already does
 for `<root>.rotating`, or keeps the file. Severity minor: only a file the
 owner put inside the vault folder is at risk.
 
+**Re-check of F18 at `27a394c` (2026-12-17).** `just ci` was run at
+`27a394c` and exited 0. Core: 205 tests passed and 1 was ignored, then that
+ignored test ran on its own and passed. Command-line tool: 27 + 3 + 5 + 2
+passed. `cargo deny` printed "advisories ok, bans ok, licenses ok, sources
+ok". `cargo audit` printed only the two allowed "unmaintained" warnings,
+and the interface audit found no known vulnerabilities. The commit was
+read. In a separate scratch checkout, the fix was then undone or
+changed, and the tests were run again:
+
+| Change made | Test that then failed |
+|---|---|
+| the folder check in rotation's step 1 removed | `rotation_refuses_a_vault_folder_holding_other_files` (the rotation succeeded at key generation 2), `a_folder_holding_other_files_is_never_left_half_rotated` (`vault.repair_unclear folder=old` after `swap.old_renamed` and `swap.new_renamed`, `folder=trash` after `swap.committed`), `rotate_refuses_a_vault_folder_holding_other_files` (exit 0, keys rotated). No other test of the core library or of `vault_cli` failed. |
+| the check moved after the passphrase is hashed | `rotation_refuses_a_vault_folder_holding_other_files` (`WrongPassphrase` with the wrong passphrase) |
+| the check moved after the swap lock, where a failure returns no session | both core tests (the session did not come back) |
+| `croesus vault rotate` without its plain line | `rotate_refuses_a_vault_folder_holding_other_files` |
+
+Other inputs were tried with a debug `croesus`, on invented vaults only:
+
+- **Refused:** each of these in the vault folder gave
+  `error: vault.folder_holds_other_files`, the plain line and exit status
+  1: a hidden file, an empty folder, a folder holding a file, a link to a
+  file, a link to a folder, a link to nothing, a named pipe, a name that is
+  not UTF-8, and, inside `vault/`, a file, a hidden file, a folder and
+  `notes.txt.partial`; so did `vault/` replaced by a link. Each time,
+  every file under the test folder kept its bytes, `vault.json` and
+  `croesus.db` included. The only new entry was `<dir>.swap.lock` beside
+  the folder, which every unlock makes. The same binary built with the
+  check removed rotated each of them, exited 0 and lost the entry.
+- **Not refused:** `.DS_Store` in the folder and in `vault/`. The rotation
+  ran and the files went with the old folder.
+- **Interrupted:** on a folder holding `notes.txt`, `strace`
+  (`inject=…:signal=KILL`) stopped the rotation just after its first
+  rename, just after its second, and just after its commit. Before the
+  fix, `verify` then gave `vault.repair_unclear folder=old`, `folder=old`
+  and `folder=trash`, and in the last case no recovery key had been
+  printed. With the fix, the rotation is refused before any rename,
+  `verify` prints `vault ok` at key generation 1, the file is in place and
+  the old recovery key passes `test-recovery`.
+- **A file put in the folder while the rotation runs**, after its check
+  (an `strace` delay held it there): the rotation exited 0 and the file
+  was gone. Stopped then just after its first or second rename, `verify`
+  gave `vault.repair_unclear folder=old`. This is the window note 0010's
+  F18 line accepts, as for create and restore.
+- **Other operations,** with `notes.txt` in the folder: `create` refused
+  it (`vault.folder_not_empty`). `verify`, `change-passphrase`,
+  `test-recovery`, `recover` and `backup` kept it. `restore` over the vault
+  set the whole folder aside, file included, in
+  `<dir>.snapshots/Croesus-replaced-…`. `restore` into a folder holding
+  only that file refused it (`vault.folder_not_empty`). No operation
+  deleted it. A restore over the vault stopped just after its first or
+  second rename gave `vault.repair_unclear folder=old`, with the file and
+  the old vault whole in `<dir>.old`. Note 0010's line for F29 now names
+  this case. Nothing is lost.
+
+F18 is fixed. What it leaves is accepted in note 0010 and listed below.
+
 **Why the other answers hold.**
 
 - F6, F7 and F12 stay. The reasons were checked against the libraries'
@@ -223,15 +287,35 @@ owner put inside the vault folder is at risk.
   and rotation lists those. Not raised.
 - A backup holding `._vault.json` is refused as `extra_file`. This is
   already open as plan section 8, check 18.
+- On the F18 re-check: a file of the owner's named exactly as one of the
+  vault's own files passes rotation's check and goes with the old folder.
+  `manifest.json` is the one such name a vault folder never holds itself:
+  a backup's manifest lists only `croesus.db`, `vault.json` and the
+  documents. This is the limit F29 already accepts for exact names. Not
+  raised.
+- On the F18 re-check: after a restore sets aside a folder holding a file
+  of the owner's, rotation lists that folder as `delete old copy: <path>`.
+  `backup::delete` refuses it (`extra_file`), so the program deletes
+  nothing. Not raised. Task 3.12 shows these folders and could say what
+  such a folder holds.
 
 ## What changes because of it
 
-- F18 goes back to the builder for task 1.12 step 2: a fix with a test that
-  fails before it, or a reason recorded here why it stays. Then a reviewer
-  re-checks it. Step 3 closes the stage after that.
+- F18 went back to the builder for task 1.12 step 2. It was fixed in
+  `27a394c` and re-checked on 2026-12-17 (above). No finding is waiting
+  on the builder, and step 3 can close the stage.
 - What remains open, and where it is carried:
-  - F18, rotation deleting an owner's file in the vault folder: task 1.12
-    step 2 (above).
+  - F18 is closed: fixed in `74edd86` and `27a394c`, re-checked on
+    2026-12-17. Two things it leaves are accepted in note 0010 and
+    carried by no task. A file put in the vault folder while a rotation
+    runs, after its check, is not seen and goes with the old folder, as
+    with create and restore. A restore over a vault folder holding a file
+    of the owner's, stopped between its first rename and its commit, is
+    refused as `vault.repair_unclear folder=old` until that file is moved
+    out of `<root>.old`; nothing is lost. Note 0010's line for F29 says
+    only such a restore can leave that stop. A rotation can too, when the
+    file was put in the folder while it ran and it is then stopped after
+    its first rename (above).
   - F6, heap copies of the passphrase in libraries, and F7, stack copies in
     `argon2`, `hmac` and `sha2`: `docs/plan.md` task 3.4, before a session
     stays open.
