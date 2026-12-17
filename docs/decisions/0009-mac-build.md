@@ -87,6 +87,34 @@ Nothing needed correcting. The notice at the top of `scripts/setup-mac.sh`
 and the "UNCONFIRMED" line at the top of the workflow were replaced by one
 line each saying when they first ran.
 
+## 2026-12-17: the smoke step waits for the page
+
+Run 49935278601 on commit 738e67c (stage 1 task 1.11b) failed only at the
+smoke step. The same machine image, 20261207.0551.1, was used. Every test
+passed on the Mac, including opening `fixtures/vault-v1`. The Mac-made vault
+was uploaded, and the bundle checked as before. The Apple-chip half printed
+`croesus-app: page loaded tauri://localhost/`. The Intel half was still
+running after ten seconds but had printed nothing yet. The app and the
+interface have not changed since the green run on c011ad2, so ten seconds
+is too short for the Intel half's first start through Rosetta, which
+translates the program before it runs. It is not a fault in the app.
+
+Changed:
+
+- The smoke step now checks once a second for the page-loaded line, for up
+  to 90 seconds. It fails at once if the program stops before then, and
+  fails with the program's output if 90 seconds pass with no line. Once the
+  line appears it waits five more seconds and fails if the program has
+  stopped. So it still proves that the page loaded and that the program
+  stayed up. It prints how long the page took to load.
+- A new step after `Test` runs the database-version test alone with its
+  output shown, so the log carries the Mac's `cipher_provider_version`. The
+  plan for task 1.11b asks for that value in note 0011.
+
+The loop was tried on Linux, with a stand-in program, in three cases: the
+page loads after two seconds, no page, and the program stops. Each gave the
+expected result.
+
 ## Why
 
 Only a Mac can say whether the app builds, signs and opens there, and the

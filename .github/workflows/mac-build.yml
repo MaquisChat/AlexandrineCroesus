@@ -24,6 +24,8 @@ jobs:
         run: just setup
       - name: Test
         run: just test
+      - name: Show the database's crypto provider
+        run: cargo test --locked --quiet --package croesus-core --test vault_versions -- --exact database_versions_are_pinned --nocapture
       - name: Make a vault on this Mac
         run: cargo run --locked --quiet --package croesus-fixturegen -- vault-fixture --out "$RUNNER_TEMP/mac-vault"
       - name: Keep the Mac-made vault
@@ -41,20 +43,36 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
       - name: Start it once on each kind of chip (the Intel half through Rosetta)
         run: |
+          # Waits up to 90 seconds for the page, because Rosetta translates the Intel half on its first start (note 0009, 2026-12-17).
           for chip in arm64 x86_64; do
             arch -"$chip" "$APP"/Contents/MacOS/* > "smoke-$chip.txt" 2>&1 &
             pid=$!
-            sleep 10
+            waited=0
+            until grep -qx 'croesus-app: page loaded tauri://localhost/' "smoke-$chip.txt"; do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "the $chip half stopped early; its output:" >&2
+                cat "smoke-$chip.txt" >&2
+                exit 1
+              fi
+              if [ "$waited" -ge 90 ]; then
+                echo "the $chip half loaded no page in 90 seconds; its output:" >&2
+                cat "smoke-$chip.txt" >&2
+                kill "$pid" 2>/dev/null || true
+                exit 1
+              fi
+              sleep 1
+              waited=$((waited + 1))
+            done
+            sleep 5
             if ! kill -0 "$pid" 2>/dev/null; then
-              echo "the $chip half stopped early; its output:" >&2
+              echo "the $chip half stopped after loading its page; its output:" >&2
               cat "smoke-$chip.txt" >&2
               exit 1
             fi
             kill "$pid"
             wait "$pid" 2>/dev/null || true
-            echo "== $chip"
+            echo "== $chip: page loaded after about $waited seconds, still running 5 seconds later"
             cat "smoke-$chip.txt"
-            grep -qx 'croesus-app: page loaded tauri://localhost/' "smoke-$chip.txt"
           done
       - name: Zip and checksum
         run: |
