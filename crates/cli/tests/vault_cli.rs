@@ -661,6 +661,38 @@ fn rotate_after_restoring_a_first_backup_lists_it() {
     );
 }
 
+/// `rotate` through a folder that is a symbolic link is refused before anything is read or
+/// changed. Before, the swap renamed the link itself, emptied the folder it points to, failed
+/// after the commit with `io.failed op=remove_dir`, printed no recovery key, and every later
+/// command failed the same way (security review, findings F19 and F26).
+#[cfg(unix)]
+#[test]
+fn rotate_through_a_link_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("elsewhere").join("target");
+    std::fs::create_dir(tmp.path().join("elsewhere")).unwrap();
+    new_vault(&target);
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let header = fs::read(target.join("vault.json")).unwrap();
+    let r = run(
+        &["vault", "rotate", "--passphrase-stdin", "--dir", s(&link)],
+        &[P1],
+    );
+    assert_eq!(
+        (r.code, r.err.trim(), r.out.as_str()),
+        (1, "error: vault.folder_unusable reason=link", "")
+    );
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read(target.join("vault.json")).unwrap(), header);
+    let v = run(
+        &["vault", "verify", "--passphrase-stdin", "--dir", s(&target)],
+        &[P1],
+    );
+    assert!(v.ok(), "{}", v.err);
+    assert!(v.out.contains("key generation: 1"), "{}", v.out);
+}
+
 #[test]
 fn backup_then_restore_round_trip() {
     let tmp = tempfile::tempdir().unwrap();

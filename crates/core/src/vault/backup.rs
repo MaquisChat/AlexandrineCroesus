@@ -507,7 +507,8 @@ fn parse_stamp(stamp: &str) -> Option<OffsetDateTime> {
 
 /// Puts the backup at `backup` in place of the vault at `paths`, which may be absent or an empty
 /// folder. In order (R the root, N `<root>.rotating`):
-/// 1. `now` must have an RFC 3339 form; a backup that lies inside R, N, `<root>.old` or
+/// 1. `now` must have an RFC 3339 form; a symbolic link among R, N, `<root>.old` and
+///    `<root>.trash` is `FolderUnusable` (`swap::refuse_links`); a backup that lies inside R, N, `<root>.old` or
 ///    `<root>.trash` is `BackupInvalid { reason: "inside_vault" }` (`refuse_inside_vault`): the
 ///    swap or its repair would move or delete it; the backup's `vault.json` must be a regular
 ///    file (`BackupInvalid { reason: "missing_file" }`) and pass `Header::from_json` (its error
@@ -539,6 +540,7 @@ pub fn restore(
     now: OffsetDateTime,
 ) -> Result<RestoreReport> {
     let stamp = utc_stamp(whole_second(now)?);
+    swap::refuse_links(paths)?;
     refuse_inside_vault(paths, backup)?;
     let header_path = backup.join(HEADER_FILE);
     if !is_regular_file(&header_path).unwrap_or(false) {

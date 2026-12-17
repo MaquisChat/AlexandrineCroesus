@@ -197,6 +197,7 @@ DocumentCorrupt "document.corrupt"                       BackupInvalid { reason:
 BackupExists "backup.already_exists"                     BackupOtherVault "backup.other_vault"
 Random "system.random_unavailable"                       Database { code: i32 } "database.failed"
 Io { op: &'static str, kind: std::io::ErrorKind } "io.failed"    InjectedFault { point: &'static str } "test.injected_fault"
+FolderUnusable { reason: &'static str } "vault.folder_unusable"   (added by the security review, findings F19 and F26)
 ```
 - [x] **Step 1: Write the failing test**
 ```rust
@@ -779,6 +780,7 @@ pub(crate) const IGNORED: [&str; 2] = ["vault.lock", ".DS_Store"];   // a folder
 pub(crate) fn holds_vault(root: &Path) -> bool;                      // vault.json, vault.json.prev or croesus.db is present
 pub(crate) fn is_empty_or_absent(root: &Path) -> Result<bool>;       // absent, or a folder holding nothing but IGNORED names; a file at root is not empty
 pub(crate) fn refuse_real_in_debug(paths: &VaultPaths) -> Result<()>;
+pub(crate) fn refuse_links(paths: &VaultPaths) -> Result<()>;       // added by the security review (F19, F26): R, O, N or T a symbolic link -> FolderUnusable { reason: "link" }
 pub(crate) enum OldFolder<'a> { Discard, KeepAs(&'a Path) }
 pub(crate) fn install(paths: &VaultPaths, held: &SwapLock, old: OldFolder<'_>) -> Result<()>;   // puts <root>.rotating in place of <root>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum Repair { Nothing, DiscardedUnfinished, RolledBack, FinishedCleanup }
@@ -787,9 +789,12 @@ pub(crate) fn repair_in_root(paths: &VaultPaths, held: &VaultLock) -> Result<Rep
 pub fn repair_interrupted(paths: &VaultPaths) -> Result<Repair>;
 // fsutil.rs
 pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()>;   // delete everything in dir except <dir>/<marker> (links themselves, not their targets);
-                                                                                 // flush dir; then the marker (if there), then dir; flush its parent
+                                                                                 // flush dir; then the marker (if there), then dir; flush its parent.
+                                                                                 // A dir that is itself a link is removed as a link (security review, F19 and F26)
 ```
 `refuse_real_in_debug` returns `Ok(())` at once in a release build (`if !cfg!(debug_assertions)`, not `#[cfg]`, so that the same code is used in both builds). In a debug build it reads the header with `header::load(paths)` and with `header::load` on `<root>.old`; either one that loads and says `Real` → `Err(RealVaultInDevBuild)`; anything else, a failed load included → `Ok(())`. Both are read, not `<root>.old` only when the first fails: an invented vault staged in place of a real one and not committed would otherwise be rolled back, which moves the real one. It takes no lock and writes nothing, so a debug build refuses a real vault before it has touched it.
+
+`refuse_links` (added by the security review, findings F19 and F26): R, O, N or T that is a symbolic link (`symlink_metadata`) → `Err(FolderUnusable { reason: "link" })`; anything else, an entry that cannot be read included, → `Ok(())`. The swap renames these names themselves: through a linked root, `install` renamed the link to O and then T, and deleting T emptied the folder the link pointed to, after the commit; `remove_dir` then failed on the link, so create and rotation returned an error and never the new recovery key, and repair row 1 failed the same way at every later unlock. It reads only the four entries, takes no lock and writes nothing. `create_at`, `unlock_with`, `recover_at`, `test_recovery_key`, `peek`, `backup::restore` and `repair_interrupted` call it first. A link in a folder above the root changes nothing: every rename is made beside the root.
 
 `install`, in order (R = `<root>`, N = `<root>.rotating`, O = `<root>.old`, T = `<root>.trash`; "the parent" is `fsutil::parent_of(R)`):
 1. Write the empty file `N/COMPLETE`, flushed; flush N and the parent. Point `swap.marker_written`.
@@ -810,7 +815,7 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 | 6 | `R/COMPLETE` exists | committed, marker left behind | remove the marker | `FinishedCleanup` |
 | 7 | `R/vault.json.new` exists | a header write stopped before its rename | remove it | `Nothing` |
 
-`repair_interrupted`, in order: `refuse_real_in_debug`; `SwapLock` (busy → `InUse`); `repair_siblings`; if `holds_vault(R)`: `VaultLock` (busy → `InUse`) and `repair_in_root`. It returns the first of the two results that is not `Nothing`. Rows 6 and 7 change files inside a vault, so they run only under that vault's own lock: a program that is about to be told `vault.in_use` has changed nothing.
+`repair_interrupted`, in order: `refuse_links` (added by the security review); `refuse_real_in_debug`; `SwapLock` (busy → `InUse`); `repair_siblings`; if `holds_vault(R)`: `VaultLock` (busy → `InUse`) and `repair_in_root`. It returns the first of the two results that is not `Nothing`. Rows 6 and 7 change files inside a vault, so they run only under that vault's own lock: a program that is about to be told `vault.in_use` has changed nothing.
 - [x] **Step 1: Write the failing test.** `both(&paths, &lock)` is a test helper: `repair_siblings(&paths, &lock)`, then `VaultLock::acquire` and `repair_in_root`; it returns the first result that is not `Nothing`.
 ```rust
 // lockfile.rs
@@ -844,6 +849,15 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
        The same with that file in O and R absent: the error again, and O and N are untouched.
        Then R holding k_header().to_json() as vault.json and the file COMPLETE, and the real header in O: the error again, R and O untouched.
        In all three no <root>.swap.lock is made */ }
+// Added by the security review (findings F19 and F26).
+#[cfg(unix)] #[test] fn a_root_that_is_a_link_is_refused_before_anything_is_touched() { /* a vault at <tmp>/elsewhere/target, a backup of it, and the link
+       <tmp>/link to it: unlock_at, recover_at, test_recovery_key, peek, backup::restore and repair_interrupted on the link are each
+       Err(FolderUnusable { reason: "link" }); every file under the target is unchanged, the link is still a link, and no <link>.swap.lock, .old,
+       .rotating, .trash or .snapshots exists. create_at through a link to an empty folder: the same error, the folder still empty. A vault with
+       a link named <root>.old, .rotating or .trash: unlock_at gives the same error and nothing changes */ }
+// fsutil.rs
+#[cfg(unix)] #[test] fn a_link_to_delete_is_removed_and_not_followed() { /* <tmp>/target holds "g" and COMPLETE; remove_tree_marker_last(<tmp>/link, "COMPLETE")
+       removes the link; both files are still there (it failed before with Io { op: "remove_dir", kind: NotADirectory }, the target emptied) */ }
 ```
 - [x] **Step 2: Run it and see it fail** — `cargo test -p croesus-core vault::swap && cargo test -p croesus-core vault::lockfile` does not compile: `cannot find function `install` in this scope` (E0425), and the same for `is_empty_or_absent`, `holds_vault` and the repair functions; `VaultLock`, `SwapLock`, `OldFolder` and `Repair` give "cannot find type … in this scope" (E0433), and the `pub use` line and the tests' imports `unresolved imports` (E0432).
 - [x] **Step 3: Implement the Produces list** exactly as the step list and the table say. `std::fs::rename` replaces an existing empty folder and fails on a non-empty one (seen on Linux), which is why row 3 removes R first. Not yet run on a Mac: if flushing a folder fails there, record it and decide in note `0010`.
@@ -867,7 +881,8 @@ pub fn unlock(paths: &VaultPaths, passphrase: &Passphrase) -> Result<VaultSessio
 pub fn unlock_at(paths: &VaultPaths, passphrase: &Passphrase, now: OffsetDateTime) -> Result<VaultSession>;   // unlock_with(.., db::MIGRATIONS)
 pub(crate) fn unlock_with(paths: &VaultPaths, passphrase: &Passphrase, now: OffsetDateTime, migrations: &[db::Migration]) -> Result<VaultSession>;
 pub struct UnverifiedDescription { pub vault_id: VaultId, pub kind: VaultKind, pub key_generation: u64, pub created_at: OffsetDateTime, pub passphrase_set_at: OffsetDateTime }
-pub fn peek(paths: &VaultPaths) -> Result<UnverifiedDescription>;   // header::load only: no key is used, so nothing in it is proven until an unlock succeeds
+pub fn peek(paths: &VaultPaths) -> Result<UnverifiedDescription>;   // header::load only: no key is used, so nothing in it is proven until an unlock succeeds;
+                                                                      // swap::refuse_links first (security review, F19 and F26)
 // session.rs
 pub struct VaultSession { /* private: connection, paths, header, data key, VaultLock, HeaderSource */ }
 impl VaultSession {
@@ -888,7 +903,7 @@ pub(crate) fn new_document_key() -> zeroize::Zeroizing<String>;   // age::x25519
 pub fn new_vault(dir: &Path) -> (VaultSession, RecoveryKey);
 ```
 `create_at`, in order (N = `<root>.rotating`, built through `VaultPaths::new(paths.sibling(".rotating"))`):
-1. `VaultKind::Real` in a debug build → `RealVaultInDevBuild`; then `swap::refuse_real_in_debug(paths)`, so that a debug build reads the kind of a vault beside the root before step 2's repair could move it (decision 17). Then `kdf.check()`, `passphrase.check_strength()` and `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time`, not a panic in the header code). Nothing has been touched yet.
+1. `swap::refuse_links(paths)` (added by the security review, findings F19 and F26). `VaultKind::Real` in a debug build → `RealVaultInDevBuild`; then `swap::refuse_real_in_debug(paths)`, so that a debug build reads the kind of a vault beside the root before step 2's repair could move it (decision 17). Then `kdf.check()`, `passphrase.check_strength()` and `settings::time_text(now)` (a time with no RFC 3339 form is `io.failed op=time`, not a panic in the header code). Nothing has been touched yet.
 2. `SwapLock`; `swap::repair_siblings`.
 3. The root must pass `swap::is_empty_or_absent`. If not: `AlreadyExists` when `swap::holds_vault`, otherwise `FolderNotEmpty`.
 4. In N: the private folder and its `vault/`; a random vault id, data key, hashing salt, recovery salt and recovery key.
@@ -900,7 +915,7 @@ pub fn new_vault(dir: &Path) -> (VaultSession, RecoveryKey);
 When the root was absent, the rename of the staged folder into place is itself the commit: a failure after it leaves a whole vault that opens with the passphrase, although the caller never received its recovery key (problem 16).
 
 `unlock_with`, in order (R, N and O as in task 1.6a):
-1. `swap::refuse_real_in_debug(paths)`.
+1. `swap::refuse_links(paths)` (added by the security review, findings F19 and F26); `swap::refuse_real_in_debug(paths)`.
 2. R holds no vault (`swap::holds_vault` is false: R absent, empty or holding other files) and neither O nor N exists → `NotFound`. No lock file is made in or beside a folder without a vault (decision 18); where O or N shows an interrupted swap, step 3 repairs it first.
 3. `SwapLock` (busy → `InUse`); `swap::repair_siblings`.
 4. `swap::holds_vault(R)` is false → `NotFound`. Nothing has been created inside R.
@@ -1016,7 +1031,7 @@ An error is returned only while `vault.json` holds no header that opens with the
 
 The two session methods keep the header read back in step 4. When a step fails, the file holds the old header, unless the new one failed its proof or an injected fault stood for an interruption after the rename; the session then takes what `header::load` gives, if it passes `verify_check` with the session's data key, so that `reauth` asks for the passphrase the next unlock will ask for.
 `recover_at`, in order: `new_passphrase.check_strength()` and `settings::time_text(now)`; steps 1 to 6 of `unlock_with`; `derive_key_b`, `wrap::unwrap` with `aad_recovery` (`None` → `WrongRecoveryKey`), `verify_check`; step 8 of `unlock_with`; the pattern above. Nothing after the pattern may return an error: the change is done and its new recovery key must reach the caller. Step 9 of `unlock_with` has nothing to do for the header just written (the pattern's step 5 retired the kept copy, or left it to the next unlock), so `recover_at` does not run it (changed by the review of tasks 1.5a to 1.6c: run there, it would have returned a failed retirement after the commit). The session reports the `HeaderSource` the header was first loaded from, as `unlock` does. `unlock_with`'s steps 1 to 6, 8 and 9 are the functions `open_folder`, `open_database` and `header_upkeep` in `mod.rs`, so `recover_at` runs the same code for steps 1 to 6 and 8.
-`test_recovery_key`, in order: `swap::refuse_real_in_debug`; `header::load`, and a `Real` header in a debug build → `RealVaultInDevBuild`; `derive_key_b`; `wrap::unwrap` (`WrongRecoveryKey`); `verify_check`.
+`test_recovery_key`, in order: `swap::refuse_links` (added by the security review, findings F19 and F26); `swap::refuse_real_in_debug`; `header::load`, and a `Real` header in a debug build → `RealVaultInDevBuild`; `derive_key_b`; `wrap::unwrap` (`WrongRecoveryKey`); `verify_check`.
 Step 9 of `unlock_with` gains its second half: when the header came from `Current` and `vault.json.prev` exists with other bytes, call `retire_previous`. This finishes a change that was cut off right after its rename. A kept copy that is missing needs nothing; one that cannot be read is `io.failed op=read_header`, and the unlock fails (not a state this code makes).
 - [x] **Step 1: Write the failing test**
 ```rust
@@ -1281,7 +1296,7 @@ pub fn copies_in(folder: &Path) -> Result<Vec<EarlierCopy>>;   // Croesus-backup
 pub(crate) fn copy_whole(paths: &VaultPaths, now: OffsetDateTime) -> Result<PathBuf>;
 ```
 `restore`, in order (R, N as in task 1.6a; "holds a vault" is `swap::holds_vault`):
-1. A backup that lies inside R, N, `<root>.old` or `<root>.trash` (paths compared as in step 1 of `write`) → `BackupInvalid { reason: "inside_vault" }`: the swap or its repair would move or delete it (added by the review of tasks 1.1b to 1.9). Read the backup's `vault.json`: missing → `BackupInvalid { reason: "missing_file" }`; an error from `Header::from_json` is returned unchanged. In a debug build a `Real` header → `RealVaultInDevBuild`, and then `swap::refuse_real_in_debug(paths)` for the present root. Nothing has been touched.
+1. `swap::refuse_links(paths)` (added by the security review, findings F19 and F26). A backup that lies inside R, N, `<root>.old` or `<root>.trash` (paths compared as in step 1 of `write`) → `BackupInvalid { reason: "inside_vault" }`: the swap or its repair would move or delete it (added by the review of tasks 1.1b to 1.9). Read the backup's `vault.json`: missing → `BackupInvalid { reason: "missing_file" }`; an error from `Header::from_json` is returned unchanged. In a debug build a `Real` header → `RealVaultInDevBuild`, and then `swap::refuse_real_in_debug(paths)` for the present root. Nothing has been touched.
 2. `SwapLock` (busy → `InUse`); `repair_siblings`. If R holds a vault: `VaultLock` (busy → `InUse`) and `repair_in_root`. If it holds none, R must pass `is_empty_or_absent`, else `FolderNotEmpty`.
 3. Unwrap the backup's data key with the credential (`WrongPassphrase` or `WrongRecoveryKey`); `verify_check`; `verify_with_key(backup, &data_key)`. A refusal up to here has changed nothing on disk.
 4. If R holds a vault, save its present state. Try, in this order: `header::load(paths)`; unwrap with the same credential; `verify_check`; `db::open` under its database sub-key; `backup::write` into `paths.snapshots()`; close the database.
@@ -1613,6 +1628,10 @@ mod common; use common::{run, run_with, P1, P2};
     [P1] prints "previous vault set aside: <path>"; rotate [P1] prints "delete old copy: <path>" */ }
 #[test] fn rotate_after_restoring_a_first_backup_lists_it() { /* backup --to b prints "backup written: <w>"; restore --from <w> with [P1];
     rotate [P1] prints "delete old backup: <w>" (it did not: the destination was stored after the backup's copy of the database was taken) */ }
+// Added by the security review (findings F19 and F26).
+#[cfg(unix)] #[test] fn rotate_through_a_link_is_refused() { /* a vault at <tmp>/elsewhere/target and the link <tmp>/link to it: rotate --dir <link> with [P1]
+    exits 1 with "error: vault.folder_unusable reason=link" and prints nothing (it printed "error: io.failed op=remove_dir kind=NotADirectory");
+    the link is still a link, the target's vault.json unchanged, and verify --dir <target> gives key generation 1 */ }
 #[test] fn backup_then_restore_round_trip() { /* backup --to b; restore --dir d2 --from <that folder>: "vault restored"; verify --dir d2 is ok */ }
 // Added by the review of tasks 1.1b to 1.9 (problem 19).
 #[test] fn restore_with_the_recovery_key_recovers() { /* backup --to b; restore --dir d2 --from <that folder> --recovery-key --passphrase-stdin with the

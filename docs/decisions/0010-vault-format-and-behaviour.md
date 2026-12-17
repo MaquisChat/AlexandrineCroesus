@@ -1482,3 +1482,33 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   line named the set-aside folder) and
   `rotate_after_restoring_a_first_backup_lists_it` (it failed before: only
   the snapshot was listed) in `vault_cli.rs`.
+- 2026-12-17, stage 1 security review, findings F19 and F26 (major): a
+  vault folder that is a symbolic link. The swap renames the root's own
+  name, so `install` renamed the link to `<root>.old` and then to
+  `<root>.trash`, and `remove_tree_marker_last` read through the link and
+  emptied the folder it pointed to, then failed on the link with
+  `io.failed op=remove_dir kind=NotADirectory`. This came after the
+  commit: create and rotation returned that error instead of the new
+  recovery key, and repair row 1 failed the same way at every later
+  unlock until the link was deleted by hand. New `swap::refuse_links`:
+  the root, `<root>.old`, `<root>.rotating` or `<root>.trash` that is a
+  link is refused with the new code `vault.folder_unusable reason=link`
+  (`Error::FolderUnusable`, the 33rd code), before anything is read
+  through it or any lock taken. `create_at`, `unlock_with`, `recover_at`,
+  `test_recovery_key`, `peek` (so the command-line tool refuses before it
+  asks for a secret), `backup::restore` and `repair_interrupted` call it
+  first. Refused, not resolved: resolving the link would make the session's
+  paths differ from the caller's, and the app chooses the folder (stage 3,
+  task 3.4, now says so). `remove_tree_marker_last` removes a `dir` that is
+  itself a link as a link and never reads through it, so a vault already
+  left in that state repairs. A link in a folder above the root changes
+  nothing, as every rename is made beside the root. Not done: the finding
+  also proposed treating failures in the clean-up after the commit as
+  non-fatal; with links refused, no cause the review found remains, and
+  problem 16 already records what such a failure leaves. New tests
+  `a_root_that_is_a_link_is_refused_before_anything_is_touched` in
+  `swap.rs` (it failed before: unlock through the link succeeded),
+  `a_link_to_delete_is_removed_and_not_followed` in `fsutil.rs` (it failed
+  before with `Io { op: "remove_dir", kind: NotADirectory }`) and
+  `rotate_through_a_link_is_refused` in `vault_cli.rs` (it failed before
+  with `error: io.failed op=remove_dir kind=NotADirectory`).

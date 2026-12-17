@@ -72,6 +72,27 @@ pub(crate) fn is_empty_or_absent(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// `FolderUnusable { reason: "link" }` when R, O, N or T is a symbolic link; otherwise
+/// `Ok(())` (an entry that cannot be read is left to the step that uses it). The swap renames
+/// these names themselves, so a linked root would be renamed as a link and the folder it points
+/// to emptied once the old folder is deleted (security review, findings F19 and F26). It reads
+/// only the four entries, takes no lock and writes nothing; every function that takes a vault's
+/// root calls it first.
+pub(crate) fn refuse_links(paths: &VaultPaths) -> Result<()> {
+    let names = [
+        paths.root().to_path_buf(),
+        paths.sibling(OLD),
+        paths.sibling(NEW),
+        paths.sibling(TRASH),
+    ];
+    for name in names {
+        if fs::symlink_metadata(&name).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(Error::FolderUnusable { reason: "link" });
+        }
+    }
+    Ok(())
+}
+
 /// In a release build, `Ok(())` at once. In a debug build, `RealVaultInDevBuild` when the
 /// header of R (`header::load`, with its fallback to `vault.json.prev`) or the header of O
 /// loads and says `Real`; anything else, a failed load included, is `Ok(())`. It takes no lock
@@ -223,13 +244,15 @@ pub(crate) fn repair_in_root(paths: &VaultPaths, _held: &VaultLock) -> Result<Re
     Ok(result)
 }
 
-/// Finishes or undoes a swap that was interrupted, as far as the files show it. In order: a
-/// debug build refuses a real vault (`refuse_real_in_debug`); the swap lock (busy: `InUse`);
+/// Finishes or undoes a swap that was interrupted, as far as the files show it. In order: no
+/// link among the swap's names (`refuse_links`); a debug build refuses a real vault
+/// (`refuse_real_in_debug`); the swap lock (busy: `InUse`);
 /// the repair beside the root; and, if the root holds a vault, its own lock (busy: `InUse`) and
 /// the repair inside it. Returns the first of the two results that is not `Nothing`. Files
 /// inside a vault are changed only under that vault's lock, so a program that is told
 /// `vault.in_use` has changed nothing in it.
 pub fn repair_interrupted(paths: &VaultPaths) -> Result<Repair> {
+    refuse_links(paths)?;
     refuse_real_in_debug(paths)?;
     let swap_lock = SwapLock::acquire(paths)?;
     let outside = repair_siblings(paths, &swap_lock)?;
@@ -498,6 +521,112 @@ mod tests {
         let (_tmp, paths) = fresh();
         let _held = SwapLock::acquire(&paths).unwrap();
         assert!(matches!(repair_interrupted(&paths), Err(Error::InUse)));
+    }
+
+    /// Every file under `dir`, at any depth, with its bytes; a link is listed as its target.
+    #[cfg(unix)]
+    fn tree(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut found = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                for (path, bytes) in tree(&entry.path()) {
+                    found.insert(Path::new(&entry.file_name()).join(path), bytes);
+                }
+            } else if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap();
+                found.insert(entry.file_name().into(), target.into_os_string().into_vec());
+            } else {
+                found.insert(
+                    entry.file_name().into(),
+                    std::fs::read(entry.path()).unwrap(),
+                );
+            }
+        }
+        found
+    }
+
+    // Added by the stage 1 security review (findings F19 and F26): a root that is a symbolic
+    // link was renamed itself by the swap, and the folder it points to emptied, after the
+    // commit; the new recovery key was never returned and every later unlock failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_is_a_link_is_refused_before_anything_is_touched() {
+        use std::os::unix::fs::symlink;
+
+        use crate::vault::backup::{self, Credential};
+        use crate::vault::testkit::{P1, P2, new_vault, t0};
+        use crate::vault::{
+            KdfParams, Passphrase, VaultKind, create_at, peek, recover_at, test_recovery_key,
+            unlock_at,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere").join("target");
+        std::fs::create_dir(tmp.path().join("elsewhere")).unwrap();
+        let (s, rk) = new_vault(&target);
+        let from = backup::create(&s, &tmp.path().join("b"), t0())
+            .unwrap()
+            .path;
+        s.lock();
+        let link = tmp.path().join("link");
+        symlink(&target, &link).unwrap();
+        let paths = VaultPaths::new(&link);
+        let before = tree(&target);
+        let refused = |result: crate::error::Result<()>| {
+            matches!(result, Err(Error::FolderUnusable { reason: "link" }))
+        };
+        let p1 = Passphrase::new(P1);
+        assert!(refused(unlock_at(&paths, &p1, t0()).map(drop)), "unlock");
+        assert!(
+            refused(recover_at(&paths, &rk, &Passphrase::new(P2), t0()).map(drop)),
+            "recover"
+        );
+        assert!(refused(test_recovery_key(&paths, &rk)), "test_recovery_key");
+        assert!(refused(peek(&paths).map(drop)), "peek");
+        assert!(
+            refused(backup::restore(&from, &paths, Credential::Passphrase(&p1), t0()).map(drop)),
+            "restore"
+        );
+        assert!(refused(repair_interrupted(&paths).map(drop)), "repair");
+        assert_eq!(tree(&target), before);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        for suffix in [".swap.lock", ".old", ".rotating", ".trash", ".snapshots"] {
+            assert!(
+                std::fs::symlink_metadata(paths.sibling(suffix)).is_err(),
+                "{suffix}"
+            );
+        }
+
+        // A new vault through a link to an empty folder.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let link = tmp.path().join("link2");
+        symlink(&empty, &link).unwrap();
+        let paths = VaultPaths::new(&link);
+        let created = create_at(&paths, &p1, VaultKind::Invented, KdfParams::FLOOR, t0());
+        assert!(refused(created.map(drop)), "create");
+        assert!(tree(&empty).is_empty());
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(std::fs::symlink_metadata(paths.sibling(".swap.lock")).is_err());
+
+        // A link in place of a folder the swap names beside the root is refused as well.
+        for suffix in [".old", ".rotating", ".trash"] {
+            let (_tmp, paths) = fresh();
+            let (s, _rk) = new_vault(paths.root());
+            s.lock();
+            symlink(&empty, paths.sibling(suffix)).unwrap();
+            let before = tree(paths.root());
+            assert!(refused(unlock_at(&paths, &p1, t0()).map(drop)), "{suffix}");
+            assert_eq!(tree(paths.root()), before, "{suffix}");
+            assert!(
+                std::fs::symlink_metadata(paths.sibling(suffix))
+                    .unwrap()
+                    .is_symlink()
+            );
+        }
     }
 
     #[cfg(debug_assertions)]

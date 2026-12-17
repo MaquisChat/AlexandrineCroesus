@@ -30,6 +30,10 @@ pub enum Error {
     /// The folder holds something other than a vault.
     #[error("vault.folder_not_empty")]
     FolderNotEmpty,
+    /// The vault's folder cannot be used as named: `link`, it or a folder the swap names beside
+    /// it is a symbolic link (added by the stage 1 security review, findings F19 and F26).
+    #[error("vault.folder_unusable reason={reason}")]
+    FolderUnusable { reason: &'static str },
     /// The header file cannot be read; `field` names the first bad field.
     #[error("vault.header_corrupt field={field}")]
     HeaderCorrupt { field: &'static str },
@@ -113,6 +117,7 @@ impl Error {
             Error::NotFound => "vault.not_found",
             Error::AlreadyExists => "vault.already_exists",
             Error::FolderNotEmpty => "vault.folder_not_empty",
+            Error::FolderUnusable { .. } => "vault.folder_unusable",
             Error::HeaderCorrupt { .. } => "vault.header_corrupt",
             Error::UnsupportedFormat => "vault.unsupported_format",
             Error::HeaderTampered => "vault.header_tampered",
@@ -196,6 +201,7 @@ mod tests {
             Error::NotFound,
             Error::AlreadyExists,
             Error::FolderNotEmpty,
+            Error::FolderUnusable { reason: "link" },
             Error::HeaderCorrupt { field: "format" },
             Error::UnsupportedFormat,
             Error::HeaderTampered,
@@ -235,7 +241,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 32);
+        assert_eq!(codes.len(), 33);
     }
 
     #[test]

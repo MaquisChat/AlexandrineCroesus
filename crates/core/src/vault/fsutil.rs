@@ -122,8 +122,14 @@ pub(crate) fn sync_dir(path: &Path) -> Result<()> {
 /// nothing else is left in `dir`: (1) every entry but the marker is deleted (a link is deleted
 /// itself, never what it points to); (2) `dir` is flushed; (3) the marker is deleted, if it is
 /// there; (4) `dir` itself; (5) its parent is flushed. A repair that finds the marker can
-/// therefore always start the deletion again.
+/// therefore always start the deletion again. A `dir` that is itself a symbolic link is
+/// removed as a link, and what it points to is never read (security review, findings F19 and
+/// F26).
 pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()> {
+    if fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        fs::remove_file(dir).map_err(io_error("remove_file"))?;
+        return sync_dir(&parent_of(dir));
+    }
     for entry in fs::read_dir(dir).map_err(io_error("read_dir"))? {
         let entry = entry.map_err(io_error("read_dir"))?;
         if entry.file_name() == marker {
@@ -165,5 +171,23 @@ mod tests {
         assert_private(&outer);
         assert!(create_private_dir_flushed(&deep).unwrap().is_empty());
         assert!(create_private_dir_flushed(tmp.path()).unwrap().is_empty());
+    }
+
+    // Added by the stage 1 security review (findings F19 and F26): a folder to delete that is
+    // a symbolic link is the link alone; what it points to is never read or emptied.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_delete_is_removed_and_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("g"), b"kept").unwrap();
+        std::fs::write(target.join("COMPLETE"), b"").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        remove_tree_marker_last(&link, "COMPLETE").unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read(target.join("g")).unwrap(), b"kept");
+        assert!(target.join("COMPLETE").exists());
     }
 }

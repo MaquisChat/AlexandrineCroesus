@@ -179,8 +179,10 @@ pub fn create(
 
 /// Makes a new vault at `paths` and opens it. The vault is built whole in `<root>.rotating`
 /// and swapped in (task 1.6a), so an interruption leaves no vault or a whole one. In order:
-/// 1. a `Real` vault in a debug build is `RealVaultInDevBuild`, and so is a debug build beside
-///    a real vault (`swap::refuse_real_in_debug`, before the repair of step 2 could move it);
+/// 1. the root, `<root>.old`, `<root>.rotating` or `<root>.trash` a symbolic link is
+///    `FolderUnusable` (`swap::refuse_links`); a `Real` vault in a debug build is
+///    `RealVaultInDevBuild`, and so is a debug build beside a real vault
+///    (`swap::refuse_real_in_debug`, before the repair of step 2 could move it);
 ///    `kdf` must lie between the floor and the ceiling, `passphrase` must reach the strength
 ///    floor, and `now` must have an RFC 3339 form. Nothing has been touched yet;
 /// 2. the swap lock, and the repair of an earlier swap beside the root;
@@ -205,6 +207,7 @@ pub fn create_at(
     kdf: KdfParams,
     now: OffsetDateTime,
 ) -> Result<(VaultSession, RecoveryKey)> {
+    swap::refuse_links(paths)?;
     if cfg!(debug_assertions) && kind == VaultKind::Real {
         return Err(Error::RealVaultInDevBuild);
     }
@@ -340,7 +343,8 @@ pub fn unlock_at(
 
 /// `unlock_at` with the migrations given. In order (R the root, O `<root>.old`, N
 /// `<root>.rotating`):
-/// 1. a debug build refuses a real vault (`swap::refuse_real_in_debug`);
+/// 1. a symbolic link among R, O, N and `<root>.trash` is `FolderUnusable`
+///    (`swap::refuse_links`); a debug build refuses a real vault (`swap::refuse_real_in_debug`);
 /// 2. R holds no vault (`swap::holds_vault`) and neither O nor N exists: `NotFound`, and no
 ///    lock file is made in or beside R. Where O or N shows an interrupted swap, step 3 repairs
 ///    it first;
@@ -389,6 +393,7 @@ pub(crate) fn unlock_with(
 /// Steps 1 to 6 of `unlock_with`: the vault's own lock, held, and the header with the file it
 /// came from.
 fn open_folder(paths: &VaultPaths) -> Result<(VaultLock, Header, HeaderSource)> {
+    swap::refuse_links(paths)?;
     swap::refuse_real_in_debug(paths)?;
 
     let interrupted =
@@ -617,11 +622,13 @@ pub fn recover_at(
 
 /// Checks that `key` opens the vault at `paths` (the "test my recovery key" action of
 /// docs/design.md section 9.2). It takes no lock and writes nothing, so it works while a
-/// session is open. In order: a debug build refuses a real vault
-/// (`swap::refuse_real_in_debug`); `header::load`, and a `Real` header in a debug build is
+/// session is open. In order: a symbolic link among the swap's names is `FolderUnusable`
+/// (`swap::refuse_links`); a debug build refuses a real vault (`swap::refuse_real_in_debug`);
+/// `header::load`, and a `Real` header in a debug build is
 /// `RealVaultInDevBuild`; key B; the recovery wrap (`WrongRecoveryKey`); the header check
 /// (`HeaderTampered`).
 pub fn test_recovery_key(paths: &VaultPaths, key: &RecoveryKey) -> Result<()> {
+    swap::refuse_links(paths)?;
     swap::refuse_real_in_debug(paths)?;
     let (found, _) = header::load(paths)?;
     if cfg!(debug_assertions) && found.kind == VaultKind::Real {
@@ -639,9 +646,12 @@ pub fn test_recovery_key(paths: &VaultPaths, key: &RecoveryKey) -> Result<()> {
     found.verify_check(&data_key)
 }
 
-/// What the header at `paths` says (`header::load`, with its fallback to `vault.json.prev`).
-/// It takes no lock, uses no key and writes nothing.
+/// What the header at `paths` says (`header::load`, with its fallback to `vault.json.prev`),
+/// once `swap::refuse_links` has found no symbolic link among the swap's names, so that a
+/// caller learns of one before it asks for a secret. It takes no lock, uses no key and writes
+/// nothing.
 pub fn peek(paths: &VaultPaths) -> Result<UnverifiedDescription> {
+    swap::refuse_links(paths)?;
     let (found, _) = header::load(paths)?;
     Ok(UnverifiedDescription {
         vault_id: found.vault_id,
