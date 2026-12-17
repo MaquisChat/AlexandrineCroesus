@@ -35,6 +35,11 @@ pub enum Error {
     /// `name`, its last part is not a name, such as `.` (findings F25 and F30).
     #[error("vault.folder_unusable reason={reason}")]
     FolderUnusable { reason: &'static str },
+    /// The vault's folder holds a file or folder that is not the vault's own, which a rotation
+    /// would discard with the old folder; nothing has been changed (added by the stage 1
+    /// security review, finding F18). No field: such a name is the owner's.
+    #[error("vault.folder_holds_other_files")]
+    FolderHoldsOtherFiles,
     /// The header file cannot be read; `field` names the first bad field.
     #[error("vault.header_corrupt field={field}")]
     HeaderCorrupt { field: &'static str },
@@ -121,6 +126,7 @@ impl Error {
             Error::AlreadyExists => "vault.already_exists",
             Error::FolderNotEmpty => "vault.folder_not_empty",
             Error::FolderUnusable { .. } => "vault.folder_unusable",
+            Error::FolderHoldsOtherFiles => "vault.folder_holds_other_files",
             Error::HeaderCorrupt { .. } => "vault.header_corrupt",
             Error::UnsupportedFormat => "vault.unsupported_format",
             Error::HeaderTampered => "vault.header_tampered",
@@ -168,6 +174,18 @@ mod tests {
     #[test]
     fn display_is_code_and_field_names_only() {
         assert_eq!(Error::WrongPassphrase.to_string(), "vault.wrong_passphrase");
+        // Added by the stage 1 security review (finding F18, reopened): no field, so that no
+        // name of the owner's files can reach the text.
+        assert_eq!(
+            (
+                Error::FolderHoldsOtherFiles.code(),
+                Error::FolderHoldsOtherFiles.to_string()
+            ),
+            (
+                "vault.folder_holds_other_files",
+                "vault.folder_holds_other_files".to_string()
+            )
+        );
         assert_eq!(
             Error::KdfOutOfRange {
                 field: "memory_kib"
@@ -205,6 +223,7 @@ mod tests {
             Error::AlreadyExists,
             Error::FolderNotEmpty,
             Error::FolderUnusable { reason: "link" },
+            Error::FolderHoldsOtherFiles,
             Error::HeaderCorrupt { field: "format" },
             Error::UnsupportedFormat,
             Error::HeaderTampered,
@@ -244,7 +263,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 33);
+        assert_eq!(codes.len(), 34);
     }
 
     #[test]

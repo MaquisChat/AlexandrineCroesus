@@ -77,13 +77,16 @@ impl fmt::Debug for RotateFailed {
 
 /// Replaces every key of the vault of `session`, which `passphrase` must open. In order (R the
 /// root, N `<root>.rotating`):
-/// 1. `now` must have an RFC 3339 form; the passphrase is hashed with the header's settings
-///    and must unwrap the data key (`WrongPassphrase`), as `VaultSession::reauth_at` checks it.
-///    This is the passphrase asked for again, so no `Reauth` is taken;
+/// 1. `now` must have an RFC 3339 form; R must hold nothing but a vault folder's own files
+///    (`swap::holds_only_vault_files`), else `FolderHoldsOtherFiles`, before the passphrase is
+///    hashed: step 8 discards the old folder whole, and a file of the owner's in it would go
+///    with it (security review, finding F18); the passphrase is hashed with the header's
+///    settings and must unwrap the data key (`WrongPassphrase`), as `VaultSession::reauth_at`
+///    checks it. This is the passphrase asked for again, so no `Reauth` is taken;
 /// 2. the swap lock (busy: `InUse`). A failure in steps 1 and 2 has changed nothing and hands
-///    the session back, so a mistyped passphrase does not lock the vault. From step 3 on a
-///    failure returns no session: the vault is locked, and the next unlock repairs what was
-///    left and opens the old state or the new one;
+///    the session back, so a mistyped passphrase or a file to move does not lock the vault.
+///    From step 3 on a failure returns no session: the vault is locked, and the next unlock
+///    repairs what was left and opens the old state or the new one;
 /// 3. N deleted if it exists (marker last, as the repair deletes it); one that holds anything
 ///    a swap does not put there (`swap::holds_only_vault_files`) is kept and is
 ///    `RepairUnclear { folder: "rotating" }` (security review, finding F29);
@@ -103,7 +106,9 @@ impl fmt::Debug for RotateFailed {
 ///    with the new data key, read back and checked before it is written to `N/vault.json`;
 ///    `N/vault` and N flushed (point `rotate.header_written`);
 /// 8. the session's database closed and its keys wiped, its `vault.lock` still held;
-///    `swap::install`, discarding the old folder;
+///    `swap::install`, discarding the old folder, which step 1 found to hold only the vault's
+///    own files (a file put there while the rotation runs is not seen, as with create and
+///    restore);
 /// 9. the vault's own lock on the new R, then the old one and the swap lock freed; the new
 ///    database opened; the session (`HeaderSource::Current`);
 /// 10. the report: the number of documents, and as `stale_backups` every folder
@@ -139,9 +144,15 @@ pub fn rotate(
     })
 }
 
-/// Steps 1 and 2 of `rotate`: the swap lock, held, once `now` and the passphrase pass.
+/// Steps 1 and 2 of `rotate`: the swap lock, held, once `now`, the vault folder and the
+/// passphrase pass.
 fn check(session: &VaultSession, passphrase: &Passphrase, now: OffsetDateTime) -> Result<SwapLock> {
     time_text(now)?;
+    // Refused, not kept aside: the rest of the old folder holds the old keys, which must not
+    // survive the rotation (security review, finding F18).
+    if !swap::holds_only_vault_files(session.paths().root())? {
+        return Err(Error::FolderHoldsOtherFiles);
+    }
     // The same hash and unwrap as step 1 asks for; the proof it returns is not needed.
     session.reauth_at(passphrase, now)?;
     SwapLock::acquire(session.paths())
@@ -339,6 +350,7 @@ fn stale_backups(session: &VaultSession, id: &VaultId, generation: u64) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use crate::error::Error;
@@ -661,6 +673,138 @@ mod tests {
         std::fs::remove_dir_all(&stray).unwrap();
         let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
         assert_eq!(s.key_generation(), 1);
+    }
+
+    /// Every file under `dir`, at any depth, with its bytes (these tests make no links).
+    fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        found
+    }
+
+    /// The invented contents of a file of the owner's put in the vault folder.
+    const NOTES: &[u8] = b"CANARY-R5T8KQ2W invented notes";
+
+    // Added by the stage 1 security review (finding F18, reopened): rotation discarded the old
+    // vault folder whole, with any file the owner had put in it, although the old keys are not
+    // in such a file. It now refuses the folder before it hashes, unwraps or writes anything
+    // (a wrong passphrase is not even tried), and hands the session back. The Finder's file is
+    // not the owner's and does not stop it.
+    #[test]
+    fn rotation_refuses_a_vault_folder_holding_other_files() {
+        // The owner's file, and what is moved out of the vault folder afterwards.
+        let cases = [
+            ("notes.txt", "notes.txt"),
+            ("vault/notes.txt", "vault/notes.txt"),
+            ("Receipts/notes.txt", "Receipts"),
+        ];
+        for (extra, moved) in cases {
+            let (tmp, paths, s, rk) = vault_with_two_documents();
+            let path = paths.root().join(extra);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, NOTES).unwrap();
+            std::fs::write(paths.root().join(".DS_Store"), b"").unwrap();
+            std::fs::write(paths.documents().join(".DS_Store"), b"").unwrap();
+            let before = files_under(tmp.path());
+
+            let mut s = s;
+            for passphrase in [P1, P2] {
+                let failed = rotate(s, &Passphrase::new(passphrase), t0()).unwrap_err();
+                assert!(
+                    matches!(failed.error, Error::FolderHoldsOtherFiles),
+                    "{extra}: {:?}",
+                    failed.error
+                );
+                assert_eq!(files_under(tmp.path()), before, "{extra}");
+                s = failed.session.expect("the session comes back");
+            }
+            assert_eq!(s.key_generation(), 1, "{extra}");
+            s.verify().unwrap();
+            s.lock();
+            test_recovery_key(&paths, &rk).unwrap();
+
+            // Moved out of the vault folder, the owner's file no longer stops the rotation.
+            let outside = tmp.path().join("moved");
+            std::fs::rename(paths.root().join(moved), &outside).unwrap();
+            let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+            let Rotated { session: s, .. } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+            assert_eq!(s.key_generation(), 2, "{extra}");
+            let kept = if outside.is_dir() {
+                outside.join("notes.txt")
+            } else {
+                outside
+            };
+            assert_eq!(std::fs::read(kept).unwrap(), NOTES, "{extra}");
+        }
+    }
+
+    // Added by the stage 1 security review (finding F18, reopened): a rotation of a vault folder
+    // holding a file of the owner's, cut short after its first rename or after its commit, left
+    // that file in `<root>.old` or `<root>.trash`, which the repair refuses to touch (finding
+    // F29), so every later unlock was `vault.repair_unclear` until the file was moved by hand;
+    // after the commit the new recovery key had never been shown. Rotation now refuses such a
+    // folder before it reaches any of its failure points, so none of these states can arise
+    // from it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_folder_holding_other_files_is_never_left_half_rotated() {
+        let points = [
+            "rotate.database_exported",
+            "rotate.documents_reencrypted",
+            "rotate.header_written",
+            "swap.marker_written",
+            "swap.old_renamed",
+            "swap.new_renamed",
+            "swap.committed",
+        ];
+        let mut seen = Vec::new();
+        for point in points {
+            let (_tmp, paths, s, rk) = vault_with_two_documents();
+            std::fs::write(paths.root().join("notes.txt"), NOTES).unwrap();
+            fault::arm(point);
+            let failed = rotate(s, &Passphrase::new(P1), t0()).unwrap_err();
+            fault::disarm();
+            let refused = (failed.error.to_string(), failed.session.is_some());
+            drop(failed);
+            let unlocked = match unlock_at(&paths, &Passphrase::new(P1), t0()) {
+                Ok(s) => format!("key generation {}", s.key_generation()),
+                Err(e) => e.to_string(),
+            };
+            let kept = std::fs::read(paths.root().join("notes.txt")).ok() == Some(NOTES.to_vec());
+            let left: Vec<&str> = [
+                (".rotating", paths.sibling(".rotating")),
+                (".old", paths.sibling(".old")),
+                (".trash", paths.sibling(".trash")),
+                ("COMPLETE", paths.root().join("COMPLETE")),
+            ]
+            .into_iter()
+            .filter(|(_, path)| path.exists())
+            .map(|(name, _)| name)
+            .collect();
+            let old_key_opens = test_recovery_key(&paths, &rk).is_ok();
+            seen.push((point, refused, unlocked, kept, left, old_key_opens));
+        }
+        let expected: Vec<_> = points
+            .into_iter()
+            .map(|point| {
+                (
+                    point,
+                    ("vault.folder_holds_other_files".to_owned(), true),
+                    "key generation 1".to_owned(),
+                    true,
+                    Vec::<&str>::new(),
+                    true,
+                )
+            })
+            .collect();
+        assert_eq!(seen, expected);
     }
 
     // Not in the plan's list (task 1.9, note 0010): what rotation keeps, what it replaces and

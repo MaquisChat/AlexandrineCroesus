@@ -260,6 +260,13 @@ fn say(parts: &[&str]) -> Result<(), CliError> {
 /// stage 1 security review, finding F23).
 const RECOVERY_NOT_FINISHED: &str = "recovery not finished: the vault is restored, but the recovery key you typed still opens it and its passphrase is the backup's; to set a new passphrase and recovery key, run croesus vault recover";
 
+/// What `rotate` prints when the vault folder holds a file or folder that is not the vault's
+/// own: the rotation would have discarded it with the old folder, so it is refused before
+/// anything is changed, and the owner moves such files out first. The error that follows names
+/// no file, since the names are the owner's (added by the stage 1 security review, finding
+/// F18).
+const OTHER_FILES_IN_VAULT_FOLDER: &str = "keys not rotated: the vault folder holds files that are not the vault's own; move them out of the vault folder, then run croesus vault rotate again";
+
 /// "recovery key: <77 characters>".
 fn say_recovery_key(key: &RecoveryKey) -> Result<(), CliError> {
     let display = Zeroizing::new(key.to_display());
@@ -522,18 +529,28 @@ fn test_recovery(common: &Common) -> Result<(), CliError> {
 }
 
 /// `rotate`: unlock, then `rotate::rotate` with the same passphrase. On failure the session it
-/// hands back, if any, is dropped, which locks the vault. Each older copy the report lists is
-/// printed as "delete old backup: <path>" for a backup and "delete old copy: <path>" for the
-/// others (an unfinished backup, a vault folder a restore set aside, a whole copy).
+/// hands back, if any, is dropped, which locks the vault; a vault folder holding other files
+/// (`vault.folder_holds_other_files`) prints `OTHER_FILES_IN_VAULT_FOLDER` before the error.
+/// Each older copy the report lists is printed as "delete old backup: <path>" for a backup and
+/// "delete old copy: <path>" for the others (an unfinished backup, a vault folder a restore set
+/// aside, a whole copy).
 fn rotate_keys(common: &Common) -> Result<(), CliError> {
     let paths = checked_paths(common, Action::Rotate)?;
     let (session, passphrase) = unlock(&paths, &mut Input::new(common.passphrase_stdin))?;
+    let rotated = rotate::rotate(session, &passphrase, OffsetDateTime::now_utc());
     let Rotated {
         session,
         recovery_key,
         report,
-    } = rotate::rotate(session, &passphrase, OffsetDateTime::now_utc())
-        .map_err(|failed| CliError::Core(failed.error))?;
+    } = match rotated {
+        Ok(rotated) => rotated,
+        Err(failed) => {
+            if matches!(failed.error, Error::FolderHoldsOtherFiles) {
+                say(&[OTHER_FILES_IN_VAULT_FOLDER])?;
+            }
+            return Err(CliError::Core(failed.error));
+        }
+    };
     session.lock();
     say(&["keys rotated"])?;
     say(&["key generation: ", &report.new_generation.to_string()])?;

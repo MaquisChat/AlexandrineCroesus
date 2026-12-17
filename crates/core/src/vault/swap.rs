@@ -304,8 +304,10 @@ pub(crate) const FINDER_FILE: &str = ".DS_Store";
 /// and count as something else; so does anything at `folder` that is not a folder. Nothing at
 /// `folder` holds nothing: `true`. The repair deletes or moves a folder only when this holds,
 /// and `backup::delete` deletes a folder that is not a backup only when this holds (added by
-/// the stage 1 security review, findings F15, F28 and F29). A later stage that puts another
-/// file or folder in the vault folder adds it here.
+/// the stage 1 security review, findings F15, F28 and F29); rotation, which discards the old
+/// vault folder whole, starts only when the vault folder passes it (finding F18), and restore
+/// otherwise keeps that folder whole. A later stage that puts another file or folder in the
+/// vault folder adds it here.
 pub(crate) fn holds_only_vault_files(folder: &Path) -> Result<bool> {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.is_dir() => {}

@@ -666,6 +666,57 @@ fn rotate_after_restoring_a_first_backup_lists_it() {
     );
 }
 
+/// `rotate` on a vault folder that holds a file of the owner's is refused before anything in it
+/// is changed: the code alone on standard error, a plain line saying what to do on standard
+/// output, exit status 1, and the file kept. Before, the rotation exited 0 and the file was gone
+/// from every folder (stage 1 security review, finding F18, reopened).
+#[test]
+fn rotate_refuses_a_vault_folder_holding_other_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("v");
+    let d = s(&dir);
+    let key = new_vault(&dir);
+    let notes = dir.join("notes.txt");
+    fs::write(&notes, b"invented notes").unwrap();
+    let header = fs::read(dir.join("vault.json")).unwrap();
+    let r = run(
+        &["vault", "rotate", "--passphrase-stdin", "--dir", d],
+        &[P1],
+    );
+    assert_eq!(
+        (r.code, r.err.as_str(), r.out.as_str()),
+        (
+            1,
+            "error: vault.folder_holds_other_files\n",
+            "keys not rotated: the vault folder holds files that are not the vault's own; move them out of the vault folder, then run croesus vault rotate again\n"
+        )
+    );
+    assert_eq!(fs::read(&notes).unwrap(), b"invented notes");
+    assert_eq!(fs::read(dir.join("vault.json")).unwrap(), header);
+    for suffix in [".rotating", ".old", ".trash"] {
+        assert!(!tmp.path().join(format!("v{suffix}")).exists(), "{suffix}");
+    }
+    let t = run(
+        &["vault", "test-recovery", "--passphrase-stdin", "--dir", d],
+        &[&key],
+    );
+    assert_eq!(
+        (t.code, t.out.as_str()),
+        (0, "recovery key ok\n"),
+        "{}",
+        t.err
+    );
+
+    // Moved out of the vault folder, the file no longer stops the rotation.
+    fs::rename(&notes, tmp.path().join("notes.txt")).unwrap();
+    let r = run(
+        &["vault", "rotate", "--passphrase-stdin", "--dir", d],
+        &[P1],
+    );
+    assert!(r.ok(), "{}", r.err);
+    assert_eq!(r.out.lines().nth(1), Some("key generation: 2"), "{}", r.out);
+}
+
 /// `rotate` through a folder that is a symbolic link is refused before anything is read or
 /// changed. Before, the swap renamed the link itself, emptied the folder it points to, failed
 /// after the commit with `io.failed op=remove_dir`, printed no recovery key, and every later

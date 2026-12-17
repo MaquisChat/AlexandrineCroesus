@@ -1570,7 +1570,9 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   under `<root>.trash` or `<root>.rotating` holds only vault files and is
   deleted; and a swap interrupted while the vault folder held a file of
   the owner's now stops at the repair, naming the folder, until that file
-  is moved. `docs/plan.md` section 5.4 tells later stages to add any new
+  is moved (since finding F18, reopened, rotation refuses such a folder
+  before it starts, so only a restore cut short can leave it so).
+  `docs/plan.md` section 5.4 tells later stages to add any new
   file in the vault folder to the list. The swap tests `interrupted_swap_ends_old_or_new`
   and `repair_finishes_a_roll_back_that_was_cut_short` now put
   `croesus.db` where they put `g`, and `rotation_keeps_the_rest_and_logs_it`
@@ -1652,7 +1654,10 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   which the repair refuses as `vault.repair_unclear` (finding F29), as
   it did before. Rotation still discards the old folder whole: its old
   keys must not survive, and `docs/plan.md` section 5 says the vault
-  folder holds only the files stage 1 puts there. New test
+  folder holds only the files stage 1 puts there. (Corrected by the stage
+  1 security review, finding F18, reopened: neither reason holds, and
+  rotation now refuses such a folder; see the dated line for F18,
+  reopened.) New test
   `restore_keeps_a_file_that_is_not_the_vaults_own` (`backup.rs`); it
   failed before (`Previous::BackedUp`, and the file was gone).
 - 2026-12-17, stage 1 security review, finding F31 (minor): restore never
@@ -1928,3 +1933,53 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   other character outside the alphabet still counts towards the length.
   New test `a_copied_key_with_other_dashes_and_spaces_parses`
   (`recovery.rs`); it failed before (`RecoveryKeyLength`).
+- 2026-12-17, stage 1 security review, finding F18, reopened (item 16;
+  minor): the re-check (note 0013) found the flaw fixed for restore still
+  in rotation. With `notes.txt` put in an invented vault's folder,
+  `croesus vault rotate` exited 0 and the file was gone from every folder:
+  step 8 discards the old folder whole (`OldFolder::Discard`). The line for
+  F18 above gave two reasons for that, and neither holds. The old keys are
+  in the vault's own files (`vault.json`, `vault.json.prev`, the database
+  and the document files), not in a file the owner put beside them, so
+  keeping that file keeps no old key. And `docs/plan.md` section 5.4
+  describes what the program writes into the folder; it does not permit
+  deleting what the owner adds. F29's check made it worse: cut short at
+  `swap.old_renamed` or `swap.new_renamed`, such a rotation left the file
+  in `<root>.old`, and every later command was `vault.repair_unclear
+  folder=old`; cut short at `swap.committed`, it left it in `<root>.trash`
+  (`folder=trash`), and the new recovery key had never been shown. The
+  vault stayed blocked until the file was moved by hand. Rotation now
+  refuses, in step 1, once `now` is checked and before the passphrase is
+  hashed or anything is unwrapped or written, a vault folder holding
+  anything `swap::holds_only_vault_files` does not accept, with the new
+  code `vault.folder_holds_other_files` (`Error::FolderHoldsOtherFiles`,
+  with no field: the names are the owner's). It hands the session back,
+  so the vault stays open, and none of the interrupted states above can
+  arise from a rotation. Refused rather than kept, as restore keeps it:
+  keeping it would mean setting the rest of the old folder aside, with
+  the old keys in it, or picking the owner's files out of it, for which
+  the swap has no step. `croesus vault rotate` prints `keys not rotated:
+  the vault folder holds files that are not the vault's own; move them out
+  of the vault folder, then run croesus vault rotate again` on standard
+  output, then the error, and exits 1. The Finder's `.DS_Store` does not
+  stop a rotation and goes with the old folder. Still so, and accepted as
+  for create and restore, which also check the folder before their long
+  work: a file put in the folder after step 1, while the rotation runs, is
+  not seen and is discarded. Every other operation that discards or
+  replaces the vault folder was checked for the same flaw, and none has
+  it: create refuses a folder holding anything but `vault.lock` and
+  `.DS_Store` (`vault.folder_not_empty`); restore keeps such a folder whole
+  (the line for F18 above); the repair deletes or moves none (F29); a
+  passphrase change, a recovery and an upgrade change files inside the
+  folder and discard none; an unlock's sweep removes only files named as
+  document files. `docs/plan.md` section 5.4 and task 3.12 name the new
+  refusal. New tests `rotation_refuses_a_vault_folder_holding_other_files`
+  (`rotate.rs`: a file in the root, one in `vault/` and a folder of the
+  owner's, with the right passphrase and a wrong one; it failed before:
+  the rotation succeeded), `a_folder_holding_other_files_is_never_left_half_rotated`
+  (`rotate.rs`, debug builds, every failure point of a rotation; it failed
+  before: `vault.repair_unclear folder=old` after `swap.old_renamed` and
+  `swap.new_renamed`, `folder=trash` after `swap.committed`, and the file
+  gone from the vault folder) and
+  `rotate_refuses_a_vault_folder_holding_other_files` (`vault_cli.rs`; it
+  failed before: exit 0, keys rotated); `codes_are_unique` now counts 34.
