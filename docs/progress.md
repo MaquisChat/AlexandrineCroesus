@@ -331,3 +331,38 @@ before stage 3 ends. Three questions are yours: whether using your
 recovery key should also replace the vault's inner key (I recommend yes),
 and two small wording fixes to the design. Next I start stage 2, reading
 bank and card files, while stage 0 waits for your own Mac build to open.
+
+## 2026-12-17 — Stage 2: one check of task 2.1 is still open
+
+**Who:** a Claude cloud session fixing the review of stage 2 tasks 2.1 to
+2.3 (a fuller entry follows when this session stops).
+
+**Half done**
+
+- Task 2.1, step 1: whether each of the four new libraries' repositories
+  (`csv`, `encoding_rs`, `toml`, `tar`) is marked archived on GitHub was
+  not read. GitHub refused this session those four repositories, on their
+  web pages and in its interface for programs ("access to this repository
+  is not enabled for this session"), the first time and again during the
+  review. The step had been ticked as if complete; the stage plan now keeps
+  this part as an unticked line, and note 0014 says what was read instead
+  (release tags and commits through `git`, last commits 2026-08-04 to
+  2026-12-16). The refusal was not worked around. Fallback until the owner
+  answers: the four libraries stay in use.
+
+**Owner, please** (whenever convenient; the work does not wait for it)
+
+- GitHub would not let this build session look at the pages of four
+  open-source libraries Croesus now uses, so I could not check that their
+  authors have not marked them "archived" (no longer looked after). Either
+  allow this session read access on GitHub to the repositories
+  `BurntSushi/rust-csv`, `hsivonen/encoding_rs`, `toml-rs/toml` and
+  `composefs/tar-rs`, or open `https://github.com/BurntSushi/rust-csv`,
+  `https://github.com/hsivonen/encoding_rs`, `https://github.com/toml-rs/toml`
+  and `https://github.com/composefs/tar-rs` in your browser and tell me
+  whether any of them shows a banner saying "This repository has been
+  archived by the owner".
+
+**Dependencies changed**
+
+- None.

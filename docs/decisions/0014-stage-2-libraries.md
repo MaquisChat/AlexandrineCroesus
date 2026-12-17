@@ -92,6 +92,20 @@
   settlement and the running totals it avoids); each file holds the rows the
   scenario gives its period, as `expected.json` counts them; the rate file's
   weekdays, its fixed day and its gap.
+- **2026-12-17, review of tasks 2.1 to 2.3. Task 2.1's check of whether each
+  repository is archived is still open**, not done: GitHub refused this
+  session the four repositories (below, "Why"), and recent commits do not
+  rule out a repository archived since its last commit. The step had been
+  ticked as if complete; the stage plan now keeps that part as an unticked
+  line under task 2.1's step 1. Following AGENTS.md ("Network access"), the
+  refusal is not worked around and the owner is asked either to enable read
+  access for `BurntSushi/rust-csv`, `hsivonen/encoding_rs`, `toml-rs/toml`
+  and `composefs/tar-rs`, or to open their four pages and say whether any
+  shows the archived banner. Fallback until then: the four crates stay
+  adopted on the releases, tags and commits read. The answer is added here
+  as a dated line; an archived repository means its crate is reconsidered,
+  with a note, before task 2.4 (`csv`, `encoding_rs`, `toml`) or task 2.13
+  (`tar`) relies on it.
 
 ## Crates
 
@@ -126,8 +140,12 @@ confirms each is maintained before adopting it. What was read on
   crates.io names the new place. Whether a repository is marked archived is
   shown only on its web page and in GitHub's interface for programs, and both
   answered "access to this repository is not enabled for this session" for
-  all four, so the archived mark itself was not read; a branch with commits
-  this autumn and a release since May is what was checked instead.
+  all four (asked again on 2026-12-17 during the review, the interface for
+  all four and the web page for `csv`: the same answer), so
+  the archived mark itself was not read. **That check is still open** (the
+  dated line above): a branch with commits since August and a release since
+  May is what was read, and it shows recent work but not that none of the
+  four has been archived since its last commit.
 - **Advisories** (the RustSec database as `cargo audit` fetched it,
   last commit 2026-12-16): none for `csv`, `csv-core`, `encoding_rs`, `toml`
   or any package below them. `tar` has four, all fixed before the locked
