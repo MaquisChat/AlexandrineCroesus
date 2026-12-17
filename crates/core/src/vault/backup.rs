@@ -2275,14 +2275,13 @@ mod tests {
         )
         .unwrap();
         // The recovery key opens the present vault too, so its state was backed up.
-        assert!(
-            matches!(report.previous, Previous::BackedUp(_)),
-            "{:?}",
-            report.previous
-        );
+        let Previous::BackedUp(snapshot) = report.previous else {
+            panic!("{:?}", report.previous)
+        };
         // Added by the review of tasks 1.1b to 1.9 (note 0010): the report says the recovery key
         // was used, so that the caller goes on to `recover`, which makes the owner choose a new
-        // passphrase and take a new recovery key (design 9.2); the key typed then opens nothing.
+        // passphrase and take a new recovery key (design 9.2); the key typed then opens nothing
+        // in the vault folder.
         assert!(report.needs_recover);
         let (s, rk2) = recover_at(
             &paths,
@@ -2301,6 +2300,17 @@ mod tests {
             unlock_at(&paths, &Passphrase::new(P1), t0()),
             Err(Error::WrongPassphrase)
         ));
+        // Changed by the stage 1 security review (findings F1 and F35): the snapshot of the state
+        // before, and the backup restored, still open with the key typed, which
+        // `RECOVERY_WARNING` tells the owner.
+        for copy in [&snapshot, &backup] {
+            test_recovery_key(&VaultPaths::new(copy), &rk).unwrap();
+        }
+        assert!(
+            crate::vault::RECOVERY_WARNING.contains("the recovery key you just used"),
+            "{}",
+            crate::vault::RECOVERY_WARNING
+        );
     }
 
     // Added by the review of tasks 1.1b to 1.9 (note 0010): a backup put inside the vault folder

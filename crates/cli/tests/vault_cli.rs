@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use croesus_core::vault::{
-    self, EARLIER_COPIES_WARNING, KdfParams, Passphrase, VaultKind, VaultPaths, backup,
+    self, EARLIER_COPIES_WARNING, KdfParams, Passphrase, RECOVERY_WARNING, VaultKind, VaultPaths,
+    backup,
 };
 use time::OffsetDateTime;
 
@@ -442,6 +443,9 @@ fn recover_then_old_passphrase_fails() {
     assert_eq!(new_key.len(), 77);
     assert_ne!(new_key, key);
     assert!(!c.out.lines().any(|l| l.starts_with("passphrase: ")));
+    // Added by the stage 1 security review (findings F1 and F35): earlier copies still open
+    // with the old passphrase and the key typed, and the owner is told.
+    assert_eq!(c.out.lines().last(), Some(RECOVERY_WARNING));
     assert!(
         !run(
             &["vault", "verify", "--passphrase-stdin", "--dir", d],
@@ -485,13 +489,14 @@ fn recover_with_a_generated_passphrase_prints_it() {
     );
     assert!(c.ok(), "{}", c.err);
     let lines: Vec<&str> = c.out.lines().collect();
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert_eq!(lines[0], "vault recovered");
     let words = lines[1].strip_prefix("passphrase: ").unwrap();
     assert_eq!(words.split(' ').count(), 6);
     let new_key = lines[2].strip_prefix("recovery key: ").unwrap();
     assert_eq!(new_key.len(), 77);
     assert_ne!(new_key, key);
+    assert_eq!(lines[3], RECOVERY_WARNING);
     let v = run(
         &["vault", "verify", "--passphrase-stdin", "--dir", d],
         &[words],
@@ -827,12 +832,15 @@ fn restore_with_the_recovery_key_recovers() {
     let r = restore(&d2, &[&key, P2]);
     assert!(r.ok(), "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert_eq!(lines[0], "vault restored");
     assert_eq!(lines[1], "vault recovered");
     let new_key = lines[2].strip_prefix("recovery key: ").unwrap();
     assert_eq!(new_key.len(), 77);
     assert_ne!(new_key, key);
+    // Added by the stage 1 security review (findings F1 and F35): the backup restored still
+    // opens with the key typed, and the owner is told.
+    assert_eq!(lines[3], RECOVERY_WARNING);
     let verify = |p: &str| {
         run(
             &["vault", "verify", "--passphrase-stdin", "--dir", s(&d2)],

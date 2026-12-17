@@ -42,8 +42,8 @@ pub use passphrase::{MIN_GUESSES_LOG10, Passphrase};
 pub use process::{core_dump_limit, harden_process};
 pub use recovery::RecoveryKey;
 pub use session::{
-    EARLIER_COPIES_WARNING, PassphraseChanged, REAUTH_FRESH_SECONDS, Reauth, VaultSession,
-    VerifyReport,
+    EARLIER_COPIES_WARNING, PassphraseChanged, REAUTH_FRESH_SECONDS, RECOVERY_WARNING, Reauth,
+    VaultSession, VerifyReport,
 };
 pub use swap::{Repair, repair_interrupted};
 

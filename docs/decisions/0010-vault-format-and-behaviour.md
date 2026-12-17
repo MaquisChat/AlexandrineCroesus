@@ -130,8 +130,10 @@ commit carries it.
   Reason: design 9.7 wins over the roadmap's longer list; a hidden
   65-character entry cannot be typed reliably. A restore with the recovery
   key goes on to `recover` in the same run, so the key typed opens nothing
-  afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem
-  19). The rules hold for every vault the secret read can reach: the one
+  in the vault folder afterwards (design 9.2; added by the review of tasks
+  1.1b to 1.9, problem 19); earlier copies, the backup restored and the
+  copy in `<dir>.snapshots` among them, still open with it, and the command
+  says so (corrected by the security review, findings F1 and F35). The rules hold for every vault the secret read can reach: the one
   named (for `restore`, the backup), the one a restore would replace, and
   the one a swap cut short left in `<dir>.old`, which the core's repair
   moves back before it tries the secret (added by the review of tasks 1.10
@@ -1657,3 +1659,34 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   in `docs/plan.md` says the app follows `backup_due`. New test
   `a_last_backup_dated_in_the_future_is_due` (`backup.rs`); it failed
   before (`false` one second ahead).
+- 2026-12-17, stage 1 security review, findings F1, F35 and F3 (minor):
+  a recovery keeps the data key, as a passphrase change does, so every
+  earlier header (a backup, the backup a restore with `--recovery-key`
+  put in place, the copy of the vault that restore or an upgrade keeps in
+  `<root>.snapshots`, a folder set aside) still opens with the old
+  passphrase and with the recovery key just used, and with a database
+  copied later it opens later data too. The claim "the key typed opens
+  nothing afterwards" (decision 29 here and in the plan, the plan's task
+  1.10 text, `vault_cmd.rs` and a test comment in `backup.rs`) now says
+  "in the vault folder", and names the copies that still open. The new
+  constant `RECOVERY_WARNING` (`session.rs`, exported with
+  `EARLIER_COPIES_WARNING`) says so in plain words; `croesus vault
+  recover` and `restore --recovery-key` print it after the new recovery
+  key, and `docs/plan.md` (section 5.4 and task 3.4) asks the app to show
+  it. `recover` keeps its section 5.4 signature, so the warning is a
+  constant the caller shows, not a returned value. `EARLIER_COPIES_WARNING`
+  gains a sentence: anyone with such a copy and the old passphrase can also
+  open copies made later, until the keys are rotated. Design 9.2's
+  sentence ("does not protect copies made earlier") has the same gap; the
+  design is the owner's, so the stage report tells them rather than this
+  change editing it. Whether a recovery should also replace the data key
+  (a rotation) is a question for the owner; until answered, both warnings
+  send the owner to Rotate keys. New test
+  `an_earlier_header_opens_copies_made_later_and_the_warning_says_so`
+  (`session.rs`; it failed before on the warning's text), and the tests
+  `recover_then_old_passphrase_fails`,
+  `recover_with_a_generated_passphrase_prints_it` and
+  `restore_with_the_recovery_key_recovers` (`vault_cli.rs`) now expect the
+  warning as the last line (they failed before: no such line);
+  `restore_with_a_recovery_key_then_recover` (`backup.rs`) now shows the
+  snapshot and the backup still opening with the key typed.

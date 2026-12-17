@@ -35,8 +35,17 @@ use crate::settings::{
 /// How long a `Reauth` stays fresh: two minutes.
 pub const REAUTH_FRESH_SECONDS: i64 = 120;
 
-/// What the app shows after a passphrase change (docs/design.md section 9.2).
-pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not protect copies of your data made earlier, such as backups or a copy someone has already taken: those still open with the old passphrase. To protect against that, use Rotate keys and then delete the older backups.";
+/// What the app shows after a passphrase change (docs/design.md section 9.2). The change keeps
+/// the data key, so a header from an earlier copy, with the old passphrase, also opens copies
+/// of the database made later (said since the stage 1 security review, finding F3).
+pub const EARLIER_COPIES_WARNING: &str = "Changing the passphrase does not protect copies of your data made earlier, such as backups or a copy someone has already taken: those still open with the old passphrase. Anyone who has such a copy and the old passphrase can also open copies of your data made later, until the keys are rotated. To protect against that, use Rotate keys and then delete the older backups.";
+
+/// What the app shows after a recovery (`recover`, and a restore with the recovery key that
+/// goes on to it), with the new recovery key. Recovery keeps the data key: backups, the copies
+/// in `<root>.snapshots` (a restore or an upgrade takes them) and a folder set aside still open
+/// with the old passphrase and with the recovery key just used, and so do copies made later
+/// with such a header (added by the stage 1 security review, findings F1 and F35).
+pub const RECOVERY_WARNING: &str = "Using the recovery key does not protect copies of your data made earlier, such as backups, the copies kept beside the vault folder or a copy someone has already taken: those still open with the old passphrase and with the recovery key you just used. Anyone who has such a copy and either of them can also open copies of your data made later, until the keys are rotated. To protect against that, use Rotate keys and then delete the older backups.";
 
 /// A changed passphrase, and the warning the app must show with it.
 #[must_use]
@@ -1045,6 +1054,33 @@ mod tests {
             std::fs::read(paths.header_prev()).unwrap()
         );
         test_recovery_key(&paths, &rk).unwrap();
+    }
+
+    // Added by the stage 1 security review (finding F3): a passphrase change keeps the data key,
+    // so a header copied before it opens, with the old passphrase, a database copied after it;
+    // the warning spoke only of copies made earlier.
+    #[test]
+    fn an_earlier_header_opens_copies_made_later_and_the_warning_says_so() {
+        let (tmp, root, paths) = fresh();
+        let (mut s, _rk) = new_vault(&root);
+        let earlier = VaultPaths::new(tmp.path().join("earlier"));
+        std::fs::create_dir(earlier.root()).unwrap();
+        std::fs::copy(paths.header(), earlier.header()).unwrap();
+        let r = s.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        let _done = s.change_passphrase(&r, &Passphrase::new(P2), t0()).unwrap();
+        settings::set(s.conn(), "after", "1").unwrap();
+        s.lock();
+        std::fs::copy(paths.database(), earlier.database()).unwrap();
+        let old = unlock_at(&earlier, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(
+            settings::get(old.conn(), "after").unwrap().as_deref(),
+            Some("1")
+        );
+        old.lock();
+        assert!(
+            EARLIER_COPIES_WARNING.contains("copies of your data made later"),
+            "{EARLIER_COPIES_WARNING}"
+        );
     }
 
     #[cfg(debug_assertions)]

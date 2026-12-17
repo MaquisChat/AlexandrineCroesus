@@ -17,7 +17,8 @@ use croesus_core::settings;
 use croesus_core::vault::backup::{self, Credential, Previous, RestoreReport};
 use croesus_core::vault::rotate::{self, Rotated};
 use croesus_core::vault::{
-    self, HeaderSource, Passphrase, RecoveryKey, VaultKind, VaultPaths, VaultSession,
+    self, HeaderSource, Passphrase, RECOVERY_WARNING, RecoveryKey, VaultKind, VaultPaths,
+    VaultSession,
 };
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
@@ -491,7 +492,9 @@ fn recover(common: &Common, generate: bool) -> Result<(), CliError> {
     finish_recovery(&paths, &key, &new)
 }
 
-/// `vault::recover`, then "vault recovered", the generated passphrase and the new recovery key.
+/// `vault::recover`, then "vault recovered", the generated passphrase, the new recovery key and
+/// `RECOVERY_WARNING`: earlier copies still open with the old passphrase and the key typed
+/// (added by the stage 1 security review, findings F1 and F35).
 fn finish_recovery(
     paths: &VaultPaths,
     key: &RecoveryKey,
@@ -501,7 +504,8 @@ fn finish_recovery(
     session.lock();
     say(&["vault recovered"])?;
     say_generated(new)?;
-    say_recovery_key(&new_key)
+    say_recovery_key(&new_key)?;
+    say(&[RECOVERY_WARNING])
 }
 
 /// `test-recovery`: `vault::test_recovery_key`, which takes no lock and writes nothing.
@@ -563,8 +567,10 @@ fn write_backup(common: &Common, to: &Path) -> Result<(), CliError> {
 /// which the restore's repair moves back before it tries the secret on it (added by the review
 /// of tasks 1.10 to 1.11b). Every secret is read, and a new passphrase checked, before
 /// anything is restored. With the recovery key, `vault::recover` follows with the same key,
-/// so that the key typed opens nothing afterwards (docs/design.md section 9.2); if it fails,
-/// the vault is restored and `croesus vault recover` finishes the change.
+/// so that the key typed opens nothing in the vault folder afterwards (docs/design.md section
+/// 9.2); the backup restored and the copy of the vault that was there still open with it, which
+/// `RECOVERY_WARNING` says (security review, findings F1 and F35). If it fails, the vault is
+/// restored and `croesus vault recover` finishes the change.
 fn restore(
     common: &Common,
     from: &Path,
