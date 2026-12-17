@@ -239,6 +239,53 @@
   error; each date form and order, dates that need no order, a stated order,
   and a broken record refused before the question; more amounts; Windows-1252
   text and a UTF-16 mark.
+- **2026-12-17, task 2.7. The card-payment words removed from the front of a
+  description come from general knowledge of bank wording, not from a source
+  read for this project** (`NOISE_PREFIXES` in
+  `crates/core/src/import/normalise.rs`, under a comment saying so), longest
+  first: `DEBIT CARD PURCHASE`, `PAIEMENT PAR CARTE`, `POS PURCHASE`,
+  `PAIEMENT CB`, `MASTERCARD`, `POS DEBIT`, `CHECKCARD`, `ACHAT CB`,
+  `CARTE`, `VISA`, `CB`. Unconfirmed with them: that a card's last four
+  follow as `X` or `*` and four digits, a day and month as `dd/dd`, and a
+  reference as a last word of six or more digits, alone or after `#`. This is
+  version 1 of the cleaning (stage 2 plan, decision 11); changing it means
+  recomputing every stored cleaned description and fingerprint from the
+  original in the same change, with a decision note.
+- **2026-12-17, task 2.7. Builder choices in the cleaning** that the stage
+  plan leaves open:
+  - White space is Rust's `char::is_whitespace` (Unicode white space, the
+    no-break spaces included). Digits are ASCII digits only, so digits of
+    another script never make a reference number or a card's last four.
+  - The prefixes, the card word and the day and month are matched on the
+    upper-cased text, so `carte x0004` goes as `CARTE X0004` does. A prefix
+    goes only as whole words followed by a space: `VISA` alone, `VISAGE` and
+    `CBS` stay. After each prefix at most one card word, then at most one day
+    and month, go, in that order only.
+  - When nothing is left, the whole upper-cased text of step 2 is kept,
+    prefixes included.
+  - Upper-casing is `str::to_uppercase`, whose tables come with the pinned
+    toolchain. A toolchain that moves to a newer Unicode version could in
+    principle change the cleaned form of a rare letter; that would be a
+    change to version 1 and needs the recomputing above. The tests pin `ß`
+    and `é`.
+  - The fingerprint joins the account id as a whole number, the date from
+    task 2.1's `date_to_text`, the amount and the cleaned description. Only
+    the last can hold U+001F, so the joined text reads back one way. The hex
+    comes from task 2.4's `sha256_hex`.
+  - An ordinal counts in a `u32` that stops at its largest value rather than
+    wrapping; a file of at most 64 MiB cannot reach it, and two equal
+    ordinals would be refused by the ledger's unique index.
+  - The stage plan's step 2 is corrected: Rust 1.97 also reports `cannot
+    find function, tuple struct or tuple variant` `AccountId`, because the
+    file holding only the tests has no `use` line yet.
+- **2026-12-17, task 2.7. Tests added beside the plan's**, inline in
+  `normalise.rs`: the prefix list's form and order; every prefix removed in
+  either case and only as whole words; repeated prefixes, and the card word
+  and the day and month only once each and only after a prefix; which
+  trailing numbers go and which stay; nothing left; Unicode white space,
+  letters and other scripts' digits; the fingerprint as the hash of the four
+  fields joined, each field changing it; ordinals of an empty list and of
+  distinct and equal fingerprints.
 
 ## Why
 
@@ -275,3 +322,5 @@ dependency changed.
 Task 2.6 adds `crates/core/src/import/qif.rs` and its tests in
 `crates/core/tests/readers.rs` and declares the module in `import/mod.rs`; no
 dependency changed.
+Task 2.7 adds `crates/core/src/import/normalise.rs` with its tests inline and
+declares the module in `import/mod.rs`; no dependency changed.
