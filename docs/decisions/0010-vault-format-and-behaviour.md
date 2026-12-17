@@ -360,7 +360,10 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   (one test run, process start included; 0.135 s before), because the blocks
   are written once when reserved and once when wiped.
 - 2026-12-16, review of tasks 1.1a to 1.4, what still stays behind, for the
-  review of task 1.12 (item 7). None of it is on the heap; all are stack
+  review of task 1.12 (item 7). (Corrected by the stage 1 security review,
+  finding F6: this line said "None of it is on the heap", which is not so
+  for the normalising iterator and `zxcvbn`, as the lines for 1.1a say; see
+  the dated line for F6.) Stack
   copies inside library code that no feature reaches, overwritten by later
   calls but not wiped: in `argon2`, the output copy in `blake2b_long` (for
   the last hash, key A itself) and the hashes of the first two blocks of
@@ -1729,3 +1732,31 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `recover_at` and `backup::restore` with the recovery key. Checked against
   the finding's mutation (the check removed from both functions, and from
   `recover_at` alone): it failed. The code is unchanged.
+- 2026-12-17, stage 1 security review, finding F6 (item 7; minor): what a
+  typed passphrase leaves on the heap, freed unwiped, in the process that
+  checks or uses it. The line for the review of tasks 1.1a to 1.4 said none
+  of the residue was on the heap; that was not so. Read in the sources that
+  day: `zxcvbn` 3.1.1 copies the first 100 characters of the passphrase into
+  a `String` (`src/lib.rs` line 165), and from it makes a lower-case copy
+  (`src/matching/mod.rs` line 104), a reversed copy (line 154), a list of
+  its characters (line 232), one `String` for each set of look-alike
+  substitutions it tries (line 188) and one `String` for each part it
+  matches (lines 476, 506, 585, 676 and 721 among others), which the result
+  it returns still holds; `check_strength` drops that result at once. This
+  happens each time a typed passphrase is set: `create`, a passphrase
+  change, `recover`, and a restore with the recovery key. The normalising
+  iterator of `unicode-normalization` 0.1.26 moves the characters it is
+  reordering to the heap once more than four wait (`src/decompose.rs` line
+  35, and in `src/recompose.rs`), at every `Passphrase::new`. In `croesus`
+  there are also `rpassword`'s growing buffer and the lines of standard
+  input (lines for task 1.10). Each copy gives the passphrase, or its first
+  100 characters, which with `vault.json` opens the vault, until the
+  allocator reuses that memory. No feature of either library wipes them,
+  and nothing in this code base can, short of a memory allocator for the
+  whole program that wipes what is freed, which needs unsafe code beyond
+  the three functions the plan allows. `croesus` ends right after, so in
+  stage 1 the copies last seconds, and design 9.1 already leaves out
+  anything acting as the owner's account. They stay for stage 1. Before the
+  app keeps an unlocked session open, task 3.4 in `docs/plan.md` clears
+  them (for example with a wiping allocator in each binary) or has the
+  owner accept them in plain words. No code changed.
