@@ -273,7 +273,7 @@ pub fn bare_transaction(conn: &rusqlite::Connection, account: AccountId) -> Tran
 ```
 Errors: `InstitutionCountry` (`ledger.institution_country`), `NoSplits` (`ledger.no_splits`), `SplitSum` (`ledger.split_sum`), `OriginalDescriptionFixed` (`ledger.original_description_fixed`), `SplitTransactionFixed` (`ledger.split_transaction_fixed`), `LastSplit` (`ledger.last_split`), `AccountNumber` (`ledger.account_number`), `DeferredCard` (`ledger.deferred_card`), `AccountNotFound` (`ledger.account_not_found`), `TransactionNotFound` (`ledger.transaction_not_found`), `InvariantBroken(InvariantReport)` (`ledger.invariant`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 ```rust
 #[test] fn fresh_vault_has_two_system_categories_and_is_clean() {
     let (_dir, s) = invented_vault(); assert_eq!(count(s.conn(), "SELECT count(*) FROM categories"), 2);
@@ -328,8 +328,8 @@ Errors: `InstitutionCountry` (`ledger.institution_country`), `NoSplits` (`ledger
     assert_eq!(fs::read_dir(paths.snapshots()).unwrap().count(), 1); s.lock();   // stage 1 took its snapshot before the upgrade
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --test ledger --test vault_fixture` does not compile: unresolved import `croesus_core::ledger`.
-- [ ] **Step 3: Write `crates/core/migrations/0002_ledger.sql` exactly as below and register it after `0001`; raise `number_of_upgrade_files_is_pinned` to 2.** `import_batches` is created here, not in `0003`, because `transactions` refers to it.
+- [x] **Step 2: Run and see them fail.** With `tests/support/mod.rs` written beside the tests (its helpers are test code; without the file the run reports the missing module instead), `cargo test --locked -p croesus-core --test ledger --test vault_fixture` does not compile: unresolved import `croesus_core::ledger`, and, for the longer paths, cannot find `ledger` in `croesus_core` (Rust 1.97; corrected 2026-12-17, note 0014).
+- [x] **Step 3: Write `crates/core/migrations/0002_ledger.sql` exactly as below and register it after `0001`; raise `number_of_upgrade_files_is_pinned` to 2.** `import_batches` is created here, not in `0003`, because `transactions` refers to it.
 ```sql
 CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, country TEXT NOT NULL CHECK (country IN ('US','FR')), created_at TEXT NOT NULL) STRICT;
 CREATE TABLE accounts (
@@ -383,9 +383,9 @@ CREATE TRIGGER splits_keep_one BEFORE DELETE ON splits
   BEGIN SELECT RAISE(ABORT, 'ledger.last_split'); END;
 ```
 The file name of an import is deliberately not a column. `payee_id` and `item_id` stay NULL until stages 3 and 7. These triggers were run against `rusqlite` 0.43.0 on 2026-12-11: each raises `rusqlite::Error::SqliteFailure` whose message is the quoted code, and deleting a transaction still removes its last split through the cascade.
-- [ ] **Step 4: Implement the `ledger` signatures and the support helpers.** `insert` and `set_splits` check `splits` is not empty and `checked_sum` of the split amounts equals the transaction amount before writing anything; `set_splits` inserts the new splits and then deletes the old ones. `add_institution` returns the id of an institution already stored under `name`, or `InstitutionCountry` when its country differs. `from_sqlite` maps a `SqliteFailure` whose message is one of the three trigger codes to its variant and hands every other error to `map_sqlite`; every `rusqlite` call in this stage's code uses it. `add_account` refuses a `number_last4` longer than 4 characters, and a `settled_by` unless the kind is `Card` and the settling account has the same currency. `check_invariants` returns, each list in id order: transactions with no split; transactions whose splits do not add up to `amount_minor`; transactions whose partner does not point back or is in the same account; card counter-entries (source `manual` and a `source_id` beginning `settlement:`, which only task 2.10 writes) with no partner.
-- [ ] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core` (stage 1's tests included: the migration, backup and rotation tests run the new file too)
-- [ ] **Step 6: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add ledger tables, database rules and the invariant check"`
+- [x] **Step 4: Implement the `ledger` signatures and the support helpers.** `insert` and `set_splits` check `splits` is not empty and `checked_sum` of the split amounts equals the transaction amount before writing anything; `set_splits` inserts the new splits and then deletes the old ones. `add_institution` returns the id of an institution already stored under `name`, or `InstitutionCountry` when its country differs. `from_sqlite` maps a `SqliteFailure` whose message is one of the three trigger codes to its variant and hands every other error to `map_sqlite`; every `rusqlite` call in this stage's code uses it. `add_account` refuses a `number_last4` longer than 4 characters, and a `settled_by` unless the kind is `Card` and the settling account has the same currency. `check_invariants` returns, each list in id order: transactions with no split; transactions whose splits do not add up to `amount_minor`; transactions whose partner does not point back or is in the same account; card counter-entries (source `manual` and a `source_id` beginning `settlement:`, which only task 2.10 writes) with no partner.
+- [x] **Step 5: Run and see them pass.** `cargo test --locked -p croesus-core` (stage 1's tests included: the migration, backup and rotation tests run the new file too)
+- [x] **Step 6: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add ledger tables, database rules and the invariant check"`
 
 ### Task 2.3: Invented bank files
 **Files:**

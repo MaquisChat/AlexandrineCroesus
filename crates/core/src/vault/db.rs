@@ -35,11 +35,19 @@ pub(crate) struct Migration {
 
 /// Every migration file of this build, in order. Stage 1 owns `0001`; each later stage takes
 /// the next free numbers.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "vault",
-    sql: include_str!("../../migrations/0001_vault.sql"),
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "vault",
+        sql: include_str!("../../migrations/0001_vault.sql"),
+    },
+    // Stage 2, task 2.2: the ledger tables and the triggers that guard them.
+    Migration {
+        number: 2,
+        name: "ledger",
+        sql: include_str!("../../migrations/0002_ledger.sql"),
+    },
+];
 
 // `Error::Database` codes that SQLite does not give.
 /// The error did not come from SQLite.

@@ -37,6 +37,46 @@
   read as the rules say, not guessed; if a layout sample shows such cells, a
   profile field adds the reading (as the plan's decision 2 says for a leading
   `+`).
+- **2026-12-17, task 2.2. The vault module changes in one place**:
+  `crates/core/src/vault/db.rs` lists `Migration { number: 2, name:
+  "ledger" }` after `0001` in `MIGRATIONS`, and nothing else in `vault/`
+  changes. `crates/core/migrations/0002_ledger.sql` is the stage plan's text,
+  byte for byte. The vault does not depend on the ledger: `ledger::verify`
+  calls `VaultSession::verify`, then `check_invariants` (stage 2 plan,
+  decision 27). The database version pinned in
+  `crates/core/tests/vault_versions.rs` is now 2. Checked on 2026-12-17 with
+  `rusqlite` 0.43.0 (SQLCipher 4.20.0, SQLite 3.54.1): each trigger's refusal
+  arrives as `SqliteFailure` with the code `ConstraintViolation` and the
+  message the trigger raised; deleting a transaction still removes its last
+  split through the cascade; `fixtures/vault-v1` (database version 1)
+  upgrades to version 2 after stage 1's snapshot, and the vault checks and
+  the ledger rules then pass. Stage 1's migration, backup and rotation tests
+  run the new file unchanged.
+- **2026-12-17, task 2.2. Builder choices in the ledger code**:
+  `from_sqlite` turns a trigger's text into its variant only when SQLite's
+  code is `ConstraintViolation`, so the same text under another code stays
+  `database.failed`; `insert` and `set_splits` write inside a savepoint of
+  the caller's transaction, so a write that fails after its checks (a
+  category that does not exist, a fingerprint already used) leaves nothing
+  of itself; `check_invariants` adds the split amounts in Rust with
+  `checked_sum`, because SQLite's `sum` fails the whole query on overflow,
+  and a sum that does not fit is listed under `split_sum`; an empty
+  `number_last4` is `ledger.account_number` like one of five characters (the
+  table's check refuses both); a settling account that does not exist is
+  `ledger.account_not_found`; `ledger.invariant` prints the code alone, the
+  ids staying in the report it carries; the id types, the stored enums and
+  `Currency` are bound and read by `rusqlite` as their whole number or their
+  stored text (other text reads as `database.failed code=-1`).
+- **2026-12-17, task 2.2. The stage plan's expected failure text is
+  corrected** (task 2.2, step 2): with `tests/support/mod.rs` written beside
+  the tests, Rust 1.97 reports `unresolved import croesus_core::ledger` and,
+  for the longer paths, `cannot find ledger in croesus_core`. Tests added
+  beside the plan's: the stored texts of the enums; an account read back
+  whole, closed, found by name; a number of four characters that are not
+  four bytes; a settling account that does not exist; a failed write that
+  leaves nothing; the error codes that are not the triggers'; an overflowing
+  split sum, a pair across two accounts and an upper-case `SETTLEMENT:`
+  prefix in the invariant check.
 
 ## Crates
 
@@ -138,3 +178,9 @@ The root `Cargo.toml` (four `[workspace.dependencies]` lines),
 `crates/core/Cargo.toml`, `Cargo.lock`, and the row of `docs/plan.md`
 section 4 (now two rows: the four crates locked, `quick-xml` still looked up
 only). The owner sees nothing.
+
+Task 2.2: `crates/core/src/vault/db.rs` (the list of migrations), the new
+`crates/core/migrations/0002_ledger.sql`, and the pinned database version in
+`crates/core/tests/vault_versions.rs`. A vault opened by this build is
+upgraded to database version 2, after the snapshot stage 1 takes before
+every upgrade. No dependency changed.

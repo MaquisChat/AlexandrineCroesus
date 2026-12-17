@@ -92,3 +92,30 @@ fn fixture_header_is_format_1_at_the_floor() {
     assert_eq!(header["kdf"]["lanes"], 4);
     assert_eq!(header["created_at"], "2026-12-01T00:00:00Z");
 }
+
+/// The only run of the real upgrade files over a database that holds data (stage 2 plan, task
+/// 2.2): the fixture, made at database version 1, gains the ledger tables, and the vault checks
+/// and the ledger rules both pass.
+#[test]
+fn vault_v1_upgrades_to_the_ledger_tables() {
+    let (_tmp, root) = copy_of(FIXTURE);
+    let paths = VaultPaths::new(&root);
+    let s = vault::unlock_at(
+        &paths,
+        &Passphrase::new("invented fixture passphrase only"),
+        t0(),
+    )
+    .unwrap();
+    assert_eq!(
+        s.conn()
+            .query_row("SELECT count(*) FROM categories", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let (report, rules) = croesus_core::ledger::verify(&s).unwrap();
+    assert_eq!(report.documents, 2);
+    assert!(rules.is_clean());
+    assert_eq!(fs::read_dir(paths.snapshots()).unwrap().count(), 1);
+    s.lock(); // stage 1 took its snapshot before the upgrade
+}

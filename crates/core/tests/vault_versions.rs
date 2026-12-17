@@ -61,7 +61,7 @@ fn number_of_upgrade_files_is_pinned() {
         s.conn()
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
 }
 

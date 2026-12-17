@@ -110,6 +110,38 @@ pub enum Error {
     /// from a file.
     #[error("time.invalid_date")]
     InvalidDate,
+    /// An institution of that name is already stored with the other country.
+    #[error("ledger.institution_country")]
+    InstitutionCountry,
+    /// A transaction was to be written with no split.
+    #[error("ledger.no_splits")]
+    NoSplits,
+    /// The splits do not add up to the transaction's amount.
+    #[error("ledger.split_sum")]
+    SplitSum,
+    /// The database refused a change to a transaction's original description (its trigger).
+    #[error("ledger.original_description_fixed")]
+    OriginalDescriptionFixed,
+    /// The database refused to move a split to another transaction (its trigger).
+    #[error("ledger.split_transaction_fixed")]
+    SplitTransactionFixed,
+    /// The database refused to delete a transaction's last split (its trigger).
+    #[error("ledger.last_split")]
+    LastSplit,
+    /// An account number of more than four characters, or an empty one: only the last four
+    /// are kept. No field: the text is the owner's.
+    #[error("ledger.account_number")]
+    AccountNumber,
+    /// A settling account given for an account that is not a card, or in another currency.
+    #[error("ledger.deferred_card")]
+    DeferredCard,
+    #[error("ledger.account_not_found")]
+    AccountNotFound,
+    #[error("ledger.transaction_not_found")]
+    TransactionNotFound,
+    /// The ledger rules do not hold; the report names the transactions by id only.
+    #[error("ledger.invariant")]
+    InvariantBroken(crate::ledger::InvariantReport),
     /// The operating system's randomness failed.
     #[error("system.random_unavailable")]
     Random,
@@ -166,6 +198,17 @@ impl Error {
             Error::CurrencyMismatch => "money.currency_mismatch",
             Error::UnknownCurrency => "money.unknown_currency",
             Error::InvalidDate => "time.invalid_date",
+            Error::InstitutionCountry => "ledger.institution_country",
+            Error::NoSplits => "ledger.no_splits",
+            Error::SplitSum => "ledger.split_sum",
+            Error::OriginalDescriptionFixed => "ledger.original_description_fixed",
+            Error::SplitTransactionFixed => "ledger.split_transaction_fixed",
+            Error::LastSplit => "ledger.last_split",
+            Error::AccountNumber => "ledger.account_number",
+            Error::DeferredCard => "ledger.deferred_card",
+            Error::AccountNotFound => "ledger.account_not_found",
+            Error::TransactionNotFound => "ledger.transaction_not_found",
+            Error::InvariantBroken(_) => "ledger.invariant",
             Error::Random => "system.random_unavailable",
             Error::Database { .. } => "database.failed",
             Error::Io { .. } => "io.failed",
@@ -269,6 +312,17 @@ mod tests {
             Error::CurrencyMismatch,
             Error::UnknownCurrency,
             Error::InvalidDate,
+            Error::InstitutionCountry,
+            Error::NoSplits,
+            Error::SplitSum,
+            Error::OriginalDescriptionFixed,
+            Error::SplitTransactionFixed,
+            Error::LastSplit,
+            Error::AccountNumber,
+            Error::DeferredCard,
+            Error::AccountNotFound,
+            Error::TransactionNotFound,
+            Error::InvariantBroken(crate::ledger::InvariantReport::default()),
             Error::Random,
             Error::Database { code: -1 },
             Error::Io {
@@ -284,7 +338,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 38);
+        assert_eq!(codes.len(), 49);
     }
 
     #[test]
