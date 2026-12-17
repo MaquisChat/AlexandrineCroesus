@@ -498,7 +498,9 @@ fn test_recovery(common: &Common) -> Result<(), CliError> {
 }
 
 /// `rotate`: unlock, then `rotate::rotate` with the same passphrase. On failure the session it
-/// hands back, if any, is dropped, which locks the vault.
+/// hands back, if any, is dropped, which locks the vault. Each older copy the report lists is
+/// printed as "delete old backup: <path>" for a backup and "delete old copy: <path>" for the
+/// others (an unfinished backup, a vault folder a restore set aside, a whole copy).
 fn rotate_keys(common: &Common) -> Result<(), CliError> {
     let paths = checked_paths(common, Action::Rotate)?;
     let (session, passphrase) = unlock(&paths, &mut Input::new(common.passphrase_stdin))?;
@@ -513,24 +515,29 @@ fn rotate_keys(common: &Common) -> Result<(), CliError> {
     say(&["key generation: ", &report.new_generation.to_string()])?;
     say_recovery_key(&recovery_key)?;
     for stale in &report.stale_backups {
-        say(&["delete old backup: ", &stale.path.display().to_string()])?;
+        let what = match stale.kind {
+            backup::CopyKind::Backup => "delete old backup: ",
+            _ => "delete old copy: ",
+        };
+        say(&[what, &stale.path.display().to_string()])?;
     }
     Ok(())
 }
 
-/// `backup`: `backup::create` into `to`, then `to` (made absolute against the present folder,
-/// so that it means the same folder to a later run started elsewhere) stored as the backup
-/// destination.
+/// `backup`: `to` (made absolute against the present folder, so that it means the same folder
+/// to a later run started elsewhere) stored as the backup destination, then `backup::create`
+/// into `to`. The destination is stored first so that the backup's own copy of the database
+/// holds it: a vault restored from it then still knows where its backups are, and rotation
+/// lists them (security review, finding F28).
 fn write_backup(common: &Common, to: &Path) -> Result<(), CliError> {
     let session = open_vault(common, &mut Input::new(common.passphrase_stdin))?;
-    let written = backup::create(&session, to, OffsetDateTime::now_utc()).and_then(|info| {
-        let destination = std::path::absolute(to).map_err(|e| Error::Io {
+    let written = std::path::absolute(to)
+        .map_err(|e| Error::Io {
             op: "path",
             kind: e.kind(),
-        })?;
-        settings::set_backup_destination(session.conn(), &destination)?;
-        Ok(info)
-    });
+        })
+        .and_then(|destination| settings::set_backup_destination(session.conn(), &destination))
+        .and_then(|()| backup::create(&session, to, OffsetDateTime::now_utc()));
     session.lock();
     say(&["backup written: ", &written?.path.display().to_string()])
 }

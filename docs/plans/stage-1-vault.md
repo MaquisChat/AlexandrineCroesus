@@ -1272,6 +1272,11 @@ pub struct RestoreReport { pub vault_id: VaultId, pub key_generation: u64, pub b
     pub needs_recover: bool }   // needs_recover: added by the review of tasks 1.1b to 1.9
 pub fn restore(backup: &Path, paths: &VaultPaths, credential: Credential<'_>, now: OffsetDateTime) -> Result<RestoreReport>;
 pub fn delete(session: &VaultSession, reauth: &Reauth, backup: &Path, now: OffsetDateTime) -> Result<()>;
+// Added by the security review (findings F15 and F28): every folder this module makes, and what rotation lists
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum CopyKind { Backup, Unfinished, SetAside, WholeCopy }
+#[derive(Debug, Clone, PartialEq, Eq)] pub struct EarlierCopy { pub path: PathBuf, pub kind: CopyKind, pub vault_id: VaultId, pub key_generation: u64,
+    pub created_at: OffsetDateTime }   // the time in the folder's name
+pub fn copies_in(folder: &Path) -> Result<Vec<EarlierCopy>>;   // Croesus-backup-*, Croesus-replaced-*, Croesus-copy-*, and *.partial of the first and last, whose header loads
 // Added by the review of tasks 1.1b to 1.9: the snapshot before an upgrade when the vault's own content cannot be signed (hook rules below)
 pub(crate) fn copy_whole(paths: &VaultPaths, now: OffsetDateTime) -> Result<PathBuf>;
 ```
@@ -1287,7 +1292,7 @@ pub(crate) fn copy_whole(paths: &VaultPaths, now: OffsetDateTime) -> Result<Path
 6. `swap::install` with `OldFolder::KeepAs(&set_aside)` after `SetAside`, otherwise `OldFolder::Discard`.
 7. Return the report; `needs_recover` is true when the credential was the recovery key. No session is returned: the caller then calls `unlock`, or, when `needs_recover` is true, `recover` with the same key, which makes the owner choose a new passphrase and take a new recovery key (design 9.2). (`needs_recover` was added by the review of tasks 1.1b to 1.9: the restored header still opens with the key typed, and nothing told a caller to replace it; task 1.10's command does it, problem 19.)
 
-`delete`, in order: `reauth.check`; the folder's name must start with `Croesus-backup-` (`BackupInvalid { reason: "name" }`); its `manifest.json` must parse (`"manifest"`) and carry this session's vault id (`BackupOtherVault`); it may hold only regular files the manifest lists plus `manifest.json` and the `vault` folder (`"extra_file"`); only then remove it and flush its parent.
+`delete`, in order: `reauth.check`; the folder's name must start with `Croesus-backup-` (`BackupInvalid { reason: "name" }`); its `manifest.json` must parse (`"manifest"`) and carry this session's vault id (`BackupOtherVault`); it may hold only regular files the manifest lists plus `manifest.json` and the `vault` folder (`"extra_file"`); only then remove it and flush its parent. Changed by the security review (findings F15 and F28): every name `copies_in` recognises is accepted; for a folder other than a backup, its header must load (`"header"`) and carry this session's vault id (`BackupOtherVault`), and it may hold only a vault folder's own files (`vault.json`, `vault.json.prev`, `vault.json.new`, `croesus.db`, `croesus.db-journal`, `manifest.json`, `vault.lock`, `COMPLETE`, `.DS_Store`, and `vault/` with document files, with or without `.partial`, and `.DS_Store`) (`"extra_file"`); it is removed with the header file it loaded from last.
 
 The hook in step 8 of `unlock_with` becomes `backup::write(conn, &header, &data_key, paths, &paths.snapshots(), now)`, with these rules:
 - `Ok` → the upgrade goes ahead.
@@ -1390,7 +1395,7 @@ Where the plan was silent (note 0010, task 1.8b):
 - Consumes: `VaultSession` internals (header, data key, connection) and `documents::new_document_key` (1.6b); `documents::{seal_document, open_document}` (1.7); `swap::install`, `SwapLock`, `VaultLock` (1.6a); `backup::list` (1.8a); `settings::backup_destination` (1.5b).
 - Produces:
 ```rust
-pub struct StaleBackup { pub path: PathBuf, pub key_generation: u64, pub backup_created_at: OffsetDateTime }
+pub struct StaleBackup { pub path: PathBuf, pub kind: backup::CopyKind, pub key_generation: u64, pub backup_created_at: OffsetDateTime }   // kind: security review, F15 and F28
 pub struct RotationReport { pub old_generation: u64, pub new_generation: u64, pub documents: u32, pub stale_backups: Vec<StaleBackup> }
 pub struct Rotated { pub session: VaultSession, pub recovery_key: RecoveryKey, pub report: RotationReport }
 pub struct RotateFailed { pub error: Error, pub session: Option<VaultSession> }   // Debug prints "RotateFailed(<code>)" and nothing of the session
@@ -1422,7 +1427,7 @@ DETACH DATABASE rotated;
 7. Write the new header, with both wraps under the new keys and sealed with the new data key, to `N/vault.json`; flush `N/vault` and N. Point `rotate.header_written`.
 8. Close the old connection; `swap::install(paths, &swap_lock, OldFolder::Discard)`.
 9. Take the `VaultLock` of the new root, then release the `SwapLock`; open the new database and build the session (`HeaderSource::Current`).
-10. Report: the number of documents, and as `stale_backups` every entry of `backup::list` over `settings::backup_destination` (when set) and over `paths.snapshots()` that has this vault id and a lower `key_generation`.
+10. Report: the number of documents, and as `stale_backups` every entry of `backup::list` over `settings::backup_destination` (when set) and over `paths.snapshots()` that has this vault id and a lower `key_generation`. Changed by the security review (findings F15 and F28): `backup::copies_in` instead of `backup::list`, so that unfinished backups, the vault folders a restore set aside and the whole copies taken before an upgrade, which all still open with the old keys, are listed too; the time is the one in the folder's name.
 
 Where the plan was silent (note 0010, task 1.9):
 - Step 1 first checks `now` with `settings::time_text`, then hashes and unwraps with `VaultSession::reauth_at` (the same `derive_key_a` and `wrap::unwrap`; the proof is dropped). A refusal of either hands the session back.
@@ -1471,6 +1476,11 @@ Where the plan was silent (note 0010, task 1.9):
 #[test] fn stale_backups_are_this_vaults_older_ones() { /* backups of this vault at t0 in the destination and in <root>.snapshots, another
     vault's in the destination, and a copy of this vault's whose manifest and header claim key generation 5: exactly the two first are
     listed, at key generation 1 and time t0 */ }
+// Added by the security review (findings F15 and F28).
+#[test] fn every_older_copy_of_this_vault_is_listed() { /* a backup in the destination at t0; a copy of the root (without vault.lock) as
+    <root>.snapshots/Croesus-replaced-20261201T000001Z, with "<32 zeros>.age.partial" in its vault/ and ".DS_Store" in both folders; copy_whole at t0 + 2 s; a backup at t0 + 3 s renamed to ….partial; a second set-aside
+    folder at t0 + 4 s holding "notes.txt": all five are listed in that order with kinds Backup, SetAside, WholeCopy, Unfinished, SetAside, at
+    key generation 1; delete refuses the one with notes ("extra_file") and removes the other four */ }
 #[test] fn a_vault_without_its_document_key_is_not_rotated() { /* the secrets row deleted: Err(Database { code: db::INTEGRITY }),
     no session; unlock_at gives key generation 1, the old recovery key still opens it, no <root>.rotating */ }
 // db.rs
@@ -1598,6 +1608,11 @@ mod common; use common::{run, run_with, P1, P2};
        "passphrase: <six words>", then "recovery key: <77 characters>"; verify with the printed passphrase is ok */ }
 #[test] fn mistyped_recovery_key_names_the_group() { /* key with its 8th character changed: "error: vault.recovery_key_groups groups=2" */ }
 #[test] fn rotate_prints_new_recovery_key_and_old_backups() { /* backup --to b; rotate: "key generation: 2", a new key, and "delete old backup: <b>/Croesus-backup-…" */ }
+// Added by the security review (findings F15 and F28).
+#[test] fn rotate_names_a_vault_folder_a_restore_set_aside() { /* backup through the core; change-passphrase [P1, P2]; restore --from it with
+    [P1] prints "previous vault set aside: <path>"; rotate [P1] prints "delete old copy: <path>" */ }
+#[test] fn rotate_after_restoring_a_first_backup_lists_it() { /* backup --to b prints "backup written: <w>"; restore --from <w> with [P1];
+    rotate [P1] prints "delete old backup: <w>" (it did not: the destination was stored after the backup's copy of the database was taken) */ }
 #[test] fn backup_then_restore_round_trip() { /* backup --to b; restore --dir d2 --from <that folder>: "vault restored"; verify --dir d2 is ok */ }
 // Added by the review of tasks 1.1b to 1.9 (problem 19).
 #[test] fn restore_with_the_recovery_key_recovers() { /* backup --to b; restore --dir d2 --from <that folder> --recovery-key --passphrase-stdin with the
@@ -1639,7 +1654,7 @@ mod common; use common::{run, run_with, P1, P2};
 - [x] **Step 3: Implement `process.rs`, `vault_cmd.rs` and the new `main`.**
   1. `main`, in order: set a panic hook that prints only `internal error at <file>:<line>` (from `PanicHookInfo::location()`; never the message); `harden_process()` (a failure prints `error: io.failed op=setrlimit …` and exits with status 1 before anything else); if the arguments are exactly `--version`, answer as stage 0 does; if any argument is not text, `clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(&Cli::command())`, which does not echo it (stage 0's rule; `clap` alone prints it with its bytes replaced); otherwise `Cli::try_parse()`. On a parse error call the error's `print()` and exit with its `exit_code()`.
   2. The parser is `#[derive(clap::Parser)] #[command(name = "croesus", disable_version_flag = true, disable_help_subcommand = true)] struct Cli { #[command(subcommand)] command: Command }` with `enum Command { #[command(subcommand)] Vault(VaultCommand) }`. `clap` turns the variant `ChangePassphrase` into `change-passphrase` and the field `passphrase_stdin` into `--passphrase-stdin` (seen with 4.6.10, with the error text the `version` test expects).
-  3. `create` checks the new passphrase's strength, then uses `vault::calibrate()`. `backup` stores `--to`, made absolute with `std::path::absolute` (a relative path would name another folder to a later run started elsewhere), with `settings::set_backup_destination` after it succeeds. `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
+  3. `create` checks the new passphrase's strength, then uses `vault::calibrate()`. `backup` stores `--to`, made absolute with `std::path::absolute` (a relative path would name another folder to a later run started elsewhere), with `settings::set_backup_destination` before `backup::create`, so that the backup's copy of the database holds it and a vault restored from a first backup still lists that backup at rotation (changed by the security review, finding F28; it was stored after the backup succeeded). `change-passphrase` unlocks and uses `reauth`; `rotate` unlocks and passes the passphrase itself, and prints `RotateFailed.error` on failure. `restore` with a passphrase does not unlock afterwards. With `--recovery-key` the report's `needs_recover` is true, and `restore` goes on to `vault::recover` with the same key and the new passphrase read before the restore (or a generated one), so the key typed opens nothing afterwards (design 9.2; added by the review of tasks 1.1b to 1.9, problem 19); an error from `recover` is printed as it is, the vault is then restored, and `croesus vault recover` finishes the change. `--dir` is passed on as typed; a relative folder works because the core uses `fsutil::parent_of`.
   4. Whether a stream is a terminal comes from `std::io::IsTerminal`, read by `check_rules` and passed to `rules`, which reads nothing itself (since the review of tasks 1.10 to 1.11b). A passphrase line and a recovery-key line are held in `zeroize::Zeroizing<String>`.
 - [x] **Step 4: Run it and see it pass** — `cargo test -p croesus-cli`
 - [x] **Step 5: Commit** — `git add Cargo.toml Cargo.lock crates/cli crates/core docs/decisions docs/plan.md docs/plans` then `git commit -m "Add croesus vault commands"`

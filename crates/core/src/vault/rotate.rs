@@ -28,11 +28,14 @@ use crate::error::{Error, Result};
 use crate::log::{LogCode, record_at};
 use crate::settings::{self, time_text};
 
-/// A backup of this vault made before the rotation, under keys that no longer open the vault
-/// but still open the backup (`backup::list` describes it; nothing in it is proven).
+/// A copy of this vault made before the rotation (a backup, an unfinished backup, a vault folder
+/// a restore set aside or a whole copy taken before an upgrade: `kind`), under keys that no
+/// longer open the vault but still open the copy (`backup::copies_in` found it; nothing in it
+/// is proven). `backup_created_at` is the time in the folder's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleBackup {
     pub path: PathBuf,
+    pub kind: backup::CopyKind,
     pub key_generation: u64,
     pub backup_created_at: OffsetDateTime,
 }
@@ -101,10 +104,13 @@ impl fmt::Debug for RotateFailed {
 ///    `swap::install`, discarding the old folder;
 /// 9. the vault's own lock on the new R, then the old one and the swap lock freed; the new
 ///    database opened; the session (`HeaderSource::Current`);
-/// 10. the report: the number of documents, and as `stale_backups` every backup `backup::list`
-///     finds in `settings::backup_destination` (when set) and in `<root>.snapshots` with this
-///     vault id and a lower key generation, oldest first. An error here is not returned: the
-///     rotation is done, and a folder that cannot be listed adds nothing.
+/// 10. the report: the number of documents, and as `stale_backups` every folder
+///     `backup::copies_in` finds in `settings::backup_destination` (when set) and in
+///     `<root>.snapshots` with this vault id and a lower key generation, oldest first: backups,
+///     unfinished backups, vault folders a restore set aside and whole copies taken before an
+///     upgrade, which all still open with the old keys (security review, findings F15 and F28).
+///     An error here is not returned: the rotation is done, and a folder that cannot be listed
+///     adds nothing.
 ///
 /// A failure after the commit inside `swap::install` (or in step 9) leaves a vault that opens
 /// with the passphrase at the new key generation, although its new recovery key never reached
@@ -294,10 +300,10 @@ fn reencrypt(
     Ok((u32::try_from(ids.len()).unwrap_or(u32::MAX), cipher_version))
 }
 
-/// Step 10 of `rotate`: the backups of vault `id` with a key generation below `generation` in
+/// Step 10 of `rotate`: the copies of vault `id` with a key generation below `generation` in
 /// the backup destination (when one is set) and in `<root>.snapshots`, each folder once,
-/// oldest first (by the time in their manifest, then by path). A setting or folder that cannot
-/// be read adds nothing.
+/// oldest first (by the time in their names, then by path). A setting or folder that cannot be
+/// read adds nothing.
 fn stale_backups(session: &VaultSession, id: &VaultId, generation: u64) -> Vec<StaleBackup> {
     let mut folders = Vec::with_capacity(2);
     if let Ok(Some(destination)) = settings::backup_destination(session.conn()) {
@@ -309,13 +315,14 @@ fn stale_backups(session: &VaultSession, id: &VaultId, generation: u64) -> Vec<S
     }
     let mut stale: Vec<StaleBackup> = folders
         .iter()
-        .filter_map(|folder| backup::list(folder).ok())
+        .filter_map(|folder| backup::copies_in(folder).ok())
         .flatten()
         .filter(|found| found.vault_id == *id && found.key_generation < generation)
         .map(|found| StaleBackup {
             path: found.path,
+            kind: found.kind,
             key_generation: found.key_generation,
-            backup_created_at: found.backup_created_at,
+            backup_created_at: found.created_at,
         })
         .collect();
     stale.sort_by(|a, b| (a.backup_created_at, &a.path).cmp(&(b.backup_created_at, &b.path)));
@@ -743,5 +750,86 @@ mod tests {
                 .iter()
                 .all(|b| b.backup_created_at == t0())
         );
+    }
+
+    /// A copy of the folder `from` and every file in it (one level of folders), at `to`.
+    fn copy_folder(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_folder(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
+    // Added by the stage 1 security review (findings F15 and F28): a vault folder a restore set
+    // aside, a whole copy taken before an upgrade and a backup stopped before its final rename
+    // all open with the old keys, and rotation listed none of them.
+    #[test]
+    fn every_older_copy_of_this_vault_is_listed() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let dest_tmp = tempfile::tempdir().unwrap();
+        let dest = dest_tmp.path().join("backups");
+        settings::set_backup_destination(s.conn(), &dest).unwrap();
+        let in_dest = backup::create(&s, &dest, t0()).unwrap().path;
+        let set_aside = paths.snapshots().join("Croesus-replaced-20261201T000001Z");
+        copy_folder(paths.root(), &set_aside);
+        std::fs::remove_file(set_aside.join("vault.lock")).unwrap();
+        // What an interrupted `put` leaves until the next unlock sweeps it, and what the Mac's
+        // Finder leaves in a folder it has shown: neither stops the deletion.
+        let unswept = format!("{}.age.partial", "0".repeat(32));
+        std::fs::write(set_aside.join("vault").join(unswept), b"invented").unwrap();
+        std::fs::write(set_aside.join(".DS_Store"), b"").unwrap();
+        std::fs::write(set_aside.join("vault").join(".DS_Store"), b"").unwrap();
+        let whole = backup::copy_whole(&paths, t0() + time::SignedDuration::seconds(2)).unwrap();
+        let finished = backup::create(&s, &dest, t0() + time::SignedDuration::seconds(3))
+            .unwrap()
+            .path;
+        let unfinished = dest.join("Croesus-backup-20261201T000003Z.partial");
+        std::fs::rename(&finished, &unfinished).unwrap();
+
+        // A second set-aside folder that holds a file of the owner's: listed, never deleted.
+        let with_notes = paths.snapshots().join("Croesus-replaced-20261201T000004Z");
+        copy_folder(&set_aside, &with_notes);
+        std::fs::write(with_notes.join("notes.txt"), b"invented notes").unwrap();
+
+        let Rotated {
+            session, report, ..
+        } = rotate(s, &Passphrase::new(P1), t0()).unwrap();
+        let listed: Vec<PathBuf> = report
+            .stale_backups
+            .iter()
+            .map(|b| b.path.clone())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                in_dest.clone(),
+                set_aside.clone(),
+                whole.clone(),
+                unfinished.clone(),
+                with_notes.clone()
+            ]
+        );
+        let kinds: Vec<backup::CopyKind> = report.stale_backups.iter().map(|b| b.kind).collect();
+        use backup::CopyKind::*;
+        assert_eq!(kinds, [Backup, SetAside, WholeCopy, Unfinished, SetAside]);
+        assert!(report.stale_backups.iter().all(|b| b.key_generation == 1));
+
+        let r = session.reauth_at(&Passphrase::new(P1), t0()).unwrap();
+        assert!(matches!(
+            backup::delete(&session, &r, &with_notes, t0()),
+            Err(Error::BackupInvalid {
+                reason: "extra_file"
+            })
+        ));
+        assert!(with_notes.join("notes.txt").exists());
+        for folder in [&in_dest, &set_aside, &whole, &unfinished] {
+            backup::delete(&session, &r, folder, t0()).unwrap();
+            assert!(!folder.exists(), "{}", folder.display());
+        }
     }
 }

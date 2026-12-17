@@ -1450,3 +1450,35 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   must set the damaged folder aside with its bytes); it failed before with
   `Err(Database { code: 8 })`. The plan's task 1.8a step 1 and problem 11
   say the same.
+- 2026-12-17, stage 1 security review, findings F15 and F28 (item 15;
+  major): rotation listed only `Croesus-backup-*` folders. A vault folder a
+  restore set aside (`Croesus-replaced-*`), a whole copy taken before an
+  upgrade (`Croesus-copy-*`) and a backup stopped before its final rename
+  (`….partial`) all hold a header and still open with the old passphrase or
+  recovery key, yet were not listed, and `delete` refused their names. The
+  lines above for task 1.9 and for the review of tasks 1.1b to 1.9 left
+  them to stage 3 (task 3.12), which `docs/plan.md` did not say. New
+  `backup::copies_in` lists every folder in a folder whose name this module
+  gives (`CopyKind`: `Backup`, `Unfinished`, `SetAside`, `WholeCopy`) and
+  whose header loads, oldest first by the time in its name; rotation's
+  step 10 uses it, and `StaleBackup` gains `kind`. `delete` now accepts
+  every such name: a backup as before; any other folder must hold a header
+  of this vault and only a vault folder's own files (`"extra_file"`
+  otherwise, so a file of the owner's is never deleted; a document file
+  ending `.partial`, which an interrupted `put` leaves until the next
+  unlock, and the Finder's `.DS_Store` are allowed), and is removed with
+  the header file it loaded from last. `croesus vault rotate` prints
+  "delete old copy: <path>" for those that are not backups. `list` is
+  unchanged (backups only). F28 also showed that `croesus vault backup`
+  stored `--to` as the destination only after the backup's copy of the
+  database was taken, so a vault restored from its first backup did not
+  know the destination and rotation did not look there: the destination is
+  now stored first. `docs/plan.md` task 3.12 now says the app does the same
+  and shows the list with a way to delete each. Still so: an unplugged
+  destination lists nothing, and the folder a swap discards is deleted with
+  ordinary file removal. New tests `every_older_copy_of_this_vault_is_listed`
+  in `rotate.rs` (it failed before: only the backup was listed),
+  `rotate_names_a_vault_folder_a_restore_set_aside` (it failed before: no
+  line named the set-aside folder) and
+  `rotate_after_restoring_a_first_backup_lists_it` (it failed before: only
+  the snapshot was listed) in `vault_cli.rs`.

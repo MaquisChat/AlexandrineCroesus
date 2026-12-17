@@ -561,6 +561,106 @@ fn rotate_prints_new_recovery_key_and_old_backups() {
     assert_eq!(lines[3], format!("delete old backup: {written}"));
 }
 
+/// A vault folder a restore set aside still opens with the passphrase and recovery key it had,
+/// and rotation names it among the copies to delete (security review, findings F15 and F28).
+#[test]
+fn rotate_names_a_vault_folder_a_restore_set_aside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("v");
+    let d = s(&dir);
+    new_vault(&dir);
+    let backup = backup_of(&dir, &tmp.path().join("b"));
+    let c = run(
+        &[
+            "vault",
+            "change-passphrase",
+            "--passphrase-stdin",
+            "--dir",
+            d,
+        ],
+        &[P1, P2],
+    );
+    assert!(c.ok(), "{}", c.err);
+    let r = run(
+        &[
+            "vault",
+            "restore",
+            "--passphrase-stdin",
+            "--dir",
+            d,
+            "--from",
+            s(&backup),
+        ],
+        &[P1],
+    );
+    assert!(r.ok(), "{}", r.err);
+    let set_aside = after(&r.out, "previous vault set aside: ").to_owned();
+
+    let r = run(
+        &["vault", "rotate", "--passphrase-stdin", "--dir", d],
+        &[P1],
+    );
+    assert!(r.ok(), "{}", r.err);
+    assert!(
+        r.out
+            .lines()
+            .any(|line| line == format!("delete old copy: {set_aside}")),
+        "{}",
+        r.out
+    );
+}
+
+/// The destination of a first backup is stored before the backup is written, so that the
+/// vault the backup restores still knows it, and rotation lists that backup (security review,
+/// finding F28).
+#[test]
+fn rotate_after_restoring_a_first_backup_lists_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("v");
+    let d = s(&dir);
+    new_vault(&dir);
+    let k = run(
+        &[
+            "vault",
+            "backup",
+            "--passphrase-stdin",
+            "--dir",
+            d,
+            "--to",
+            s(&tmp.path().join("b")),
+        ],
+        &[P1],
+    );
+    assert!(k.ok(), "{}", k.err);
+    let written = after(&k.out, "backup written: ").to_owned();
+    let r = run(
+        &[
+            "vault",
+            "restore",
+            "--passphrase-stdin",
+            "--dir",
+            d,
+            "--from",
+            &written,
+        ],
+        &[P1],
+    );
+    assert!(r.ok(), "{}", r.err);
+
+    let r = run(
+        &["vault", "rotate", "--passphrase-stdin", "--dir", d],
+        &[P1],
+    );
+    assert!(r.ok(), "{}", r.err);
+    assert!(
+        r.out
+            .lines()
+            .any(|line| line == format!("delete old backup: {written}")),
+        "{}",
+        r.out
+    );
+}
+
 #[test]
 fn backup_then_restore_round_trip() {
     let tmp = tempfile::tempdir().unwrap();

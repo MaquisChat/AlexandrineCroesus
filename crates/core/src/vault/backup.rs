@@ -58,9 +58,13 @@ const PARTIAL_SUFFIX: &str = ".partial";
 const MANIFEST_FILE: &str = "manifest.json";
 const DATABASE_FILE: &str = "croesus.db";
 const HEADER_FILE: &str = "vault.json";
+/// The header kept from before the last write, in a vault folder or a whole copy.
+const PREVIOUS_HEADER_FILE: &str = "vault.json.prev";
 const DOCUMENTS_FOLDER: &str = "vault";
 /// The lock file in a vault's root, which `copy_whole` leaves out.
 const LOCK_FILE: &str = "vault.lock";
+/// The file the Mac's Finder leaves in a folder it has shown (one of `swap::IGNORED`).
+const FINDER_FILE: &str = ".DS_Store";
 /// The manifest format this program writes and reads.
 const MANIFEST_FORMAT: u32 = 1;
 /// The first field of the manifest's canonical bytes.
@@ -155,6 +159,34 @@ pub struct UnverifiedBackup {
     pub backup_created_at: OffsetDateTime,
     /// When the passphrase this backup opens with was set.
     pub passphrase_set_at: OffsetDateTime,
+}
+
+/// What a folder this module makes in a backup destination or in `<root>.snapshots` is, by its
+/// name. Each holds a header of the vault it was made from, and opens with that vault's
+/// passphrase or recovery key as they were when it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKind {
+    /// A backup, `Croesus-backup-<time>`.
+    Backup,
+    /// A backup or a whole copy stopped before its final rename, `Croesus-backup-<time>.partial`
+    /// or `Croesus-copy-<time>.partial`. The next backup to the same folder deletes it.
+    Unfinished,
+    /// A vault folder `restore` kept whole, `Croesus-replaced-<time>`.
+    SetAside,
+    /// A whole copy of the vault taken before an upgrade, `Croesus-copy-<time>`.
+    WholeCopy,
+}
+
+/// A folder `copies_in` found: where it is, what it is, the vault and key generation its header
+/// states, and the time in its name. Nothing in it is proven: anyone who can write the files
+/// can change them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCopy {
+    pub path: PathBuf,
+    pub kind: CopyKind,
+    pub vault_id: VaultId,
+    pub key_generation: u64,
+    pub created_at: OffsetDateTime,
 }
 
 /// One file the manifest lists: its path inside the backup (with `/`), size and SHA-256.
@@ -389,6 +421,90 @@ pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>> {
     Ok(found)
 }
 
+/// Every folder in `folder` (a link is not followed) whose name `copy_kind` recognises and whose
+/// header loads (`header::load`, with its fallback to `vault.json.prev`), oldest first (by the
+/// time in its name, then by path). A missing folder holds none. Rotation lists the ones of its
+/// vault at a lower key generation (added by the stage 1 security review, findings F15 and F28:
+/// every one of them still opens with the old keys).
+pub fn copies_in(folder: &Path) -> Result<Vec<EarlierCopy>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_error("read_dir")(e)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_error("read_dir"))?;
+        let name = entry.file_name();
+        let Some((kind, created_at)) = name.to_str().and_then(copy_kind) else {
+            continue;
+        };
+        if !entry.file_type().map_err(io_error("file_type"))?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok((header, _)) = header::load(&VaultPaths::new(&path)) {
+            found.push(EarlierCopy {
+                path,
+                kind,
+                vault_id: header.vault_id,
+                key_generation: header.key_generation,
+                created_at,
+            });
+        }
+    }
+    found.sort_by(|a, b| (a.created_at, &a.path).cmp(&(b.created_at, &b.path)));
+    Ok(found)
+}
+
+/// The kind of a folder this module names `name`, and the time in the name; `None` for any
+/// other name.
+fn copy_kind(name: &str) -> Option<(CopyKind, OffsetDateTime)> {
+    let (rest, unfinished) = match name.strip_suffix(PARTIAL_SUFFIX) {
+        Some(rest) => (rest, true),
+        None => (name, false),
+    };
+    let (kind, stamp) = [
+        (FOLDER_PREFIX, CopyKind::Backup),
+        (COPY_PREFIX, CopyKind::WholeCopy),
+        (REPLACED_PREFIX, CopyKind::SetAside),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| rest.strip_prefix(prefix).map(|stamp| (kind, stamp)))?;
+    let kind = match (kind, unfinished) {
+        // A folder set aside is renamed into place whole; it is never written as `….partial`.
+        (CopyKind::SetAside, true) => return None,
+        (_, true) => CopyKind::Unfinished,
+        (kind, false) => kind,
+    };
+    Some((kind, parse_stamp(stamp)?))
+}
+
+/// The time a name's end `YYYYMMDDTHHMMSSZ` states, written exactly as `utc_stamp` writes it.
+fn parse_stamp(stamp: &str) -> Option<OffsetDateTime> {
+    let digits = stamp.as_bytes();
+    let fits = digits.len() == 16
+        && digits[8] == b'T'
+        && digits[15] == b'Z'
+        && digits[..8]
+            .iter()
+            .chain(&digits[9..15])
+            .all(u8::is_ascii_digit);
+    if !fits {
+        return None;
+    }
+    let text = format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        &stamp[..4],
+        &stamp[4..6],
+        &stamp[6..8],
+        &stamp[9..11],
+        &stamp[11..13],
+        &stamp[13..15]
+    );
+    parse_time(&text).filter(|time| utc_stamp(*time) == stamp)
+}
+
 /// Puts the backup at `backup` in place of the vault at `paths`, which may be absent or an empty
 /// folder. In order (R the root, N `<root>.rotating`):
 /// 1. `now` must have an RFC 3339 form; a backup that lies inside R, N, `<root>.old` or
@@ -534,15 +650,23 @@ fn build_staged(backup: &Path, manifest: &Manifest, paths: &VaultPaths) -> Resul
     sync_dir(staged.root())
 }
 
-/// Deletes the backup folder at `backup`. In order: `reauth` must pass `Reauth::check`; the
-/// folder's name must start with `Croesus-backup-` (`BackupInvalid { reason: "name" }`); it
-/// must be a folder (a link is not followed) whose `manifest.json` is a regular file that
+/// Deletes the backup folder at `backup`, or another folder `copies_in` lists. In order:
+/// `reauth` must pass `Reauth::check`; `copy_kind` must recognise the folder's name
+/// (`BackupInvalid { reason: "name" }`); it must be a folder (a link is not followed;
+/// `"manifest"`). Then, for a `CopyKind::Backup`: its `manifest.json` is a regular file that
 /// passes `Manifest::from_json` (`"manifest"`) and names this session's vault
-/// (`BackupOtherVault`); it may hold nothing but `manifest.json`, the folder `vault` and
-/// regular files the manifest lists (`"extra_file"`). Only then is it removed, `manifest.json`
-/// last, and the folder that holds it flushed, so that a deletion cut short can be run again.
-/// The signature is not checked: a backup made before the keys were rotated no longer verifies,
-/// and those are the backups rotation asks the owner to delete.
+/// (`BackupOtherVault`); it may hold nothing but `manifest.json`, the folder `vault` and regular
+/// files the manifest lists (`"extra_file"`); it is removed `manifest.json` last. For any other
+/// kind (added by the stage 1 security review, findings F15 and F28): its header loads
+/// (`header::load`; `"header"`) and names this session's vault (`BackupOtherVault`); it may
+/// hold nothing but the regular files `vault.json`, `vault.json.prev`, `vault.json.new`,
+/// `croesus.db`, `croesus.db-journal`, `manifest.json`, `vault.lock`, `COMPLETE` and
+/// `.DS_Store` and the folder `vault` with regular files named as `DocumentStore::put` names
+/// them, with or without `.partial`, and `.DS_Store` (`"extra_file"`); it is removed with the
+/// header file it loaded from last. Then the folder that holds it is
+/// flushed, so that a deletion cut short can be run again. No signature is checked: a copy made
+/// before the keys were rotated no longer verifies, and those are what rotation asks the owner
+/// to delete.
 pub fn delete(
     session: &VaultSession,
     reauth: &Reauth,
@@ -550,22 +674,75 @@ pub fn delete(
     now: OffsetDateTime,
 ) -> Result<()> {
     reauth.check(session, now)?;
-    let named = backup
+    let (kind, _) = backup
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(FOLDER_PREFIX));
-    if !named {
-        return Err(invalid("name"));
-    }
+        .and_then(copy_kind)
+        .ok_or_else(|| invalid("name"))?;
     if !fs::symlink_metadata(backup).is_ok_and(|meta| meta.is_dir()) {
         return Err(invalid("manifest"));
     }
-    let manifest = read_manifest(backup)?;
-    if manifest.vault_id != session.vault_id() {
+    if kind == CopyKind::Backup {
+        let manifest = read_manifest(backup)?;
+        if manifest.vault_id != session.vault_id() {
+            return Err(Error::BackupOtherVault);
+        }
+        holds_only_listed(backup, &manifest)?;
+        return remove_tree_marker_last(backup, MANIFEST_FILE);
+    }
+    let (found, source) = header::load(&VaultPaths::new(backup)).map_err(|_| invalid("header"))?;
+    if found.vault_id != session.vault_id() {
         return Err(Error::BackupOtherVault);
     }
-    holds_only_listed(backup, &manifest)?;
-    remove_tree_marker_last(backup, MANIFEST_FILE)
+    holds_only_vault_files(backup)?;
+    let marker = match source {
+        header::HeaderSource::Current => HEADER_FILE,
+        header::HeaderSource::Previous => PREVIOUS_HEADER_FILE,
+    };
+    remove_tree_marker_last(backup, marker)
+}
+
+/// The folder `folder` and its `vault/` hold nothing but the files a vault folder, a whole copy
+/// or a backup has (`delete`'s list), each a regular file (`"extra_file"`). Links are not
+/// followed. In `vault/`, a document file may also end `.partial`, as an interrupted
+/// `DocumentStore::put` leaves it until the next unlock sweeps it; and either folder may hold
+/// the file the Mac's Finder leaves in a folder it has shown.
+fn holds_only_vault_files(folder: &Path) -> Result<()> {
+    const ROOT_FILES: [&str; 9] = [
+        HEADER_FILE,
+        PREVIOUS_HEADER_FILE,
+        "vault.json.new",
+        DATABASE_FILE,
+        "croesus.db-journal",
+        MANIFEST_FILE,
+        LOCK_FILE,
+        swap::MARKER,
+        FINDER_FILE,
+    ];
+    let in_documents = |name: &str| {
+        name == FINDER_FILE
+            || is_document_file_name(name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(name))
+    };
+    for entry in fs::read_dir(folder).map_err(io_error("read_dir"))? {
+        let entry = entry.map_err(io_error("read_dir"))?;
+        let kind = entry.file_type().map_err(io_error("file_type"))?;
+        let name = entry.file_name();
+        match name.to_str() {
+            Some(name) if kind.is_file() && ROOT_FILES.contains(&name) => {}
+            Some(DOCUMENTS_FOLDER) if kind.is_dir() => {
+                for inner in fs::read_dir(entry.path()).map_err(io_error("read_dir"))? {
+                    let inner = inner.map_err(io_error("read_dir"))?;
+                    let document = inner.file_type().map_err(io_error("file_type"))?.is_file()
+                        && inner.file_name().to_str().is_some_and(in_documents);
+                    if !document {
+                        return Err(invalid("extra_file"));
+                    }
+                }
+            }
+            _ => return Err(invalid("extra_file")),
+        }
+    }
+    Ok(())
 }
 
 /// Whether a backup is due: none yet, or 24 hours or more since `last`.
