@@ -1,10 +1,10 @@
 //! The only writer of transactions and splits (stage 2 plan, task 2.2).
 //!
 //! Every transaction has at least one split, and its splits add up to its amount (docs/design.md
-//! section 12). `insert`, `set_splits` and `set_amount` check both before they write anything,
-//! and every write here happens inside a savepoint of the caller's database transaction, so a
-//! write that fails part way leaves that transaction as it was. The original description is
-//! never written after `insert` (the database refuses it too).
+//! section 12). `insert`, `set_splits`, `set_amount` and `restore_splits` check both before they
+//! write anything, and every write here happens inside a savepoint of the caller's database
+//! transaction, so a write that fails part way leaves that transaction as it was. The original
+//! description is never written after `insert` (the database refuses it too).
 
 use std::collections::BTreeSet;
 
@@ -132,9 +132,9 @@ pub fn set_amount(
 }
 
 /// A column of `transactions` that an import may write over a stored row when it merges into it
-/// (stage 2 plan, task 2.9a, step 6). Each is named as in the table and in
-/// `import_changes.field`. The original description, the amount (`set_amount`) and the splits
-/// are not among them.
+/// (stage 2 plan, task 2.9a, step 6), or that an undo puts back (task 2.9b). Each is named as in
+/// the table and in `import_changes.field`. The original description, the amount and the splits
+/// (`set_amount`, `restore_splits`) are not among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     Status,
@@ -145,6 +145,7 @@ pub enum Column {
     SourceId,
     Fingerprint,
     FingerprintOrdinal,
+    TransferPartnerId,
     UpdatedAt,
 }
 
@@ -160,6 +161,7 @@ impl Column {
             Column::SourceId => "source_id",
             Column::Fingerprint => "fingerprint",
             Column::FingerprintOrdinal => "fingerprint_ordinal",
+            Column::TransferPartnerId => "transfer_partner_id",
             Column::UpdatedAt => "updated_at",
         }
     }
@@ -207,6 +209,93 @@ pub fn delete(tx: &rusqlite::Transaction<'_>, id: TransactionId) -> Result<()> {
         return Err(Error::TransactionNotFound);
     }
     Ok(())
+}
+
+/// Deletes, in one statement, every transaction of import batch `batch` and the transactions
+/// `also`, and returns how many went; their splits go with them (stage 2 plan, task 2.9b, step
+/// 5). One statement, because the database checks a transfer partner at the end of each
+/// statement and a pair refers both ways. A deleted transaction that a row left standing still
+/// names as its transfer partner is refused by the database (`database.failed`), and nothing is
+/// deleted.
+pub fn delete_batch_rows(
+    tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
+    also: &[TransactionId],
+) -> Result<usize> {
+    let ids = format!(
+        "[{}]",
+        also.iter()
+            .map(|id| id.0.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    tx.execute(
+        "DELETE FROM transactions WHERE import_batch_id = ?1 \
+         OR id IN (SELECT value FROM json_each(?2))",
+        params![batch, ids],
+    )
+    .map_err(from_sqlite)
+}
+
+/// A split as it was stored, with its own id: what an undo puts back (stage 2 plan, task 2.9b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSplit {
+    pub id: SplitId,
+    pub category: CategoryId,
+    pub amount_minor: i64,
+    /// The item the split points at (stage 7), if any.
+    pub item: Option<i64>,
+    pub note: Option<String>,
+}
+
+/// Puts back the amount and the splits transaction `id` had before a change (stage 2 plan, task
+/// 2.9b, step 4): the amount is written, `splits` are inserted with their own ids, and then every
+/// other split of the transaction is deleted, so it is never without a split. A transaction that
+/// does not exist is `ledger.transaction_not_found`; the checks of `insert` apply against
+/// `amount_minor`, before anything is written; a split id that is taken is refused by the
+/// database (`database.failed`), and nothing is written.
+pub fn restore_splits(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    amount_minor: i64,
+    splits: &[StoredSplit],
+) -> Result<()> {
+    check_parts(amount_minor, splits.iter().map(|s| s.amount_minor))?;
+    all_or_nothing(tx, || {
+        let changed = tx
+            .execute(
+                "UPDATE transactions SET amount_minor = ?2 WHERE id = ?1",
+                params![id, amount_minor],
+            )
+            .map_err(from_sqlite)?;
+        if changed == 0 {
+            return Err(Error::TransactionNotFound);
+        }
+        let old = split_ids(tx, id)?;
+        let mut statement = tx
+            .prepare_cached(
+                "INSERT INTO splits (id, transaction_id, category_id, amount_minor, item_id, note) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(from_sqlite)?;
+        for split in splits {
+            statement
+                .execute(params![
+                    split.id,
+                    id,
+                    split.category,
+                    split.amount_minor,
+                    split.item,
+                    split.note
+                ])
+                .map_err(from_sqlite)?;
+        }
+        for split in old {
+            tx.execute("DELETE FROM splits WHERE id = ?1", [split])
+                .map_err(from_sqlite)?;
+        }
+        Ok(())
+    })
 }
 
 /// The lowest fingerprint ordinal that no transaction of `account` with `fingerprint` uses,
@@ -265,10 +354,16 @@ pub fn from_sqlite(err: rusqlite::Error) -> Error {
 /// `ledger.no_splits` for no split; `ledger.split_sum` when the splits do not add up to
 /// `amount_minor`.
 fn check_splits(amount_minor: i64, splits: &[NewSplit]) -> Result<()> {
-    if splits.is_empty() {
+    check_parts(amount_minor, splits.iter().map(|s| s.amount_minor))
+}
+
+/// `check_splits` over the splits' amounts alone.
+fn check_parts(amount_minor: i64, parts: impl IntoIterator<Item = i64>) -> Result<()> {
+    let parts: Vec<i64> = parts.into_iter().collect();
+    if parts.is_empty() {
         return Err(Error::NoSplits);
     }
-    if checked_sum(splits.iter().map(|s| s.amount_minor))? != amount_minor {
+    if checked_sum(parts)? != amount_minor {
         return Err(Error::SplitSum);
     }
     Ok(())
@@ -280,19 +375,23 @@ fn replace_splits(
     id: TransactionId,
     splits: &[NewSplit],
 ) -> Result<()> {
-    let old: Vec<SplitId> = tx
-        .prepare("SELECT id FROM splits WHERE transaction_id = ?1 ORDER BY id")
-        .map_err(from_sqlite)?
-        .query_map([id], |r| r.get(0))
-        .map_err(from_sqlite)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(from_sqlite)?;
+    let old = split_ids(tx, id)?;
     insert_splits(tx, id, splits)?;
     for split in old {
         tx.execute("DELETE FROM splits WHERE id = ?1", [split])
             .map_err(from_sqlite)?;
     }
     Ok(())
+}
+
+/// The ids of the splits of transaction `id`, in order.
+fn split_ids(tx: &rusqlite::Transaction<'_>, id: TransactionId) -> Result<Vec<SplitId>> {
+    tx.prepare("SELECT id FROM splits WHERE transaction_id = ?1 ORDER BY id")
+        .map_err(from_sqlite)?
+        .query_map([id], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)
 }
 
 /// Writes `splits` for transaction `id`.
@@ -579,6 +678,7 @@ mod tests {
                 Column::SourceId,
                 Column::Fingerprint,
                 Column::FingerprintOrdinal,
+                Column::TransferPartnerId,
                 Column::UpdatedAt
             ]
             .map(Column::name),
@@ -591,9 +691,107 @@ mod tests {
                 "source_id",
                 "fingerprint",
                 "fingerprint_ordinal",
+                "transfer_partner_id",
                 "updated_at"
             ]
         );
+    }
+
+    // Added for task 2.9b: what an undo writes. Old splits come back under their own ids with
+    // the old amount, after the checks of `insert`; a batch's rows and a partner outside it go
+    // in one statement, and a partner left standing stops the whole statement.
+    #[test]
+    fn restored_splits_keep_their_ids_and_a_pair_goes_in_one_statement() {
+        let (_dir, mut conn) = up_to_date_conn();
+        let a = with_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (institution_id, name, type, currency, country, created_at) \
+             VALUES (1, 'B', 'savings', 'USD', 'US', 'x'); \
+             INSERT INTO import_batches (account_id, file_sha256, profile_id, created_at) \
+             VALUES (1, '0000000000000000000000000000000000000000000000000000000000000000', 'p', 'x');",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let t1 = insert(&tx, &new(a, -1234, "f1"), &[split(1, -1234)]).unwrap();
+        let old = SplitId(count(&tx, "SELECT id FROM splits WHERE transaction_id = 1"));
+        set_amount(&tx, t1, -1000, &[split(1, -1000)]).unwrap();
+        let back = StoredSplit {
+            id: old,
+            category: CategoryId(1),
+            amount_minor: -1234,
+            item: None,
+            note: Some("n".into()),
+        };
+        for (amount, splits, code) in [
+            (-1000, vec![back.clone()], "ledger.split_sum"),
+            (-1234, Vec::new(), "ledger.no_splits"),
+        ] {
+            assert_eq!(
+                restore_splits(&tx, t1, amount, &splits).unwrap_err().code(),
+                code
+            );
+        }
+        assert_eq!(
+            restore_splits(&tx, TransactionId(42), -1234, std::slice::from_ref(&back))
+                .unwrap_err()
+                .code(),
+            "ledger.transaction_not_found"
+        );
+        restore_splits(&tx, t1, -1234, std::slice::from_ref(&back)).unwrap();
+        assert_eq!(
+            count(
+                &tx,
+                &format!(
+                    "SELECT count(*) FROM splits WHERE transaction_id = 1 AND id = {} AND note = 'n' \
+                     AND amount_minor = -1234 AND (SELECT amount_minor FROM transactions WHERE id = 1) = -1234",
+                    old.0
+                )
+            ),
+            1
+        );
+        assert_eq!(count(&tx, "SELECT count(*) FROM splits"), 1);
+        // An id another transaction's split holds: refused, and nothing written.
+        let mut other = new(a, -500, "f2");
+        other.batch = Some(BatchId(1));
+        let t2 = insert(&tx, &other, &[split(1, -500)]).unwrap();
+        let taken = StoredSplit {
+            amount_minor: -500,
+            ..back
+        };
+        assert_eq!(
+            restore_splits(&tx, t2, -500, &[taken])
+                .unwrap_err()
+                .to_string(),
+            "database.failed code=1555"
+        );
+        assert_eq!(count(&tx, "SELECT count(*) FROM splits"), 2);
+
+        let t3 = insert(&tx, &new(AccountId(2), 500, "f3"), &[split(1, 500)]).unwrap();
+        tx.execute_batch(
+            "UPDATE transactions SET transfer_partner_id = 3 WHERE id = 2; \
+             UPDATE transactions SET transfer_partner_id = 2 WHERE id = 3;",
+        )
+        .unwrap();
+        assert_eq!(
+            delete_batch_rows(&tx, BatchId(1), &[])
+                .unwrap_err()
+                .to_string(),
+            "database.failed code=787"
+        );
+        assert_eq!(count(&tx, "SELECT count(*) FROM transactions"), 3);
+        assert_eq!(delete_batch_rows(&tx, BatchId(1), &[t3]).unwrap(), 2);
+        assert_eq!(
+            count(&tx, "SELECT count(*) FROM transactions WHERE id IN (2, 3)"),
+            0
+        );
+        assert_eq!(
+            count(
+                &tx,
+                "SELECT count(*) FROM splits WHERE transaction_id IN (2, 3)"
+            ),
+            0
+        );
+        assert_eq!(delete_batch_rows(&tx, BatchId(1), &[]).unwrap(), 0);
     }
 
     #[test]

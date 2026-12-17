@@ -1,11 +1,12 @@
-//! Import batches and the review queue (docs/plans/stage-2-ledger-import.md, task 2.9a): a file
-//! imported once and only once, overlapping files, rows that need the owner, the closing balance,
-//! answers to questions and saved mappings, on the invented bank files under `fixtures/bank/`.
+//! Import batches, the review queue and undo (docs/plans/stage-2-ledger-import.md, tasks 2.9a
+//! and 2.9b): a file imported once and only once, overlapping files, rows that need the owner,
+//! the closing balance, answers to questions, saved mappings, and an undo that puts back exactly
+//! what was there, on the invented bank files under `fixtures/bank/`.
 
 mod support;
 use support::*;
 
-use croesus_core::import::batch::{ImportOutcome, ImportRequest, import_file};
+use croesus_core::import::batch::{ImportOutcome, ImportRequest, import_file, undo};
 use croesus_core::import::profile::{heading_fingerprint, save_mapping, saved_mappings};
 use croesus_core::ledger::accounts::close_account;
 use croesus_core::ledger::review::{Resolution, ReviewItem, ReviewKind, open_items, resolve};
@@ -826,4 +827,459 @@ fn mapping_rules_name_their_field_and_a_new_mapping_replaces_the_old() {
             .collect::<Vec<_>>(),
         [(id.as_str(), "Renamed")]
     );
+}
+
+// Task 2.9b: undo.
+
+#[test]
+fn import_then_undo_restores_every_table() {
+    let (_dir, mut s, acc) = setup();
+    import(
+        s.conn_mut(),
+        acc["us-checking"],
+        &fixture("bank/us-checking-1.csv"),
+    );
+    // The French file's posted row replaces this one, and undo must put it back.
+    stored(
+        s.conn_mut(),
+        acc["fr-checking"],
+        ymd(2026, 9, 16),
+        100000,
+        "Virement recu",
+        Status::Pending,
+    );
+    for (key, file) in [
+        ("us-checking", "bank/us-checking-2.csv"),
+        ("fr-checking", "bank/fr-checking-1.csv"),
+        ("fr-ofx-card", "bank/fr-ofx-card-1.ofx"),
+        ("us-qif", "bank/us-qif-1.qif"),
+    ] {
+        let before = dump_without_batches(s.conn());
+        let report = import(s.conn_mut(), acc[key], &fixture(file));
+        assert!(report.created > 0);
+        let undone = undo(s.conn_mut(), report.batch, false).unwrap();
+        assert_eq!((undone.removed, undone.edited_since), (report.created, 0));
+        assert_eq!(dump_without_batches(s.conn()), before, "{file}");
+        // The batch row stays.
+        assert_eq!(
+            count(
+                s.conn(),
+                &format!(
+                    "SELECT count(*) FROM import_batches WHERE id = {} AND undone_at IS NOT NULL",
+                    report.batch.0
+                )
+            ),
+            1
+        );
+    }
+    // An undone file may be imported again.
+    import(s.conn_mut(), acc["us-qif"], &fixture("bank/us-qif-1.qif"));
+}
+
+#[test]
+fn undo_needs_confirmation_when_the_owner_edited_a_row() {
+    let (_dir, mut s, acc) = setup();
+    let report = import(s.conn_mut(), acc["us-card"], &fixture("bank/us-card-1.csv"));
+    s.conn()
+        .execute(
+            "UPDATE transactions SET updated_at = '2030-01-01T00:00:00.000000Z' WHERE id = (SELECT min(id) FROM transactions)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, false).unwrap_err().code(),
+        "import.undo_needs_confirmation"
+    );
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, true).unwrap().edited_since,
+        1
+    );
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, true).unwrap_err().code(),
+        "import.already_undone"
+    );
+    assert_eq!(
+        undo(s.conn_mut(), BatchId(99), true).unwrap_err().code(),
+        "import.batch_not_found"
+    );
+}
+
+#[test]
+fn undo_is_refused_while_a_later_batch_depends_on_it() {
+    let (_dir, mut s, acc) = setup();
+    let first = import(s.conn_mut(), acc["us-qif"], &fixture("bank/us-qif-1.qif"));
+    let second = import(s.conn_mut(), acc["us-qif"], &fixture("bank/us-qif-2.qif"));
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false).unwrap_err().code(),
+        "import.undo_blocked"
+    );
+    undo(s.conn_mut(), second.batch, false).unwrap();
+    undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 0);
+}
+
+#[test]
+fn undo_is_blocked_by_a_merge_answered_into_its_row() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    let first = import(s.conn_mut(), a, &coffee(false, 15));
+    let second = import(
+        s.conn_mut(),
+        a,
+        b"Date,Description,Amount,Balance\n09/13/2026,WRENFIELD BOOKS,-12.00,88.00\n09/16/2026,BRASSFERN COFFEE,-4.50,83.50\n09/18/2026,PINDLEWICK GROCERS,-20.00,63.50\n",
+    );
+    // A same-source look-alike of the 09-15 row, and no merge.
+    assert_eq!(second.review, 1);
+    let question = open_items(s.conn()).unwrap()[0].id;
+    resolve(s.conn_mut(), question, Resolution::Merged).unwrap();
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false).unwrap_err().code(),
+        "import.undo_blocked"
+    );
+    undo(s.conn_mut(), second.batch, false).unwrap();
+    undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 0);
+}
+
+// Added beside the plan's tests for task 2.9b (note 0018).
+
+/// The French file's posted row merges into the pending manual row of the plan's test, and the
+/// undo puts every field of that row back; the log names the batch; a refused undo changes
+/// nothing.
+#[test]
+fn undo_puts_a_merged_pending_row_back_and_logs_the_batch() {
+    let (_dir, mut s, acc) = setup();
+    let pending = stored(
+        s.conn_mut(),
+        acc["fr-checking"],
+        ymd(2026, 9, 16),
+        100000,
+        "Virement recu",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    let report = import(
+        s.conn_mut(),
+        acc["fr-checking"],
+        &fixture("bank/fr-checking-1.csv"),
+    );
+    assert_eq!(report.merged, 1);
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id = {} AND status = 'posted' AND source_kind = 'file'",
+                pending.0
+            )
+        ),
+        1
+    );
+    // A refused undo writes nothing, not even a log row.
+    s.conn()
+        .execute(
+            "UPDATE transactions SET updated_at = '2030-01-01T00:00:00.000000Z' \
+             WHERE id = (SELECT max(id) FROM transactions)",
+            [],
+        )
+        .unwrap();
+    let refused = dump(s.conn());
+    let logged = count(s.conn(), "SELECT count(*) FROM log");
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, false)
+            .unwrap_err()
+            .to_string(),
+        "import.undo_needs_confirmation edited=1"
+    );
+    assert_eq!(dump(s.conn()), refused);
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM log"), logged);
+
+    let undone = undo(s.conn_mut(), report.batch, true).unwrap();
+    assert_eq!(
+        (undone.removed, undone.restored, undone.edited_since),
+        (report.created, 1, 1)
+    );
+    assert_eq!(dump_without_batches(s.conn()), before);
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM log WHERE code = 'import.undone' AND rows = '[{}]'",
+                report.batch.0
+            )
+        ),
+        1
+    );
+    assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+
+/// An answer that gave a pending hold its posted amount is undone with the batch that asked:
+/// the amount, the old split under its own id and every field come back, once the later file
+/// that merged into the answered row is undone first.
+#[test]
+fn undo_puts_back_the_amount_and_split_an_answer_changed() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 2),
+        -400,
+        "Brassfern coffee co",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    let first = import(s.conn_mut(), a, ONE_ROW);
+    assert_eq!(first.review, 1);
+    let mut overlap = ONE_ROW.to_vec();
+    overlap.extend_from_slice(b"09/04/2026,WRENFIELD BOOKS,-12.00,88.00\n");
+    let second = import(s.conn_mut(), a, &overlap);
+    let question = open_items(s.conn()).unwrap()[0].id;
+    resolve(s.conn_mut(), question, Resolution::Merged).unwrap();
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false)
+            .unwrap_err()
+            .to_string(),
+        format!("import.undo_blocked by={}", second.batch.0)
+    );
+    let undone = undo(s.conn_mut(), second.batch, false).unwrap();
+    assert_eq!(
+        (undone.removed, undone.restored, undone.edited_since),
+        (1, 0, 0)
+    );
+    let undone = undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(
+        (undone.removed, undone.restored, undone.edited_since),
+        (0, 1, 0)
+    );
+    assert_eq!(dump_without_batches(s.conn()), before);
+}
+
+/// A question asked by an earlier file and answered after a later file merged into its
+/// candidate: the answer's change rows come after the later file's. Undoing the later file keeps
+/// what the answer wrote and hands it the value from before both, so that undoing the earlier
+/// file then puts back exactly what was there before either.
+#[test]
+fn an_answer_recorded_after_a_later_file_is_undone_exactly() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-card"];
+    let candidate = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 2),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 5),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let before = dump_without_batches(s.conn());
+    // Two open candidates: a question naming the nearer, 09-02.
+    let first = import(
+        s.conn_mut(),
+        a,
+        b"Transaction Date,Posted Date,Description,Amount\n09/02/2026,09/03/2026,BRASSFERN COFFEE CO,4.50\n",
+    );
+    assert_eq!(first.review, 1);
+    // 08-26 is within seven days of 09-02 only: the later file merges into the candidate.
+    let second = import(
+        s.conn_mut(),
+        a,
+        b"!Type:Bank\nD08/26/2026\nT-4.50\nPBRASSFERN COFFEE CO\n^\n",
+    );
+    assert_eq!(second.merged, 1);
+    let question = open_items(s.conn()).unwrap()[0].id;
+    resolve(s.conn_mut(), question, Resolution::Merged).unwrap();
+    // The answer filled the candidate's transaction date, under the first batch.
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM import_changes WHERE batch_id = {} AND transaction_id = {} \
+                 AND field IN ('transaction_date', 'updated_at')",
+                first.batch.0, candidate.0
+            )
+        ),
+        2
+    );
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false).unwrap_err().code(),
+        "import.undo_blocked"
+    );
+    undo(s.conn_mut(), second.batch, false).unwrap();
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id = {} AND status = 'pending' \
+                 AND transaction_date = '2026-09-02'",
+                candidate.0
+            )
+        ),
+        1
+    );
+    undo(s.conn_mut(), first.batch, false).unwrap();
+    assert_eq!(dump_without_batches(s.conn()), before);
+}
+
+/// A later file that filled a field of the answered row is undone first; what it wrote into
+/// that row is gone with the row and is never put into the candidate, which keeps its own
+/// value.
+#[test]
+fn a_later_files_change_to_an_answered_row_never_reaches_the_candidate() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-card"];
+    let earlier = import(
+        s.conn_mut(),
+        a,
+        b"Transaction Date,Posted Date,Description,Amount\n09/14/2026,09/15/2026,BRASSFERN COFFEE CO,4.50\n",
+    );
+    let before = dump_without_batches(s.conn());
+    // Another source, the same amount, too few shared words: a question, and a new row.
+    let asked = import(
+        s.conn_mut(),
+        a,
+        b"!Type:Bank\nD09/16/2026\nT-4.50\nPBRASSFERN CAFE SHOP\n^\n",
+    );
+    assert_eq!((asked.created, asked.review), (1, 1));
+    // The same row in the card's own layout merges into the new row by its fingerprint and
+    // fills its transaction date.
+    let later = import(
+        s.conn_mut(),
+        a,
+        b"Transaction Date,Posted Date,Description,Amount\n09/15/2026,09/16/2026,BRASSFERN CAFE SHOP,4.50\n",
+    );
+    assert_eq!(later.merged, 1);
+    let question = open_items(s.conn()).unwrap()[0].id;
+    resolve(s.conn_mut(), question, Resolution::Merged).unwrap();
+    assert_eq!(
+        count(
+            s.conn(),
+            "SELECT count(*) FROM transactions WHERE transaction_date = '2026-09-14'"
+        ),
+        1
+    );
+    assert_eq!(
+        undo(s.conn_mut(), asked.batch, false)
+            .unwrap_err()
+            .to_string(),
+        format!("import.undo_blocked by={}", later.batch.0)
+    );
+    undo(s.conn_mut(), later.batch, false).unwrap();
+    assert_eq!(
+        count(
+            s.conn(),
+            "SELECT count(*) FROM transactions WHERE transaction_date = '2026-09-14'"
+        ),
+        1
+    );
+    undo(s.conn_mut(), asked.batch, false).unwrap();
+    assert_eq!(dump_without_batches(s.conn()), before);
+    undo(s.conn_mut(), earlier.batch, false).unwrap();
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 0);
+}
+
+/// A row outside the batch still linked to one of its rows is unlinked and gets one
+/// Uncategorised split; a card counter-entry linked to one of its rows is deleted with it and
+/// not counted.
+#[test]
+fn undo_unlinks_an_outside_partner_and_deletes_a_counter_entry() {
+    let (_dir, mut s, acc) = setup();
+    let batch = import(s.conn_mut(), acc["us-checking"], &coffee(false, 15));
+    let row: i64 = count(s.conn(), "SELECT max(id) FROM transactions");
+    let outside = stored(
+        s.conn_mut(),
+        acc["us-qif"],
+        ymd(2026, 9, 15),
+        450,
+        "Invented transfer in",
+        Status::Posted,
+    );
+    // Linked as a manual entry would link them (task 2.10), with no change row.
+    s.conn()
+        .execute_batch(&format!(
+            "UPDATE transactions SET transfer_partner_id = {o} WHERE id = {row}; \
+             UPDATE transactions SET transfer_partner_id = {row} WHERE id = {o}; \
+             UPDATE splits SET category_id = 2 WHERE transaction_id IN ({o}, {row});",
+            o = outside.0
+        ))
+        .unwrap();
+    let undone = undo(s.conn_mut(), batch.batch, false).unwrap();
+    assert_eq!((undone.removed, undone.restored), (1, 1));
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions t JOIN splits p ON p.transaction_id = t.id \
+                 WHERE t.id = {} AND t.transfer_partner_id IS NULL AND t.updated_at != t.created_at \
+                 AND p.category_id = 1 AND p.amount_minor = 450",
+                outside.0
+            )
+        ),
+        1
+    );
+    assert_eq!(count(s.conn(), "SELECT count(*) FROM splits"), 1);
+
+    let settlement = import(
+        s.conn_mut(),
+        acc["us-checking"],
+        b"Date,Description,Amount,Balance\n09/30/2026,INVENTED CARD PAYMENT,-300.00,100.00\n",
+    );
+    let paid: i64 = count(s.conn(), "SELECT max(id) FROM transactions");
+    let counter = stored(
+        s.conn_mut(),
+        acc["us-card"],
+        ymd(2026, 9, 30),
+        30000,
+        "Card settlement",
+        Status::Posted,
+    );
+    s.conn()
+        .execute_batch(&format!(
+            "UPDATE transactions SET source_id = 'settlement:{paid}', transfer_partner_id = {paid} WHERE id = {c}; \
+             UPDATE transactions SET transfer_partner_id = {c} WHERE id = {paid};",
+            c = counter.0
+        ))
+        .unwrap();
+    let undone = undo(s.conn_mut(), settlement.batch, false).unwrap();
+    assert_eq!((undone.removed, undone.restored), (1, 0));
+    assert_eq!(
+        count(
+            s.conn(),
+            &format!(
+                "SELECT count(*) FROM transactions WHERE id IN ({paid}, {})",
+                counter.0
+            )
+        ),
+        0
+    );
+    assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+
+/// A `review` change row reopens the item it names; the batch's own items go with it.
+#[test]
+fn undo_reopens_an_item_its_batch_answered() {
+    let (_dir, mut s, acc) = setup();
+    let (item, _) = duplicate(&mut s, acc["us-checking"]);
+    resolve(s.conn_mut(), item.id, Resolution::KeptBoth).unwrap();
+    let later = import(s.conn_mut(), acc["us-qif"], &coffee(true, 20));
+    s.conn()
+        .execute(
+            "INSERT INTO import_changes (batch_id, transaction_id, field, old_value) \
+             VALUES (?1, (SELECT max(id) FROM transactions), 'review', ?2)",
+            [later.batch.0, item.id.0],
+        )
+        .unwrap();
+    undo(s.conn_mut(), later.batch, false).unwrap();
+    let open = open_items(s.conn()).unwrap();
+    assert_eq!(
+        (open.len(), open[0].id, open[0].resolution),
+        (1, item.id, None)
+    );
+    assert!(open[0].resolved_at.is_none());
 }

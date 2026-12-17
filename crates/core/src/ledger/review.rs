@@ -131,10 +131,12 @@ pub fn open_items(conn: &rusqlite::Connection) -> Result<Vec<ReviewItem>> {
 /// rows of one file never merge, docs/design.md section 11.1). Their amounts must be equal, or,
 /// for `match.pending_amount_changed`, the candidate must still be pending with a single split.
 /// Otherwise `review.resolution_not_allowed`, and nothing changes. The merge then, in order:
-/// points every raw record and every change row of the row at the candidate (raw records with
-/// outcome `merged`); records the answer with the item's row cleared, as the row's deletion would
-/// otherwise delete the item; deletes the row; and gives the candidate the row's fields as an
-/// import merge does (`import::batch::merge_into`), its amount too for a changed pending amount.
+/// points every raw record of the row, and every `matched` and `review` change row, at the
+/// candidate (raw records with outcome `merged`; a field's change row holds the row's own old
+/// value and is deleted with it); records the answer with the item's row cleared, as the row's
+/// deletion would otherwise delete the item; deletes the row; and gives the candidate the row's
+/// fields as an import merge does (`import::batch::merge_into`), its amount too for a changed
+/// pending amount.
 /// The `matched` row and every change row go under the item's batch, when it has one.
 pub fn resolve(
     conn: &mut rusqlite::Connection,
@@ -292,9 +294,13 @@ fn merge_answer(tx: &rusqlite::Transaction<'_>, item: &ReviewItem, at: &str) -> 
     )
     .map_err(from_sqlite)?;
     // A later file that merged into the row, or an answer that did, keeps its hold on what the
-    // row became, so its batch still has to be undone first (task 2.9b, step 2).
+    // row became, so its batch still has to be undone first (task 2.9b, step 2). Only the rows
+    // that hold no value of the row move: a change row of a field holds the deleted row's old
+    // value, which undoing its batch would write over the candidate's own (note 0018); it goes
+    // with the row.
     tx.execute(
-        "UPDATE import_changes SET transaction_id = ?2 WHERE transaction_id = ?1",
+        "UPDATE import_changes SET transaction_id = ?2 \
+         WHERE transaction_id = ?1 AND field IN ('matched', 'review')",
         [row_id, candidate_id],
     )
     .map_err(from_sqlite)?;

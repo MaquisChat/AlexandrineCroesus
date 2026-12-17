@@ -22,6 +22,8 @@ pub enum LogCode {
     DatabaseUpgraded,
     /// A bank file was imported as one batch (stage 2, task 2.9a); the row is the batch's id.
     ImportCommitted,
+    /// An import batch was undone (stage 2, task 2.9b); the row is the batch's id.
+    ImportUndone,
 }
 
 impl LogCode {
@@ -36,6 +38,7 @@ impl LogCode {
             LogCode::BackupWritten => "backup.written",
             LogCode::DatabaseUpgraded => "database.upgraded",
             LogCode::ImportCommitted => "import.committed",
+            LogCode::ImportUndone => "import.undone",
         }
     }
 }
@@ -105,6 +108,7 @@ mod tests {
             LogCode::BackupWritten,
             LogCode::DatabaseUpgraded,
             LogCode::ImportCommitted,
+            LogCode::ImportUndone,
         ];
         assert_eq!(
             all.map(|c| c.as_str()),
@@ -117,6 +121,7 @@ mod tests {
                 "backup.written",
                 "database.upgraded",
                 "import.committed",
+                "import.undone",
             ]
         );
     }

@@ -1,13 +1,15 @@
 //! Importing a bank file as one batch (docs/design.md sections 11.1 and 12; stage 2 plan, task
 //! 2.9a): read, normalise, match and write, all in one database transaction, so a file is
-//! imported whole or not at all.
+//! imported whole or not at all; and undoing a batch (task 2.9b), also in one.
 //!
 //! Every row of the file keeps its raw record. A new row is written through
 //! `ledger::transactions`; a merge into a stored row leaves a `matched` change row and one change
-//! row per field it changes, holding the old value, so that the batch can be undone exactly
-//! (task 2.9b). A row that cannot be read, a possible duplicate and a closing balance that does
+//! row per field it changes, holding the old value, so that `undo` can put the batch's changes
+//! back exactly. A row that cannot be read, a possible duplicate and a closing balance that does
 //! not follow from the previous one become review items. Nothing here prints or logs a value from
-//! the file: the log row holds the batch's id only.
+//! the file: the log rows hold the batch's id only.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, ToSql, params};
@@ -24,11 +26,11 @@ use crate::error::{Error, Result};
 use crate::ledger::accounts::{Account, account};
 use crate::ledger::review::{self, NewReviewItem, ReviewKind};
 use crate::ledger::transactions::{
-    self, Column, NewSplit, NewTransaction, from_sqlite, lowest_free_ordinal, set_amount,
-    set_columns, system_category,
+    self, Column, NewSplit, NewTransaction, StoredSplit, delete_batch_rows, from_sqlite,
+    lowest_free_ordinal, restore_splits, set_amount, set_columns, set_splits, system_category,
 };
 use crate::ledger::{
-    AccountId, BatchId, CategoryId, SourceKind, Status, SystemCategory, TransactionId,
+    AccountId, BatchId, CategoryId, SourceKind, SplitId, Status, SystemCategory, TransactionId,
     check_invariants,
 };
 use crate::log::{self, LogCode};
@@ -760,5 +762,375 @@ fn value_text(value: &Value) -> Option<String> {
         Value::Integer(n) => Some(n.to_string()),
         Value::Text(text) => Some(text.clone()),
         Value::Null | Value::Real(_) | Value::Blob(_) => None,
+    }
+}
+
+/// What an undo did, in counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReport {
+    /// File rows the batch created, now deleted. An entry the app made in the batch, such as a
+    /// card settlement's counter-entry (task 2.10), is deleted but not counted, as in
+    /// `BatchReport::created`.
+    pub removed: u32,
+    /// Rows that stay, on which the undo put a value back or which it unlinked from a deleted
+    /// row.
+    pub restored: u32,
+    /// Rows the batch created that were changed after it (their `updated_at` differs from their
+    /// `created_at`): the undo threw those changes away.
+    pub edited_since: u32,
+}
+
+/// Undoes import batch `batch` in one database transaction (stage 2 plan, task 2.9b; decision
+/// 15), in this order:
+/// 1. no such batch: `import.batch_not_found`; one already undone: `import.already_undone`;
+/// 2. a later batch, not undone, with a change row for a transaction this batch created or
+///    changed: `import.undo_blocked`, naming the earliest such batch;
+/// 3. rows this batch created whose `updated_at` differs from their `created_at` were changed
+///    since, by the owner or by a link made later; unless `confirm_edited`,
+///    `import.undo_needs_confirmation` with their number;
+/// 4. the batch's change rows put back (`put_back`); a row outside the batch still linked to one
+///    of its rows is unlinked, or deleted with it when it is a card counter-entry;
+/// 5. the batch's review items, raw records, transactions (with those counter-entries, in one
+///    statement) and change rows deleted;
+/// 6. `undone_at` set on the batch row, which stays; `check_invariants` must find nothing
+///    (otherwise `ledger.invariant`); the log gets `import.undone` with the batch's id.
+///
+/// Any error rolls the whole of it back.
+pub fn undo(
+    conn: &mut rusqlite::Connection,
+    batch: BatchId,
+    confirm_edited: bool,
+) -> Result<UndoReport> {
+    let tx = conn.transaction().map_err(from_sqlite)?;
+    let at = now_utc_text();
+    let report = undo_batch(&tx, batch, confirm_edited, &at)?;
+    tx.commit().map_err(from_sqlite)?;
+    Ok(report)
+}
+
+fn undo_batch(
+    tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
+    confirm_edited: bool,
+    at: &str,
+) -> Result<UndoReport> {
+    let undone_at: Option<String> = tx
+        .query_row(
+            "SELECT undone_at FROM import_batches WHERE id = ?1",
+            [batch],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?
+        .ok_or(Error::BatchNotFound)?;
+    if undone_at.is_some() {
+        return Err(Error::BatchAlreadyUndone);
+    }
+
+    let blocker: Option<BatchId> = tx
+        .query_row(
+            "SELECT min(c.batch_id) FROM import_changes c \
+             JOIN import_batches b ON b.id = c.batch_id \
+             WHERE c.batch_id > ?1 AND b.undone_at IS NULL AND c.transaction_id IN ( \
+               SELECT id FROM transactions WHERE import_batch_id = ?1 \
+               UNION SELECT transaction_id FROM import_changes WHERE batch_id = ?1)",
+            [batch],
+            |r| r.get(0),
+        )
+        .map_err(from_sqlite)?;
+    if let Some(by) = blocker {
+        return Err(Error::UndoBlocked { by });
+    }
+
+    let edited: u32 = tx
+        .query_row(
+            "SELECT count(*) FROM transactions \
+             WHERE import_batch_id = ?1 AND updated_at != created_at",
+            [batch],
+            |r| r.get(0),
+        )
+        .map_err(from_sqlite)?;
+    if edited > 0 && !confirm_edited {
+        return Err(Error::UndoNeedsConfirmation { edited });
+    }
+
+    let (restored, counter_entries) = put_back(tx, batch, at)?;
+
+    let removed: u32 = tx
+        .query_row(
+            "SELECT count(*) FROM transactions t WHERE t.import_batch_id = ?1 AND EXISTS ( \
+               SELECT 1 FROM raw_records r WHERE r.batch_id = ?1 AND r.transaction_id = t.id \
+                 AND r.outcome = 'created')",
+            [batch],
+            |r| r.get(0),
+        )
+        .map_err(from_sqlite)?;
+    tx.execute("DELETE FROM review_items WHERE batch_id = ?1", [batch])
+        .map_err(from_sqlite)?;
+    // From task 2.11b on, the batch's exchange-rate rows are deleted here.
+    tx.execute("DELETE FROM raw_records WHERE batch_id = ?1", [batch])
+        .map_err(from_sqlite)?;
+    delete_batch_rows(tx, batch, &counter_entries)?;
+    tx.execute("DELETE FROM import_changes WHERE batch_id = ?1", [batch])
+        .map_err(from_sqlite)?;
+
+    tx.execute(
+        "UPDATE import_batches SET undone_at = ?2 WHERE id = ?1",
+        params![batch, at],
+    )
+    .map_err(from_sqlite)?;
+    let rules = check_invariants(tx)?;
+    if !rules.is_clean() {
+        return Err(Error::InvariantBroken(rules));
+    }
+    log::record(tx, LogCode::ImportUndone, &[batch.0])?;
+    Ok(UndoReport {
+        removed,
+        restored,
+        edited_since: edited,
+    })
+}
+
+/// One change row of the batch being undone.
+struct Change {
+    id: i64,
+    transaction: TransactionId,
+    field: String,
+    old: Option<String>,
+}
+
+/// Step 4 of `undo`. Walks the change rows of `batch` from the newest to the oldest: `matched`
+/// puts nothing back; `review` reopens the review item it names; any other field's old value is
+/// put back into the row, so that where one row has several changes of a field the oldest old
+/// value stays. Two exceptions: a row the batch created is deleted in step 5, so nothing is put
+/// back into it; and when another batch (an earlier one, whose answer to a question was recorded
+/// after this batch) changed the same field of the same row later, the row keeps its value and
+/// that later change row takes this one's old value, so that undoing that batch in turn puts back
+/// the value from before both. Each row's values go back in one statement, its amount and splits
+/// together (`restore_splits`).
+///
+/// Then a row outside the batch that is still the transfer partner of one of its rows is, when
+/// it is a card counter-entry (source `manual`, a `source_id` beginning `settlement:`, task
+/// 2.10), returned to be deleted with that row; any other is unlinked, with one Uncategorised
+/// split of its whole amount and `updated_at` set to `at`. Returns the number of rows a value
+/// went back into or that were unlinked, and the counter-entries.
+fn put_back(
+    tx: &rusqlite::Transaction<'_>,
+    batch: BatchId,
+    at: &str,
+) -> Result<(u32, Vec<TransactionId>)> {
+    let created: BTreeSet<TransactionId> = tx
+        .prepare("SELECT id FROM transactions WHERE import_batch_id = ?1")
+        .map_err(from_sqlite)?
+        .query_map([batch], |r| r.get(0))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    let changes: Vec<Change> = tx
+        .prepare(
+            "SELECT id, transaction_id, field, old_value FROM import_changes \
+             WHERE batch_id = ?1 ORDER BY id DESC",
+        )
+        .map_err(from_sqlite)?
+        .query_map([batch], |r| {
+            Ok(Change {
+                id: r.get(0)?,
+                transaction: r.get(1)?,
+                field: r.get(2)?,
+                old: r.get(3)?,
+            })
+        })
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+
+    // The rows in the order of their newest change, and what goes back into each.
+    let mut order: Vec<TransactionId> = Vec::new();
+    let mut values: BTreeMap<TransactionId, BTreeMap<String, Option<String>>> = BTreeMap::new();
+    for change in &changes {
+        match change.field.as_str() {
+            "matched" => {}
+            "review" => reopen_item(tx, change.old.as_deref())?,
+            field => {
+                if created.contains(&change.transaction) {
+                    continue;
+                }
+                let later: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM import_changes WHERE transaction_id = ?1 AND field = ?2 \
+                         AND batch_id != ?3 AND id > ?4 ORDER BY id LIMIT 1",
+                        params![change.transaction, field, batch, change.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(from_sqlite)?;
+                if let Some(later) = later {
+                    tx.execute(
+                        "UPDATE import_changes SET old_value = ?2 WHERE id = ?1",
+                        params![later, change.old],
+                    )
+                    .map_err(from_sqlite)?;
+                } else {
+                    if !values.contains_key(&change.transaction) {
+                        order.push(change.transaction);
+                    }
+                    values
+                        .entry(change.transaction)
+                        .or_default()
+                        .insert(field.to_string(), change.old.clone());
+                }
+            }
+        }
+    }
+    let mut touched: BTreeSet<TransactionId> = BTreeSet::new();
+    for id in order {
+        if let Some(fields) = values.get(&id) {
+            restore_row(tx, id, fields)?;
+            touched.insert(id);
+        }
+    }
+
+    let linked: Vec<(TransactionId, i64, bool)> = tx
+        .prepare(
+            "SELECT p.id, p.amount_minor, \
+               p.source_kind = 'manual' AND substr(p.source_id, 1, 11) IS 'settlement:' \
+             FROM transactions p JOIN transactions t ON t.id = p.transfer_partner_id \
+             WHERE t.import_batch_id = ?1 AND p.import_batch_id IS NOT ?1 ORDER BY p.id",
+        )
+        .map_err(from_sqlite)?
+        .query_map([batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    let mut counter_entries = Vec::new();
+    if !linked.is_empty() {
+        let uncategorised = system_category(tx, SystemCategory::Uncategorised)?;
+        let (none, when) = (Value::Null, Value::Text(at.to_string()));
+        for (id, amount_minor, counter_entry) in linked {
+            if counter_entry {
+                counter_entries.push(id);
+                continue;
+            }
+            set_columns(
+                tx,
+                id,
+                &[
+                    (Column::TransferPartnerId, &none),
+                    (Column::UpdatedAt, &when),
+                ],
+            )?;
+            let split = NewSplit {
+                category: uncategorised,
+                amount_minor,
+                note: None,
+            };
+            set_splits(tx, id, &[split])?;
+            touched.insert(id);
+        }
+    }
+    Ok((count_of(touched.len()), counter_entries))
+}
+
+/// Puts `fields`, each change row's field and old value, back into row `id`: the plain columns in
+/// one statement, then the amount and the splits together. A splits change with no amount change
+/// keeps the row's amount; an amount change with no splits change cannot be put back alone
+/// (`ledger.split_sum`). An old value that does not read as its column's kind is
+/// `database.failed code=-1`.
+fn restore_row(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    fields: &BTreeMap<String, Option<String>>,
+) -> Result<()> {
+    let mut columns: Vec<(Column, Value)> = Vec::new();
+    for (field, old) in fields {
+        let column = match field.as_str() {
+            "amount_minor" | "splits" => continue,
+            "status" => Column::Status,
+            "posted_date" => Column::PostedDate,
+            "transaction_date" => Column::TransactionDate,
+            "cleaned_description" => Column::CleanedDescription,
+            "source_kind" => Column::SourceKind,
+            "source_id" => Column::SourceId,
+            "fingerprint" => Column::Fingerprint,
+            "fingerprint_ordinal" => Column::FingerprintOrdinal,
+            "transfer_partner_id" => Column::TransferPartnerId,
+            "updated_at" => Column::UpdatedAt,
+            // The table's check allows no other field.
+            _ => return Err(not_readable()),
+        };
+        let value = match column {
+            Column::FingerprintOrdinal | Column::TransferPartnerId => match old {
+                Some(text) => Value::Integer(whole_number(text)?),
+                None => Value::Null,
+            },
+            _ => text_or_null(old.clone()),
+        };
+        columns.push((column, value));
+    }
+    let bound: Vec<(Column, &dyn ToSql)> = columns
+        .iter()
+        .map(|(column, value)| (*column, value as &dyn ToSql))
+        .collect();
+    set_columns(tx, id, &bound)?;
+
+    match (fields.get("amount_minor"), fields.get("splits")) {
+        (None, None) => Ok(()),
+        (Some(_), None) => Err(Error::SplitSum),
+        (amount, Some(splits)) => {
+            let amount_minor = match amount {
+                Some(old) => whole_number(old.as_deref().ok_or_else(not_readable)?)?,
+                None => tx
+                    .query_row(
+                        "SELECT amount_minor FROM transactions WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(from_sqlite)?
+                    .ok_or(Error::TransactionNotFound)?,
+            };
+            let splits = stored_splits(splits.as_deref().ok_or_else(not_readable)?)?;
+            restore_splits(tx, id, amount_minor, &splits)
+        }
+    }
+}
+
+/// Reopens the review item whose id is `old`, the old value of a `review` change row: its
+/// answer and the time of it go back to NULL.
+fn reopen_item(tx: &rusqlite::Transaction<'_>, old: Option<&str>) -> Result<()> {
+    let id = whole_number(old.ok_or_else(not_readable)?)?;
+    tx.execute(
+        "UPDATE review_items SET resolved_at = NULL, resolution = NULL WHERE id = ?1",
+        [id],
+    )
+    .map_err(from_sqlite)?;
+    Ok(())
+}
+
+/// The splits a `splits` change row keeps: a JSON array of `[id, category_id, amount_minor,
+/// item_id, note]`.
+fn stored_splits(text: &str) -> Result<Vec<StoredSplit>> {
+    let rows: Vec<SplitRow> = serde_json::from_str(text).map_err(|_| not_readable())?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, category, amount_minor, item, note)| StoredSplit {
+            id: SplitId(id),
+            category: CategoryId(category),
+            amount_minor,
+            item,
+            note,
+        })
+        .collect())
+}
+
+/// A whole number written in decimal, as a change row keeps one.
+fn whole_number(text: &str) -> Result<i64> {
+    text.parse().map_err(|_| not_readable())
+}
+
+/// A stored value that does not read as what it should be; it is not from SQLite.
+fn not_readable() -> Error {
+    Error::Database {
+        code: crate::vault::db::NOT_SQLITE,
     }
 }

@@ -29,7 +29,9 @@
     later batch, which still holds a raw record merged into the candidate.
     Review items that named the deleted row as their candidate are left to
     the table's `ON DELETE SET NULL`, so `Merged` is refused on them and the
-    owner keeps both or dismisses.
+    owner keeps both or dismisses. 2026-12-17, task 2.9b: only the `matched`
+    and `review` change rows move; a field's change row holds the deleted
+    row's own old value and goes with it (note 0018).
   - **A merge that changes no field writes only its `matched` row** and
     leaves `updated_at` as it was, so a row merged by an overlapping file
     does not count as edited since its own import (2.9b's `edited_since`).

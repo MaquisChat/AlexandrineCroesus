@@ -149,6 +149,20 @@ pub enum Error {
     /// no longer allow it.
     #[error("review.resolution_not_allowed")]
     ResolutionNotAllowed,
+    /// No import batch has that id.
+    #[error("import.batch_not_found")]
+    BatchNotFound,
+    /// The import batch has already been undone.
+    #[error("import.already_undone")]
+    BatchAlreadyUndone,
+    /// A later import batch, not undone, changed a row this batch created or changed; `by` is
+    /// the earliest such batch, which has to be undone first.
+    #[error("import.undo_blocked by={}", .by.0)]
+    UndoBlocked { by: crate::ledger::BatchId },
+    /// `edited` rows this batch created were changed after the import; the undo needs the
+    /// owner's confirmation, since it throws those changes away.
+    #[error("import.undo_needs_confirmation edited={edited}")]
+    UndoNeedsConfirmation { edited: u32 },
     /// The ledger rules do not hold; the report names the transactions by id only.
     #[error("ledger.invariant")]
     InvariantBroken(crate::ledger::InvariantReport),
@@ -229,6 +243,10 @@ impl Error {
             Error::AccountClosed => "ledger.account_closed",
             Error::ReviewNotFound => "review.not_found",
             Error::ResolutionNotAllowed => "review.resolution_not_allowed",
+            Error::BatchNotFound => "import.batch_not_found",
+            Error::BatchAlreadyUndone => "import.already_undone",
+            Error::UndoBlocked { .. } => "import.undo_blocked",
+            Error::UndoNeedsConfirmation { .. } => "import.undo_needs_confirmation",
             Error::InvariantBroken(_) => "ledger.invariant",
             Error::ProfileInvalid { .. } => "import.profile_invalid",
             Error::ImportFailed(failure) => failure.code,
@@ -324,6 +342,18 @@ mod tests {
             Error::Database { code: 26 }.to_string(),
             "database.failed code=26"
         );
+        // Stage 2, task 2.9b: an undo names the blocking batch and the number of edited rows.
+        assert_eq!(
+            Error::UndoBlocked {
+                by: crate::ledger::BatchId(3)
+            }
+            .to_string(),
+            "import.undo_blocked by=3"
+        );
+        assert_eq!(
+            Error::UndoNeedsConfirmation { edited: 2 }.to_string(),
+            "import.undo_needs_confirmation edited=2"
+        );
         let io = Error::Io {
             op: "rename",
             kind: std::io::ErrorKind::NotFound,
@@ -388,6 +418,12 @@ mod tests {
             Error::AccountClosed,
             Error::ReviewNotFound,
             Error::ResolutionNotAllowed,
+            Error::BatchNotFound,
+            Error::BatchAlreadyUndone,
+            Error::UndoBlocked {
+                by: crate::ledger::BatchId(2),
+            },
+            Error::UndoNeedsConfirmation { edited: 1 },
             Error::InvariantBroken(crate::ledger::InvariantReport::default()),
             Error::ProfileInvalid { field: "toml" },
             Error::ImportFailed(Box::new(crate::import::ImportFailure {
@@ -412,7 +448,7 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         let codes: BTreeSet<&'static str> = every_variant().iter().map(Error::code).collect();
-        assert_eq!(codes.len(), 54);
+        assert_eq!(codes.len(), 58);
     }
 
     #[test]
