@@ -996,14 +996,81 @@ mod tests {
         );
     }
 
+    /// Everything under `dir`, at any depth, links not followed: each entry's path, its kind and
+    /// mode, the SHA-256 of a file's bytes, and with `times` its modification and change times.
+    /// A folder's times change when an entry is made or removed in it, and a file's change time
+    /// when its mode is set, even to the same value (as taking a lock does).
+    fn everything_under(
+        dir: &std::path::Path,
+        times: bool,
+    ) -> std::collections::BTreeMap<PathBuf, String> {
+        use sha2::Digest;
+        use std::os::unix::fs::MetadataExt;
+        let mut found = std::collections::BTreeMap::new();
+        let mut folders = vec![dir.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let meta = std::fs::symlink_metadata(&folder).unwrap();
+            let stamp = |meta: &std::fs::Metadata| {
+                let kind = format!("{:?} {:o}", meta.file_type(), meta.mode());
+                if !times {
+                    return kind;
+                }
+                format!(
+                    "{kind} {}.{} {}.{}",
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec()
+                )
+            };
+            found.insert(folder.clone(), stamp(&meta));
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                if meta.is_dir() {
+                    folders.push(path);
+                } else {
+                    let hash = if meta.is_file() {
+                        crate::vault::secret::to_hex(&sha2::Sha256::digest(
+                            std::fs::read(&path).unwrap(),
+                        ))
+                    } else {
+                        String::new()
+                    };
+                    found.insert(path, format!("{} {hash}", stamp(&meta)));
+                }
+            }
+        }
+        found
+    }
+
+    // Changed by the stage 1 security review (finding F24): it compared only `vault.json`, so a
+    // lock file made beside the vault, or another file rewritten, went unnoticed. It now compares
+    // every entry in the folder that holds the vault, its siblings included, for a right and a
+    // well-formed wrong key, with a session open and without.
     #[test]
     fn test_recovery_key_changes_nothing() {
-        let (_tmp, root, paths) = fresh();
+        let (tmp, root, paths) = fresh();
         // Works while a session is open.
-        let (_s, rk) = new_vault(&root);
-        let before = std::fs::read(paths.header()).unwrap();
+        let (s, rk) = new_vault(&root);
+        let wrong = RecoveryKey::generate().unwrap();
+        // Left by `create`; removed so that a program that took the swap lock would make it.
+        std::fs::remove_file(paths.sibling(".swap.lock")).unwrap();
+        let before = everything_under(tmp.path(), true);
         test_recovery_key(&paths, &rk).unwrap();
-        assert_eq!(std::fs::read(paths.header()).unwrap(), before);
+        assert!(matches!(
+            test_recovery_key(&paths, &wrong),
+            Err(Error::WrongRecoveryKey)
+        ));
+        assert_eq!(everything_under(tmp.path(), true), before);
+        s.lock();
+        let before = everything_under(tmp.path(), true);
+        test_recovery_key(&paths, &rk).unwrap();
+        assert!(matches!(
+            test_recovery_key(&paths, &wrong),
+            Err(Error::WrongRecoveryKey)
+        ));
+        assert_eq!(everything_under(tmp.path(), true), before);
     }
 
     #[cfg(debug_assertions)]
@@ -1021,9 +1088,12 @@ mod tests {
 
     #[test]
     fn a_well_formed_but_wrong_recovery_key_fails_at_unwrap() {
-        let (_tmp, root, paths) = fresh();
+        let (tmp, root, paths) = fresh();
         let (s, _rk) = new_vault(&root);
         s.lock();
+        // Added by the stage 1 security review (finding F24): no file changes, but for the
+        // operating-system locks `recover_at` takes on the lock files that are already there.
+        let before = everything_under(tmp.path(), false);
         assert!(matches!(
             recover_at(
                 &paths,
@@ -1033,6 +1103,7 @@ mod tests {
             ),
             Err(Error::WrongRecoveryKey)
         ));
+        assert_eq!(everything_under(tmp.path(), false), before);
     }
 
     #[test]

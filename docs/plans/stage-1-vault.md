@@ -1056,11 +1056,14 @@ Step 9 of `unlock_with` gains its second half: when the header came from `Curren
     assert_eq!(peek(&paths).unwrap().passphrase_set_at, t1);
     assert_eq!(std::fs::read(paths.header()).unwrap(), std::fs::read(paths.header_prev()).unwrap());   // the header that still held the old wraps is gone
 }
-#[test] fn test_recovery_key_changes_nothing() { /* bytes of vault.json equal before and after; works while a session is open */ }
+#[test] fn test_recovery_key_changes_nothing() { /* bytes of vault.json equal before and after; works while a session is open.
+    Changed by the security review (finding F24): every entry in the folder that holds the root (kind, mode, bytes, modification and change times), with <root>.swap.lock
+    removed first, is the same after the right key and after a well-formed wrong key, with the session open and after s.lock() */ }
 #[cfg(debug_assertions)] #[test] fn test_recovery_key_refuses_a_real_vault_in_a_debug_build() {
     /* vault.json with "kind" edited to "real": test_recovery_key(&paths, &rk) is Err(Error::RealVaultInDevBuild) */ }
 #[test] fn a_well_formed_but_wrong_recovery_key_fails_at_unwrap() { s.lock();
-    assert!(matches!(recover_at(&paths, &RecoveryKey::generate().unwrap(), &Passphrase::new(P2), t0()), Err(Error::WrongRecoveryKey))); }
+    assert!(matches!(recover_at(&paths, &RecoveryKey::generate().unwrap(), &Passphrase::new(P2), t0()), Err(Error::WrongRecoveryKey)));
+    /* added by the security review (finding F24): every entry beside and in the root keeps its kind, mode and bytes (the lock files are taken, so their times may change) */ }
 #[test] fn change_passphrase_rewraps_the_same_data_key() { let done = s.change_passphrase(&r, &Passphrase::new(P2), t0()).unwrap();
     assert_eq!(done.warning, EARLIER_COPIES_WARNING); assert_eq!(s.key_generation(), 1); s.lock();
     assert!(matches!(unlock_at(&paths, &Passphrase::new(P1), t0()), Err(Error::WrongPassphrase))); unlock_at(&paths, &Passphrase::new(P2), t0()).unwrap();

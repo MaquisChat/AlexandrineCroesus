@@ -1704,3 +1704,18 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   (`vault_cli.rs`), which makes the recovery fail with a backup whose
   database says no migration was applied; it failed before (only
   `vault restored` on standard output).
+- 2026-12-17, stage 1 security review, finding F24 (minor; a test gap,
+  no wrong result): `test_recovery_key_changes_nothing` compared only the
+  bytes of `vault.json`, so a later change that made `test_recovery_key`
+  take the swap lock, rewrite `vault.json.prev` or remove a marker would
+  have passed. It now compares every entry in the folder that holds the
+  root, the siblings included (kind, mode, a hash of the bytes,
+  modification and change times), after the right key and after a
+  well-formed wrong key, with a session open and after it is locked;
+  `<root>.swap.lock`, which `create` leaves, is removed first, so that
+  taking the swap lock would make it. `a_well_formed_but_wrong_recovery_key_fails_at_unwrap`
+  now checks that `recover_at` with that key changes no file's kind, mode
+  or bytes (it takes the locks, so their times are not compared). Checked
+  against the finding's mutation (`test_recovery_key` taking
+  `SwapLock::acquire`): the new test failed, the old one passed. The code
+  is unchanged.
