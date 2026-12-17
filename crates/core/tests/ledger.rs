@@ -8,6 +8,7 @@ use croesus_core::ledger::accounts::{self, NewAccount, add_account, add_institut
 use croesus_core::ledger::transactions::{from_sqlite, insert, set_splits};
 use croesus_core::ledger::{AccountType, Country, InvariantReport, check_invariants, verify};
 use croesus_core::money::Currency;
+use croesus_core::time::now_utc_text;
 
 #[test]
 fn fresh_vault_has_two_system_categories_and_is_clean() {
@@ -76,12 +77,12 @@ fn interface_refuses_no_split_and_a_wrong_sum() {
     assert_eq!(count(&tx, "SELECT count(*) FROM transactions"), 0);
     let t = insert(&tx, &new, &[split(-1000), split(-234)]).unwrap();
     assert_eq!(
-        set_splits(&tx, t, &[split(-1234), split(1)])
+        set_splits(&tx, t, &[split(-1234), split(1)], &now_utc_text())
             .unwrap_err()
             .code(),
         "ledger.split_sum"
     );
-    set_splits(&tx, t, &[split(-1234)]).unwrap();
+    set_splits(&tx, t, &[split(-1234)], &now_utc_text()).unwrap();
     assert_eq!(count(&tx, "SELECT count(*) FROM splits"), 1);
 }
 

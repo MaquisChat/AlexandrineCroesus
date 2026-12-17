@@ -132,11 +132,14 @@ pub fn open_items(conn: &rusqlite::Connection) -> Result<Vec<ReviewItem>> {
 /// for `match.pending_amount_changed`, the candidate must still be pending with a single split.
 /// Otherwise `review.resolution_not_allowed`, and nothing changes. The merge then, in order:
 /// points every raw record of the row, and every `matched` and `review` change row, at the
-/// candidate (raw records with outcome `merged`; a field's change row holds the row's own old
-/// value and is deleted with it); records the answer with the item's row cleared, as the row's
-/// deletion would otherwise delete the item; deletes the row; and gives the candidate the row's
-/// fields as an import merge does (`import::batch::merge_into`), its amount too for a changed
-/// pending amount.
+/// candidate (raw records with outcome `merged`, keeping the fingerprint each was read as, so the
+/// next file holding the row finds the candidate by it; a field's change row holds the row's own
+/// old value and is deleted with it); has every other open question that named the row as its
+/// candidate name the candidate instead, unless that question is about the candidate itself or
+/// one file has raw records pointing at both (those keep the table's `ON DELETE SET NULL`);
+/// records the answer with the item's row cleared, as the row's deletion would otherwise delete
+/// the item; deletes the row; and gives the candidate the row's fields as an import merge does
+/// (`import::batch::merge_into`), its amount too for a changed pending amount.
 /// The `matched` row and every change row go under the item's batch, when it has one.
 pub fn resolve(
     conn: &mut rusqlite::Connection,
@@ -302,6 +305,19 @@ fn merge_answer(tx: &rusqlite::Transaction<'_>, item: &ReviewItem, at: &str) -> 
         "UPDATE import_changes SET transaction_id = ?2 \
          WHERE transaction_id = ?1 AND field IN ('matched', 'review')",
         [row_id, candidate_id],
+    )
+    .map_err(from_sqlite)?;
+    // Another open question that named the row now names the row it became (2026-12-17, note
+    // 0017), so it can still be answered `Merged`. Not one about the candidate itself, and not
+    // one that would pair two rows of one file, which never merge.
+    tx.execute(
+        "UPDATE review_items SET candidate_id = ?2 \
+         WHERE candidate_id = ?1 AND resolved_at IS NULL AND id != ?3 \
+           AND transaction_id IS NOT ?2 \
+           AND NOT EXISTS (SELECT 1 FROM raw_records a JOIN raw_records b ON a.batch_id = b.batch_id \
+                           WHERE a.transaction_id = review_items.transaction_id \
+                             AND b.transaction_id = ?2)",
+        params![row_id, candidate_id, item.id],
     )
     .map_err(from_sqlite)?;
     record_answer(tx, item.id, Resolution::Merged, at, true)?;

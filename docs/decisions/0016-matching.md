@@ -72,6 +72,45 @@
   sign, days, words and posted row; the thresholds taken from `Settings`,
   with 3 of 5 words exactly enough; words as sets. In `settings.rs`, the
   defaults pinned.
+- **2026-12-17, review of tasks 2.8 to 2.9b. Three changes to `decide`**,
+  each with a dated line in the stage plan (task 2.8's interfaces and steps 1
+  and 3, decisions 13, 31 and 36, review focus 2 and 4):
+  - **A row from elsewhere is merged loosely only on its own day.** When the
+    one open candidate is posted, not same source and not manual (a file of
+    another profile or a connection reached it) and is dated another day than
+    the incoming row, the row is created with a question,
+    `match.other_source_other_day`. Found by the review: last week's coffee
+    read as QIF, then a CSV file holding only this week's coffee five days
+    later, merged it away with no trace (created 0, merged 1), because a
+    merge into a posted row keeps that row's date. A manual or pending row
+    still merges on another day: it takes the incoming row's date and loses
+    nothing. Beside other open rows it is still one of several.
+  - **Questions spread over the candidates.** Every question of the loose
+    layer names, among the rows its rule allows, the nearest one that no
+    earlier question of the same file named, and the nearest of all only when
+    every one was named. Found by the review: twins read as CSV and then as
+    QIF in other words raised two questions naming the same CSV twin; after
+    the first `Merged`, one file's raw records pointed at that twin, so task
+    2.9a refused the second `Merged` and three rows stood for two purchases.
+  - **The fingerprint layer reads aliases.** `Stored` gains `aliases`, the
+    fingerprints and ordinals the row's raw records were read as (task 2.9a,
+    note 0017), and pass 2 merges into a row whose own pair or one of whose
+    aliases is the incoming row's. `Stored` also gains `source_kind`, which
+    the rule above reads.
+  - The plan's test helper `st` fills the two fields (a row that is not same
+    source is a manual one, which keeps every expected decision), and a new
+    helper `elsewhere` gives a posted row of another profile, now used by
+    `same_days_in_csv_then_ofx_merge_or_ask`.
+  - Tests added inline in `matcher.rs`:
+    `a_posted_row_from_elsewhere_merges_only_on_its_own_day`,
+    `the_fingerprint_layer_finds_a_row_by_what_its_raw_records_were_read_as`,
+    `questions_of_one_file_spread_over_equally_near_candidates`; and in
+    `crates/core/tests/batches.rs`,
+    `weekly_purchase_after_another_formats_row_is_asked_not_merged` and
+    `twins_read_in_two_formats_can_both_be_merged` (note 0017).
+  - Cost: two formats of one bank that date a purchase one or two days apart
+    now raise a question for each such row instead of merging it. A question
+    is safe; a wrong merge lost a purchase.
 
 ## Why
 
@@ -98,3 +137,7 @@ New: `crates/core/src/import/matcher.rs`. Changed: `crates/core/src/settings.rs`
 `crates/core/src/import/mod.rs` (declares `matcher`). No dependency changed
 and the vault module is untouched. The owner sees nothing yet; task 2.9a calls
 `decide` when a file is imported.
+
+2026-12-17, review of tasks 2.8 to 2.9b: `crates/core/src/import/matcher.rs`
+(`Stored`, `decide`, its tests) and the stage plan changed; no dependency
+changed and the vault module is untouched.

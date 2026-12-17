@@ -4,14 +4,15 @@
 //! `decide` is a pure function of the file's rows, the account's stored rows near them and the
 //! thresholds; it reads and writes nothing. Three layers are tried in order, each over every row
 //! of the file before the next: the file's own identifier (only when the file's identifiers are
-//! stable), the fingerprint with its ordinal, and a loose match. A merge needs exactly one
-//! candidate; the rows of one file are never compared with each other, so two of them never
-//! merge; and a near miss is a question, never a merge (stage 2 plan, decisions 13, 30 and 31).
+//! stable), the fingerprint with its ordinal (a stored row's own, or one its raw records were
+//! read as), and a loose match. A merge needs exactly one candidate; the rows of one file are
+//! never compared with each other, so two of them never merge; and a near miss is a question,
+//! never a merge (stage 2 plan, decisions 13, 30, 31 and 36).
 
 use std::collections::{BTreeSet, HashSet};
 
 use super::ReasonCode;
-use crate::ledger::{Status, TransactionId};
+use crate::ledger::{SourceKind, Status, TransactionId};
 use crate::settings::Settings;
 use crate::time::days_between;
 
@@ -41,10 +42,16 @@ pub struct Stored {
     pub fingerprint: String,
     pub ordinal: u32,
     pub status: Status,
+    pub source_kind: SourceKind,
     /// The row is posted and a file read with the same profile as this one created it or merged
     /// into it (stage 2 plan, decision 30), so it could have matched exactly and the loose layer
     /// never merges into it.
     pub same_source: bool,
+    /// The fingerprints and ordinals the row's raw records were read as, other than its own: a
+    /// row of another file that merged into it, by a match or by an answer (task 2.9a). The
+    /// fingerprint layer finds the row by these too, so the next file holding that row merges
+    /// into it again (stage 2 plan, decision 36).
+    pub aliases: Vec<(String, u32)>,
 }
 
 /// The layer that found a merge.
@@ -78,8 +85,10 @@ pub enum Decision {
 /// 1. only when `stable_ids`: a row with an identifier merges into the unclaimed stored row with
 ///    the same identifier and the same amount (the lowest id if several);
 /// 2. a row still undecided merges into the unclaimed stored row with the same fingerprint and
-///    ordinal (the lowest id if several);
-/// 3. a row still undecided goes through the loose layer (`loose`).
+///    ordinal, its own or one of its `aliases` (the lowest id if several);
+/// 3. a row still undecided goes through the loose layer (`loose`). A question names its
+///    candidate without claiming it; among candidates equally fit, it names one no earlier
+///    question of the file named, if there is one, so that twins read twice can each be merged.
 ///
 /// Rows of `incoming` are never compared with each other.
 pub fn decide(
@@ -116,7 +125,11 @@ pub fn decide(
             continue;
         }
         let found = lowest_id(stored.iter().filter(|s| {
-            !claimed.contains(&s.id) && s.fingerprint == row.fingerprint && s.ordinal == row.ordinal
+            !claimed.contains(&s.id)
+                && ((s.fingerprint == row.fingerprint && s.ordinal == row.ordinal)
+                    || s.aliases.iter().any(|(print, ordinal)| {
+                        *print == row.fingerprint && *ordinal == row.ordinal
+                    }))
         }));
         if let Some(into) = found {
             claimed.insert(into);
@@ -132,13 +145,20 @@ pub fn decide(
     let file_days = first_day.zip(last_day);
     let stored_words: Vec<(&Stored, BTreeSet<&str>)> =
         stored.iter().map(|s| (s, words(&s.cleaned))).collect();
+    let mut named: HashSet<TransactionId> = HashSet::new();
     for (row, decision) in incoming.iter().zip(decisions.iter_mut()) {
         if decision.is_some() {
             continue;
         }
-        let found = loose(row, &stored_words, &claimed, file_days, settings);
-        if let Decision::Merge { into, .. } = found {
-            claimed.insert(into);
+        let found = loose(row, &stored_words, &claimed, &named, file_days, settings);
+        match found {
+            Decision::Merge { into, .. } => {
+                claimed.insert(into);
+            }
+            Decision::CreateAndReview { candidate, .. } => {
+                named.insert(candidate);
+            }
+            Decision::Create => {}
         }
         *decision = Some(found);
     }
@@ -149,25 +169,31 @@ pub fn decide(
         .collect()
 }
 
-/// The loose layer for one row. `stored` pairs each stored row with its words; `file_days` is
-/// the first and last posted dates of the file's rows.
+/// The loose layer for one row. `stored` pairs each stored row with its words; `named` holds the
+/// candidates earlier questions of the file named; `file_days` is the first and last posted
+/// dates of the file's rows.
 ///
 /// `L` is the unclaimed stored rows with the row's amount, dated at most `loose_match_days` from
 /// it, whose descriptions share enough words; `open` is the rows of `L` that are not
-/// `same_source`. Exactly one open row: merge into it. Several: a question naming the nearest,
-/// `match.several_candidates`. None: the first of these that finds an unclaimed stored row
-/// raises a question naming the nearest such row:
+/// `same_source`. Exactly one open row: merge into it, unless it is a posted row from elsewhere
+/// (`from_elsewhere`) dated another day, which raises `match.other_source_other_day` instead (a
+/// merge would keep that row's date and lose the row's own, so last week's purchase read in
+/// another format would swallow this week's: review focus 4). Several: a question naming the
+/// nearest, `match.several_candidates`. None: the first of these that finds an unclaimed stored
+/// row raises a question naming the nearest such row:
 /// - a `same_source` row of `L` dated within `file_days`, `match.same_source_lookalike`;
 /// - for a posted row, a pending row within the days, with enough shared words and another
 ///   amount of the same sign, `match.pending_amount_changed`;
 /// - a row that is not `same_source`, with the same amount, within the days and with too few
 ///   shared words, `match.different_wording`.
 ///
-/// Otherwise the row is new. "Nearest" is the fewest days from the row, then the lowest id.
+/// Otherwise the row is new. "Nearest" is the fewest days from the row, then the lowest id, among
+/// the rows not in `named` when there are any (`nearest_unnamed`).
 fn loose(
     row: &Incoming,
     stored: &[(&Stored, BTreeSet<&str>)],
     claimed: &HashSet<TransactionId>,
+    named: &HashSet<TransactionId>,
     file_days: Option<(::time::Date, ::time::Date)>,
     settings: &Settings,
 ) -> Decision {
@@ -198,28 +224,33 @@ fn loose(
         .collect();
     let open: Vec<&Stored> = loose.iter().copied().filter(|s| !s.same_source).collect();
     if let [only] = open.as_slice() {
+        if from_elsewhere(only) && only.posted_date != row.posted_date {
+            return question(only.id, "match.other_source_other_day");
+        }
         return Decision::Merge {
             into: only.id,
             layer: Layer::Loose,
         };
     }
-    if let Some(candidate) = nearest(row.posted_date, open.iter().copied()) {
+    let nearest = |rows: &[&Stored]| nearest_unnamed(row.posted_date, rows, named);
+    if let Some(candidate) = nearest(&open) {
         return question(candidate, "match.several_candidates");
     }
 
     let in_file_days = |s: &Stored| {
         file_days.is_some_and(|(first, last)| first <= s.posted_date && s.posted_date <= last)
     };
-    let lookalikes = loose
+    let lookalikes: Vec<&Stored> = loose
         .iter()
         .copied()
-        .filter(|s| s.same_source && in_file_days(s));
-    if let Some(candidate) = nearest(row.posted_date, lookalikes) {
+        .filter(|s| s.same_source && in_file_days(s))
+        .collect();
+    if let Some(candidate) = nearest(&lookalikes) {
         return question(candidate, "match.same_source_lookalike");
     }
 
     if row.status == Status::Posted {
-        let held = near
+        let held: Vec<&Stored> = near
             .iter()
             .filter(|(s, shares)| {
                 *shares
@@ -227,28 +258,44 @@ fn loose(
                     && s.amount_minor != row.amount_minor
                     && s.amount_minor.signum() == row.amount_minor.signum()
             })
-            .map(|(s, _)| *s);
-        if let Some(candidate) = nearest(row.posted_date, held) {
+            .map(|(s, _)| *s)
+            .collect();
+        if let Some(candidate) = nearest(&held) {
             return question(candidate, "match.pending_amount_changed");
         }
     }
 
-    let worded = near
+    let worded: Vec<&Stored> = near
         .iter()
         .filter(|(s, shares)| !*shares && !s.same_source && s.amount_minor == row.amount_minor)
-        .map(|(s, _)| *s);
-    if let Some(candidate) = nearest(row.posted_date, worded) {
+        .map(|(s, _)| *s)
+        .collect();
+    if let Some(candidate) = nearest(&worded) {
         return question(candidate, "match.different_wording");
     }
     Decision::Create
 }
 
-/// The id of the row nearest `date`: the fewest days away, then the lowest id.
-fn nearest<'a>(
+/// A posted row that is not `same_source` and was not entered by hand: a file of another
+/// profile or a connection reached it. A merge into it would keep its fields but for a missing
+/// transaction date or identifier (task 2.9a, step 6).
+fn from_elsewhere(s: &Stored) -> bool {
+    s.status == Status::Posted && !s.same_source && s.source_kind != SourceKind::Manual
+}
+
+/// The id of the row of `rows` nearest `date` (the fewest days away, then the lowest id), taken
+/// among those not in `named` when there are any. Twins read twice are then asked about one stored
+/// twin each, and each answer can be `Merged` (stage 2 plan, decision 31).
+fn nearest_unnamed(
     date: ::time::Date,
-    rows: impl Iterator<Item = &'a Stored>,
+    rows: &[&Stored],
+    named: &HashSet<TransactionId>,
 ) -> Option<TransactionId> {
-    rows.min_by_key(|s| (days_apart(date, s.posted_date), s.id))
+    let key = |s: &&&Stored| (days_apart(date, s.posted_date), s.id);
+    rows.iter()
+        .filter(|s| !named.contains(&s.id))
+        .min_by_key(key)
+        .or_else(|| rows.iter().min_by_key(key))
         .map(|s| s.id)
 }
 
@@ -321,9 +368,21 @@ mod tests {
             fingerprint: row.fingerprint.clone(),
             ordinal: row.ordinal,
             status: row.status,
+            source_kind: if same_source {
+                SourceKind::File
+            } else {
+                SourceKind::Manual
+            },
             same_source,
+            aliases: Vec::new(),
         }
     }
+    fn elsewhere(id: i64, row: &Incoming) -> Stored {
+        Stored {
+            source_kind: SourceKind::File,
+            ..st(id, row, false)
+        }
+    } // a posted row a file of another profile created (2026-12-17, note 0016)
     fn run(incoming: &[Incoming], stored: &[Stored]) -> Vec<Decision> {
         decide(incoming, stored, false, &Settings::default())
     }
@@ -471,10 +530,10 @@ mod tests {
             reason: "match.different_wording",
         }];
         assert_eq!(
-            run(&numbered(vec![ofx.clone()]), &[st(1, &csv, false)]),
+            run(&numbered(vec![ofx.clone()]), &[elsewhere(1, &csv)]),
             asked
         );
-        assert_eq!(run(&numbered(vec![csv]), &[st(1, &ofx, false)]), asked);
+        assert_eq!(run(&numbered(vec![csv]), &[elsewhere(1, &ofx)]), asked);
     }
 
     #[test]
@@ -687,6 +746,101 @@ mod tests {
         assert_eq!(run(&file, &three), [merge(3, Layer::Loose)]);
         let two = [st(3, &inc(4, -450, "ALPHA BRAVO ECHO FOXTROT"), false)];
         assert_eq!(run(&file, &two), [ask(3, "match.different_wording")]);
+    }
+
+    // Tests added for the review of tasks 2.8 to 2.9b (2026-12-17, note 0016).
+
+    #[test]
+    fn a_posted_row_from_elsewhere_merges_only_on_its_own_day() {
+        let file = numbered(vec![inc(18, -450, "BRASSFERN COFFEE CO")]);
+        // Last week's coffee, read in another format: asked about, never merged away.
+        let last_week = elsewhere(1, &inc(13, -450, "BRASSFERN COFFEE CO"));
+        assert_eq!(
+            run(&file, std::slice::from_ref(&last_week)),
+            [ask(1, "match.other_source_other_day")]
+        );
+        // The same day in another wording: merged.
+        let same_day = elsewhere(1, &inc(18, -450, "BRASSFERN COFFEE"));
+        assert_eq!(run(&file, &[same_day]), [merge(1, Layer::Loose)]);
+        // A manual entry, a pending row and a connection's pending row still merge on another day.
+        let manual = st(1, &inc(13, -450, "BRASSFERN COFFEE"), false);
+        assert_eq!(run(&file, &[manual]), [merge(1, Layer::Loose)]);
+        let held = pending(elsewhere(1, &inc(13, -450, "BRASSFERN COFFEE")));
+        assert_eq!(run(&file, &[held]), [merge(1, Layer::Loose)]);
+        // Beside another open row it is one of several, as before.
+        let manual = st(2, &inc(17, -450, "BRASSFERN COFFEE"), false);
+        assert_eq!(
+            run(&file, &[last_week, manual]),
+            [ask(2, "match.several_candidates")]
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_layer_finds_a_row_by_what_its_raw_records_were_read_as() {
+        let file = numbered(vec![
+            inc(13, -450, "BRASSFERN CAFE ROASTERY"),
+            inc(13, -450, "BRASSFERN CAFE ROASTERY"),
+        ]);
+        // Row 1 was created by another format's file; the second twin of this format merged
+        // into it, by a match or an answer. The alias needs its ordinal too.
+        let mut kept = st(1, &inc(13, -450, "BRASSFERN COFFEE CO"), true);
+        kept.aliases = vec![(file[1].fingerprint.clone(), 1)];
+        assert_eq!(
+            run(&file, &[kept.clone()]),
+            [Decision::Create, merge(1, Layer::Fingerprint)]
+        );
+        kept.aliases = vec![(file[0].fingerprint.clone(), 0)];
+        let own = st(2, &file[1], true);
+        assert_eq!(
+            run(&file, &[own, kept]),
+            [merge(1, Layer::Fingerprint), merge(2, Layer::Fingerprint)]
+        );
+    }
+
+    #[test]
+    fn questions_of_one_file_spread_over_equally_near_candidates() {
+        let twins = [
+            elsewhere(1, &inc(24, -450, "BRASSFERN COFFEE CO")),
+            elsewhere(2, &inc(24, -450, "BRASSFERN COFFEE CO")),
+        ];
+        let three = numbered(vec![
+            inc(24, -450, "BRASSFERN COFFEE CO PORTLAND"),
+            inc(24, -450, "BRASSFERN COFFEE CO PORTLAND"),
+            inc(24, -450, "BRASSFERN COFFEE CO PORTLAND"),
+        ]);
+        // One stored twin each; a third row falls back to the nearest.
+        assert_eq!(
+            run(&three, &twins),
+            [
+                ask(1, "match.several_candidates"),
+                ask(2, "match.several_candidates"),
+                ask(1, "match.several_candidates")
+            ]
+        );
+        let worded = numbered(vec![
+            inc(24, -450, "BRASSFERN ROASTERS"),
+            inc(24, -450, "BRASSFERN ROASTERS"),
+        ]);
+        assert_eq!(
+            run(&worded, &twins),
+            [
+                ask(1, "match.different_wording"),
+                ask(2, "match.different_wording")
+            ]
+        );
+        // The nearest row is named first; the next question takes a row not yet named, even a
+        // farther one, so that each can be answered `Merged`.
+        let near_and_far = [
+            elsewhere(1, &inc(24, -450, "BRASSFERN")),
+            elsewhere(2, &inc(20, -450, "BRASSFERN")),
+        ];
+        assert_eq!(
+            run(&worded, &near_and_far),
+            [
+                ask(1, "match.different_wording"),
+                ask(2, "match.different_wording")
+            ]
+        );
     }
 
     #[test]

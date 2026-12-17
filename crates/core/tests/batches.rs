@@ -10,8 +10,10 @@ use croesus_core::import::batch::{ImportOutcome, ImportRequest, import_file, und
 use croesus_core::import::profile::{heading_fingerprint, save_mapping, saved_mappings};
 use croesus_core::ledger::accounts::close_account;
 use croesus_core::ledger::review::{Resolution, ReviewItem, ReviewKind, open_items, resolve};
+use croesus_core::ledger::transactions::set_splits;
 use croesus_core::ledger::{AccountId, BatchId, ReviewId, Status, TransactionId, check_invariants};
 use croesus_core::settings::Settings;
+use croesus_core::time::now_utc_text;
 use croesus_core::vault::VaultSession;
 
 fn setup() -> (
@@ -936,7 +938,13 @@ fn undo_is_blocked_by_a_merge_answered_into_its_row() {
         undo(s.conn_mut(), first.batch, false).unwrap_err().code(),
         "import.undo_blocked"
     );
-    undo(s.conn_mut(), second.batch, false).unwrap();
+    // The answer belongs to the second batch, whose undo throws it away: it asks first
+    // (2026-12-17, note 0018).
+    assert_eq!(
+        undo(s.conn_mut(), second.batch, false).unwrap_err().code(),
+        "import.undo_needs_confirmation"
+    );
+    undo(s.conn_mut(), second.batch, true).unwrap();
     undo(s.conn_mut(), first.batch, false).unwrap();
     assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 0);
 }
@@ -1046,10 +1054,19 @@ fn undo_puts_back_the_amount_and_split_an_answer_changed() {
         (undone.removed, undone.restored, undone.edited_since),
         (1, 0, 0)
     );
-    let undone = undo(s.conn_mut(), first.batch, false).unwrap();
+    // The undo throws the owner's `Merged` answer away, so it asks first (review of 2.9b).
+    let refused = dump(s.conn());
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, false)
+            .unwrap_err()
+            .to_string(),
+        "import.undo_needs_confirmation edited=1"
+    );
+    assert_eq!(dump(s.conn()), refused);
+    let undone = undo(s.conn_mut(), first.batch, true).unwrap();
     assert_eq!(
         (undone.removed, undone.restored, undone.edited_since),
-        (0, 1, 0)
+        (0, 1, 1)
     );
     assert_eq!(dump_without_batches(s.conn()), before);
 }
@@ -1123,7 +1140,11 @@ fn an_answer_recorded_after_a_later_file_is_undone_exactly() {
         ),
         1
     );
-    undo(s.conn_mut(), first.batch, false).unwrap();
+    // The first batch's question was answered `Merged`: its undo asks first.
+    assert_eq!(
+        undo(s.conn_mut(), first.batch, true).unwrap().edited_since,
+        1
+    );
     assert_eq!(dump_without_batches(s.conn()), before);
 }
 
@@ -1178,7 +1199,8 @@ fn a_later_files_change_to_an_answered_row_never_reaches_the_candidate() {
         ),
         1
     );
-    undo(s.conn_mut(), asked.batch, false).unwrap();
+    // Its question was answered `Merged`: the undo asks first.
+    undo(s.conn_mut(), asked.batch, true).unwrap();
     assert_eq!(dump_without_batches(s.conn()), before);
     undo(s.conn_mut(), earlier.batch, false).unwrap();
     assert_eq!(count(s.conn(), "SELECT count(*) FROM transactions"), 0);
@@ -1282,4 +1304,307 @@ fn undo_reopens_an_item_its_batch_answered() {
         (1, item.id, None)
     );
     assert!(open[0].resolved_at.is_none());
+}
+
+// Added for the review of tasks 2.8 to 2.9b (notes 0016, 0017 and 0018).
+
+/// A file of `us-checking`'s CSV layout, or a bank QIF file, holding `rows` of (September day,
+/// amount as written, description). A QIF file's days must be above 12, or its dates fit both
+/// orders.
+fn file_of(qif: bool, rows: &[(u8, &str, &str)]) -> Vec<u8> {
+    let mut text = String::from(if qif {
+        "!Type:Bank\n"
+    } else {
+        "Date,Description,Amount,Balance\n"
+    });
+    for (day, amount, description) in rows {
+        if qif {
+            text.push_str(&format!(
+                "D09/{day:02}/2026\nT{amount}\nP{description}\n^\n"
+            ));
+        } else {
+            text.push_str(&format!("09/{day:02}/2026,{description},{amount},100.00\n"));
+        }
+    }
+    text.into_bytes()
+}
+
+/// The rows of the account's 4.50 purchases.
+fn coffees(s: &VaultSession) -> i64 {
+    count(
+        s.conn(),
+        "SELECT count(*) FROM transactions WHERE amount_minor = -450",
+    )
+}
+
+/// A loose merge on the same day into a row another format created: that format's next file
+/// finds the row by the fingerprint the merging row was read as, and asks nothing.
+#[test]
+fn a_loose_merge_into_another_formats_row_is_found_by_that_formats_next_file() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    import(s.conn_mut(), a, &coffee(false, 13));
+    let merged = import(
+        s.conn_mut(),
+        a,
+        &file_of(true, &[(13, "-4.50", "BRASSFERN COFFEE CO #12")]),
+    );
+    assert_eq!((merged.created, merged.merged, merged.review), (0, 1, 0));
+    let next = import(
+        s.conn_mut(),
+        a,
+        &file_of(
+            true,
+            &[
+                (13, "-4.50", "BRASSFERN COFFEE CO #12"),
+                (20, "-12.00", "WRENFIELD BOOKS"),
+            ],
+        ),
+    );
+    assert_eq!((next.created, next.merged, next.review), (1, 1, 0));
+    assert_eq!(coffees(&s), 1);
+}
+
+/// A question answered `Merged` into a posted row: the deleted row's raw record, now on the
+/// kept row, carries the fingerprint it was read as, so the next file of the deleted row's format
+/// merges into the kept row by it, also when that file starts after the kept row's date.
+#[test]
+fn a_merge_answered_into_a_posted_row_is_found_by_the_next_file() {
+    let cases = [
+        (
+            coffee(false, 13),
+            file_of(true, &[(13, "-4.50", "BRASSFERN CAFE ROASTERY LLC")]),
+            "match.different_wording",
+            file_of(
+                true,
+                &[
+                    (13, "-4.50", "BRASSFERN CAFE ROASTERY LLC"),
+                    (20, "-12.00", "WRENFIELD BOOKS"),
+                ],
+            ),
+        ),
+        (
+            coffee(false, 13),
+            coffee(true, 14),
+            "match.other_source_other_day",
+            file_of(
+                true,
+                &[
+                    (14, "-4.50", "BRASSFERN COFFEE CO"),
+                    (20, "-12.00", "WRENFIELD BOOKS"),
+                ],
+            ),
+        ),
+        (
+            coffee(false, 15),
+            file_of(
+                false,
+                &[
+                    (13, "-12.00", "WRENFIELD BOOKS"),
+                    (16, "-4.50", "BRASSFERN COFFEE"),
+                    (18, "-20.00", "PINDLEWICK GROCERS"),
+                ],
+            ),
+            "match.same_source_lookalike",
+            file_of(
+                false,
+                &[
+                    (16, "-4.50", "BRASSFERN COFFEE"),
+                    (20, "-9.00", "OKALOO RIDESHARE"),
+                ],
+            ),
+        ),
+    ];
+    for (first, second, reason, next) in cases {
+        let (_dir, mut s, acc) = setup();
+        let a = acc["us-checking"];
+        import(s.conn_mut(), a, &first);
+        assert_eq!(import(s.conn_mut(), a, &second).review, 1, "{reason}");
+        let item = open_items(s.conn()).unwrap().remove(0);
+        assert_eq!(item.reason, reason);
+        resolve(s.conn_mut(), item.id, Resolution::Merged).unwrap();
+        let after = import(s.conn_mut(), a, &next);
+        assert_eq!(
+            (after.created, after.merged, after.review),
+            (1, 1, 0),
+            "{reason}"
+        );
+        assert_eq!(coffees(&s), 1, "{reason}");
+        assert!(check_invariants(s.conn()).unwrap().is_clean());
+    }
+}
+
+/// Last week's coffee came from another format, which the new file never reached: the new
+/// coffee a few days later is a new row and a question, never merged away (review focus 4).
+#[test]
+fn weekly_purchase_after_another_formats_row_is_asked_not_merged() {
+    for second in [
+        file_of(false, &[(18, "-4.50", "BRASSFERN COFFEE CO")]),
+        file_of(
+            false,
+            &[
+                (15, "-12.00", "WRENFIELD BOOKS"),
+                (18, "-4.50", "BRASSFERN COFFEE CO"),
+            ],
+        ),
+    ] {
+        let (_dir, mut s, acc) = setup();
+        let a = acc["us-checking"];
+        import(s.conn_mut(), a, &coffee(true, 13));
+        let report = import(s.conn_mut(), a, &second);
+        assert_eq!((report.merged, report.review), (0, 1));
+        assert_eq!(coffees(&s), 2);
+        assert_eq!(
+            open_items(s.conn()).unwrap()[0].reason,
+            "match.other_source_other_day"
+        );
+    }
+}
+
+/// Twins read in two formats worded differently: the second format's two questions name the two
+/// stored twins, one each, so both can be answered `Merged`; the next file of the second format
+/// then finds both.
+#[test]
+fn twins_read_in_two_formats_can_both_be_merged() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    let on_the_24th = |s: &VaultSession| {
+        count(
+            s.conn(),
+            "SELECT count(*) FROM transactions WHERE posted_date = '2026-09-24'",
+        )
+    };
+    import(
+        s.conn_mut(),
+        a,
+        &file_of(
+            false,
+            &[
+                (24, "-4.50", "BRASSFERN COFFEE CO"),
+                (24, "-4.50", "BRASSFERN COFFEE CO"),
+            ],
+        ),
+    );
+    let twins = [
+        (24, "-4.50", "BRASSFERN COFFEE CO PORTLAND"),
+        (24, "-4.50", "BRASSFERN COFFEE CO PORTLAND"),
+    ];
+    assert_eq!(import(s.conn_mut(), a, &file_of(true, &twins)).review, 2);
+    let items = open_items(s.conn()).unwrap();
+    assert_ne!(items[0].candidate, items[1].candidate);
+    for item in &items {
+        resolve(s.conn_mut(), item.id, Resolution::Merged).unwrap();
+    }
+    assert_eq!(on_the_24th(&s), 2);
+    let mut again = twins.to_vec();
+    again.push((25, "-12.00", "WRENFIELD BOOKS"));
+    let next = import(s.conn_mut(), a, &file_of(true, &again));
+    assert_eq!((next.created, next.merged, next.review), (1, 2, 0));
+    assert_eq!(on_the_24th(&s), 2);
+}
+
+/// A `Merged` answer deletes a row that another open question names as its candidate: that
+/// question now names the row the answer kept, and can be merged in turn.
+#[test]
+fn a_merged_answer_hands_other_questions_its_candidate() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    import(s.conn_mut(), a, &coffee(false, 15));
+    import(
+        s.conn_mut(),
+        a,
+        &file_of(
+            false,
+            &[
+                (13, "-12.00", "WRENFIELD BOOKS"),
+                (16, "-4.50", "BRASSFERN COFFEE"),
+            ],
+        ),
+    );
+    import(
+        s.conn_mut(),
+        a,
+        &file_of(true, &[(16, "-4.50", "BRASSFERN ROASTERS PORTLAND OR")]),
+    );
+    let items = open_items(s.conn()).unwrap();
+    assert_eq!(
+        (items.len(), items[1].candidate, items[1].reason.as_str()),
+        (2, items[0].transaction, "match.different_wording")
+    );
+    resolve(s.conn_mut(), items[0].id, Resolution::Merged).unwrap();
+    let left = open_items(s.conn()).unwrap();
+    assert_eq!(
+        (left.len(), left[0].id, left[0].candidate),
+        (1, items[1].id, items[0].candidate)
+    );
+    resolve(s.conn_mut(), left[0].id, Resolution::Merged).unwrap();
+    assert_eq!(coffees(&s), 1);
+    assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+
+/// A manual entry merged by a file, entered again by the owner, then the file undone: the new
+/// entry holds the first one's old fingerprint and ordinal, so the first takes the lowest
+/// ordinal free of it, and the undo goes through.
+#[test]
+fn undo_takes_another_ordinal_when_a_new_row_holds_the_old_one() {
+    let (_dir, mut s, acc) = setup();
+    let a = acc["us-checking"];
+    let first = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 10),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let report = import(s.conn_mut(), a, &coffee(false, 11));
+    assert_eq!(report.merged, 1);
+    let again = stored(
+        s.conn_mut(),
+        a,
+        ymd(2026, 9, 10),
+        -450,
+        "Brassfern coffee",
+        Status::Pending,
+    );
+    let undone = undo(s.conn_mut(), report.batch, false).unwrap();
+    assert_eq!((undone.removed, undone.restored), (0, 1));
+    let ordinal = |s: &VaultSession, t: TransactionId| {
+        count(
+            s.conn(),
+            &format!(
+                "SELECT fingerprint_ordinal FROM transactions WHERE id = {} AND status = 'pending' \
+                 AND source_kind = 'manual' AND posted_date = '2026-09-10'",
+                t.0
+            ),
+        )
+    };
+    assert_eq!((ordinal(&s, first), ordinal(&s, again)), (1, 0));
+    assert!(check_invariants(s.conn()).unwrap().is_clean());
+}
+
+/// New splits through the ledger interface are a change to the row: undoing its batch asks
+/// first.
+#[test]
+fn undo_asks_when_a_rows_splits_were_changed_since() {
+    let (_dir, mut s, acc) = setup();
+    let report = import(
+        s.conn_mut(),
+        acc["us-checking"],
+        &file_of(false, &[(13, "-20.00", "PINDLEWICK GROCERS")]),
+    );
+    let row = TransactionId(count(s.conn(), "SELECT max(id) FROM transactions"));
+    let tx = s.conn_mut().transaction().unwrap();
+    set_splits(&tx, row, &[split(-1500), split(-500)], &now_utc_text()).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, false)
+            .unwrap_err()
+            .to_string(),
+        "import.undo_needs_confirmation edited=1"
+    );
+    assert_eq!(
+        undo(s.conn_mut(), report.batch, true).unwrap().edited_since,
+        1
+    );
 }

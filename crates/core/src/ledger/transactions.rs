@@ -84,13 +84,16 @@ pub fn insert(
 }
 
 /// Replaces the splits of transaction `id` with `splits`: the new ones are written first, then
-/// the old ones deleted, so the transaction is never without a split. A transaction that does
+/// the old ones deleted, so the transaction is never without a split; and sets its `updated_at`
+/// to `at` (in the form of `time::now_utc_text`), since new splits are a change to the row that
+/// an undo of its batch must ask about (stage 2 plan, task 2.9b, step 3). A transaction that does
 /// not exist is `ledger.transaction_not_found`; the checks of `insert` apply against its stored
 /// amount, before anything is written.
 pub fn set_splits(
     tx: &rusqlite::Transaction<'_>,
     id: TransactionId,
     splits: &[NewSplit],
+    at: &str,
 ) -> Result<()> {
     let amount: i64 = tx
         .query_row(
@@ -102,7 +105,14 @@ pub fn set_splits(
         .map_err(from_sqlite)?
         .ok_or(Error::TransactionNotFound)?;
     check_splits(amount, splits)?;
-    all_or_nothing(tx, || replace_splits(tx, id, splits))
+    all_or_nothing(tx, || {
+        tx.execute(
+            "UPDATE transactions SET updated_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )
+        .map_err(from_sqlite)?;
+        replace_splits(tx, id, splits)
+    })
 }
 
 /// Gives transaction `id` a new amount and, in the same step, `splits` in place of its own, as
@@ -298,9 +308,11 @@ pub fn restore_splits(
     })
 }
 
-/// The lowest fingerprint ordinal that no transaction of `account` with `fingerprint` uses,
-/// leaving `except` out: the ordinal a new row of that fingerprint is stored with, and the one a
-/// row that takes the fingerprint moves to (stage 2 plan, decision 14).
+/// The lowest fingerprint ordinal that no transaction of `account` with `fingerprint` uses, and
+/// that no raw record of one of them was read as (task 2.9a: the fingerprint layer finds a row
+/// by those too), leaving `except` and its raw records out: the ordinal a new row of that
+/// fingerprint is stored with, and the one a row that takes the fingerprint moves to (stage 2
+/// plan, decision 14).
 pub fn lowest_free_ordinal(
     conn: &rusqlite::Connection,
     account: AccountId,
@@ -310,7 +322,10 @@ pub fn lowest_free_ordinal(
     let used: BTreeSet<u32> = conn
         .prepare_cached(
             "SELECT fingerprint_ordinal FROM transactions \
-             WHERE account_id = ?1 AND fingerprint = ?2 AND id IS NOT ?3",
+             WHERE account_id = ?1 AND fingerprint = ?2 AND id IS NOT ?3 \
+             UNION SELECT r.fingerprint_ordinal FROM raw_records r \
+             JOIN transactions t ON t.id = r.transaction_id \
+             WHERE t.account_id = ?1 AND r.fingerprint = ?2 AND t.id IS NOT ?3",
         )
         .map_err(from_sqlite)?
         .query_map(params![account, fingerprint, except], |r| r.get(0))
@@ -553,7 +568,7 @@ mod tests {
 
         let t = insert(&tx, &new(a, -1234, "f1"), &[split(1, -1234)]).unwrap();
         let before = count(&tx, "SELECT max(id) FROM splits");
-        let err = set_splits(&tx, t, &[split(1, -1000), split(99, -234)]).unwrap_err();
+        let err = set_splits(&tx, t, &[split(1, -1000), split(99, -234)], "y").unwrap_err();
         assert_eq!(err.to_string(), "database.failed code=787");
         assert_eq!(count(&tx, "SELECT count(*) FROM splits"), 1);
         assert_eq!(count(&tx, "SELECT max(id) FROM splits"), before);
@@ -571,7 +586,7 @@ mod tests {
         let a = with_account(&conn);
         let tx = conn.transaction().unwrap();
         assert_eq!(
-            set_splits(&tx, TransactionId(42), &[split(1, 1)])
+            set_splits(&tx, TransactionId(42), &[split(1, 1)], "y")
                 .unwrap_err()
                 .code(),
             "ledger.transaction_not_found"
@@ -583,6 +598,41 @@ mod tests {
             "money.overflow"
         );
         assert_eq!(count(&tx, "SELECT count(*) FROM transactions"), 0);
+    }
+
+    // Added for the review of tasks 2.9a and 2.9b (notes 0017 and 0018): new splits set
+    // `updated_at`, so an undo asks about them; a fingerprint a raw record of one of the account's
+    // rows was read as is a used ordinal, except for the row left out.
+    #[test]
+    fn new_splits_set_updated_at_and_raw_record_fingerprints_take_ordinals() {
+        let (_dir, mut conn) = up_to_date_conn();
+        let a = with_account(&conn);
+        let tx = conn.transaction().unwrap();
+        let t = insert(&tx, &new(a, -1234, "f1"), &[split(1, -1234)]).unwrap();
+        let later = "2026-09-04T00:00:00.000000Z";
+        set_splits(&tx, t, &[split(1, -1000), split(1, -234)], later).unwrap();
+        assert_eq!(
+            count(
+                &tx,
+                &format!(
+                    "SELECT count(*) FROM transactions WHERE updated_at = '{later}' \
+                     AND created_at = '2026-09-03T00:00:00.000000Z'"
+                )
+            ),
+            1
+        );
+        tx.execute_batch(&format!(
+            "INSERT INTO import_batches (account_id, file_sha256, profile_id, created_at) \
+             VALUES (1, '{}', 'p', 'x'); \
+             INSERT INTO raw_records (batch_id, row_number, fields, outcome, transaction_id, \
+             fingerprint, fingerprint_ordinal) VALUES (1, 1, '[]', 'merged', {}, 'f7', 0);",
+            "0".repeat(64),
+            t.0
+        ))
+        .unwrap();
+        assert_eq!(lowest_free_ordinal(&tx, a, "f7", None).unwrap(), 1);
+        assert_eq!(lowest_free_ordinal(&tx, a, "f7", Some(t)).unwrap(), 0);
+        assert_eq!(lowest_free_ordinal(&tx, a, "f1", None).unwrap(), 1);
     }
 
     // Added for task 2.9a: what a merge writes. A fingerprint and its ordinal change in one

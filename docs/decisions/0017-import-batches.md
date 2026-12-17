@@ -29,7 +29,8 @@
     later batch, which still holds a raw record merged into the candidate.
     Review items that named the deleted row as their candidate are left to
     the table's `ON DELETE SET NULL`, so `Merged` is refused on them and the
-    owner keeps both or dismisses. 2026-12-17, task 2.9b: only the `matched`
+    owner keeps both or dismisses (2026-12-17, review of task 2.9a: open ones
+    now name the candidate instead, below). 2026-12-17, task 2.9b: only the `matched`
     and `review` change rows move; a field's change row holds the deleted
     row's own old value and goes with it (note 0018).
   - **A merge that changes no field writes only its `matched` row** and
@@ -84,6 +85,54 @@
   nothing, and a request's debug form; the mapping rules and a mapping
   replaced. Inline: `transactions.rs` (`columns_amounts_ordinals_and_deletion`)
   and `review.rs` (the stored texts).
+- **2026-12-17, review of tasks 2.8 to 2.9b. Raw records keep what each
+  row was read as** (stage plan decision 36, task 2.9a steps 3 and 4).
+  Found by the review: a merge into a posted row keeps that row's fingerprint,
+  and a `Merged` answer deletes the row that held the other; the row is then
+  same source for the merging file's profile (decision 30), so that profile's
+  next file found nothing by fingerprint, could not merge loosely, and created
+  the purchase again, with no question when the row lay outside its days (a
+  different-wording answer, a look-alike answer, a same-day loose merge from
+  another format, all seen). Now:
+  - `raw_records` gains `fingerprint` and `fingerprint_ordinal`: for a row
+    that was read, its fingerprint and its ordinal among the file's rows (the
+    ordinal the next file holding the row will give it); NULL for an
+    unreadable row, which the table checks. Two indexes serve the lookups by
+    row and by fingerprint. Migration `0003` is changed in place: it had not
+    left the build machine, and no vault but a test's holds version 3. The
+    vault module's code is unchanged (`db.rs` still registers the file).
+  - `stored_rows` loads each row's `source_kind` (note 0016) and its aliases,
+    the fingerprints and ordinals its raw records were read as other than its
+    own, so the fingerprint layer finds the row by them. A `Merged` answer
+    moves the deleted row's raw records with their fingerprints, and an undo
+    deletes its batch's raw records, so aliases need no table or step of
+    their own.
+  - `transactions::lowest_free_ordinal` counts those ordinals as used, leaving
+    out the raw records of the row it is asked for, so a new row never takes
+    a pair a raw record already answers to.
+- **2026-12-17, review of task 2.9a. A `Merged` answer hands other questions
+  its candidate.** Before the row is deleted, every other open item that
+  named it as its candidate names the candidate instead, unless that item is
+  about the candidate itself or one batch has raw records pointing at its row
+  and at the candidate (two rows of one file never merge); those keep the
+  table's `ON DELETE SET NULL`, as before. Found by the review: a look-alike
+  answered `Merged` left a different-wording question about the same
+  purchase with no candidate, so it could never be merged. The change is not
+  recorded for undo: undoing the answer's batch deletes the row those items
+  named, so they could not name it again, and they keep naming the
+  candidate. This replaces the earlier bullet's "left to the table's `ON
+  DELETE SET NULL`" for such items.
+- **2026-12-17, review of tasks 2.8 to 2.9b. Tests added** in
+  `crates/core/tests/batches.rs`:
+  `a_loose_merge_into_another_formats_row_is_found_by_that_formats_next_file`,
+  `a_merge_answered_into_a_posted_row_is_found_by_the_next_file` (for
+  `match.different_wording`, `match.other_source_other_day` with a next file
+  starting after the kept row's date, and `match.same_source_lookalike`),
+  `weekly_purchase_after_another_formats_row_is_asked_not_merged`,
+  `twins_read_in_two_formats_can_both_be_merged`,
+  `a_merged_answer_hands_other_questions_its_candidate`; inline in
+  `transactions.rs`,
+  `new_splits_set_updated_at_and_raw_record_fingerprints_take_ordinals`.
 
 ## Why
 
@@ -114,3 +163,9 @@ variants, 54 codes), `crates/core/src/log.rs` (`import.committed`),
 `crates/core/tests/support/mod.rs`, `crates/core/tests/vault_versions.rs`
 (database version 3). No dependency changed. The owner sees nothing yet;
 the command-line tool imports files from task 2.15.
+
+2026-12-17, review of tasks 2.8 to 2.9b: `crates/core/migrations/0003_import.sql`
+(two columns and two indexes on `raw_records`), `crates/core/src/import/batch.rs`,
+`crates/core/src/ledger/review.rs`, `crates/core/src/ledger/transactions.rs`,
+`crates/core/tests/batches.rs` and the stage plan changed. No dependency
+changed; the vault and network modules' code is untouched.

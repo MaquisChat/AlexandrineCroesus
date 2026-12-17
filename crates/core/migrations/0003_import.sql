@@ -2,8 +2,13 @@ CREATE TABLE raw_records (
   id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES import_batches(id), row_number INTEGER NOT NULL,
   fields TEXT NOT NULL CHECK (json_valid(fields)),                       -- [["name","text"],…], every original field in order
   outcome TEXT NOT NULL CHECK (outcome IN ('created','merged','review')),
-  transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL, UNIQUE (batch_id, row_number)
+  transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+  fingerprint TEXT, fingerprint_ordinal INTEGER CHECK (fingerprint_ordinal >= 0),   -- what the row was read as (task 2.7); NULL for outcome 'review'
+  UNIQUE (batch_id, row_number),
+  CHECK ((fingerprint IS NULL) = (fingerprint_ordinal IS NULL) AND (fingerprint IS NULL) = (outcome = 'review'))
 ) STRICT;
+CREATE INDEX raw_records_by_transaction ON raw_records (transaction_id);
+CREATE INDEX raw_records_by_fingerprint ON raw_records (fingerprint);
 CREATE TABLE import_changes (
   id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES import_batches(id),
   transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,

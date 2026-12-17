@@ -232,7 +232,7 @@ fn write_batch(
     let mut matched = parsed.iter().zip(incoming.iter()).zip(decisions);
     for (raw, reading) in file.raw.iter().zip(&file.rows) {
         if let RowReading::NeedsReview { reason, .. } = reading {
-            let raw_record = insert_raw(tx, batch, raw, "review", None)?;
+            let raw_record = insert_raw(tx, batch, raw, "review", None, None)?;
             let item = NewReviewItem {
                 kind: ReviewKind::UnreadableRow,
                 transaction: None,
@@ -253,7 +253,7 @@ fn write_batch(
         };
         match decision {
             Decision::Merge { into, .. } => {
-                insert_raw(tx, batch, raw, "merged", Some(into))?;
+                insert_raw(tx, batch, raw, "merged", Some(into), Some(row_in))?;
                 let taken = Taken {
                     status: row_in.status,
                     source_kind: SourceKind::File,
@@ -269,7 +269,7 @@ fn write_batch(
             }
             Decision::Create | Decision::CreateAndReview { .. } => {
                 let id = create(tx, account.id, batch, row, row_in, uncategorised, at)?;
-                let raw_record = insert_raw(tx, batch, raw, "created", Some(id))?;
+                let raw_record = insert_raw(tx, batch, raw, "created", Some(id), Some(row_in))?;
                 report.created = report.created.saturating_add(1);
                 if let Decision::CreateAndReview { candidate, reason } = decision {
                     let item = NewReviewItem {
@@ -349,7 +349,9 @@ fn incoming_rows(account: AccountId, parsed: &[&ParsedRow]) -> Vec<Incoming> {
 /// The account's stored rows dated from `loose_match_days` before the file's first posted date
 /// to as many after its last, in id order. A row is `same_source` when it is posted and a raw
 /// record of a batch read with `profile_id` created it or merged into it (stage 2 plan, decision
-/// 30), never judged by its `import_batch_id`, which a merged row does not carry.
+/// 30), never judged by its `import_batch_id`, which a merged row does not carry. Its `aliases`
+/// are the fingerprints and ordinals its raw records were read as, other than its own, in the
+/// order of the raw records (decision 36).
 fn stored_rows(
     tx: &rusqlite::Transaction<'_>,
     account: AccountId,
@@ -369,7 +371,7 @@ fn stored_rows(
     let rows: Vec<(Stored, String)> = tx
         .prepare(
             "SELECT t.id, t.posted_date, t.amount_minor, t.cleaned_description, t.source_id, \
-             t.fingerprint, t.fingerprint_ordinal, t.status, \
+             t.fingerprint, t.fingerprint_ordinal, t.status, t.source_kind, \
              t.status = 'posted' AND EXISTS (SELECT 1 FROM raw_records r \
                JOIN import_batches b ON b.id = r.batch_id \
                WHERE r.transaction_id = t.id AND r.outcome IN ('created','merged') \
@@ -391,7 +393,9 @@ fn stored_rows(
                         fingerprint: r.get(5)?,
                         ordinal: r.get(6)?,
                         status: r.get(7)?,
-                        same_source: r.get(8)?,
+                        source_kind: r.get(8)?,
+                        same_source: r.get(9)?,
+                        aliases: Vec::new(),
                     },
                     r.get(1)?,
                 ))
@@ -400,9 +404,34 @@ fn stored_rows(
         .map_err(from_sqlite)?
         .collect::<rusqlite::Result<_>>()
         .map_err(from_sqlite)?;
+    let mut aliases: BTreeMap<TransactionId, Vec<(String, u32)>> = BTreeMap::new();
+    let read_as: Vec<(TransactionId, String, u32)> = tx
+        .prepare(
+            "SELECT r.transaction_id, r.fingerprint, r.fingerprint_ordinal FROM raw_records r \
+             JOIN transactions t ON t.id = r.transaction_id \
+             WHERE t.account_id = ?1 AND t.posted_date BETWEEN ?2 AND ?3 \
+               AND r.fingerprint IS NOT NULL \
+               AND NOT (r.fingerprint = t.fingerprint AND r.fingerprint_ordinal = t.fingerprint_ordinal) \
+             ORDER BY r.id",
+        )
+        .map_err(from_sqlite)?
+        .query_map(
+            params![account, date_to_text(from), date_to_text(to)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(from_sqlite)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(from_sqlite)?;
+    for (id, print, ordinal) in read_as {
+        let list = aliases.entry(id).or_default();
+        if !list.contains(&(print.clone(), ordinal)) {
+            list.push((print, ordinal));
+        }
+    }
     rows.into_iter()
         .map(|(mut stored, posted)| {
             stored.posted_date = date_from_text(&posted)?;
+            stored.aliases = aliases.remove(&stored.id).unwrap_or_default();
             Ok(stored)
         })
         .collect()
@@ -443,21 +472,32 @@ fn create(
 }
 
 /// Stores a raw record of `batch`: its row number, every original field as a JSON array of
-/// `[name, text]` pairs, the outcome and the row it went to. Returns its id.
+/// `[name, text]` pairs, the outcome, the row it went to, and, for a row that was read, the
+/// fingerprint and the ordinal among the file's rows it was read as (`read_as`; decision 36: the
+/// next file holding the same row finds the row it went to by them). Returns its id.
 fn insert_raw(
     tx: &rusqlite::Transaction<'_>,
     batch: BatchId,
     raw: &RawRecord,
     outcome: &str,
     transaction: Option<TransactionId>,
+    read_as: Option<&Incoming>,
 ) -> Result<i64> {
     let fields = serde_json::to_string(&raw.fields).map_err(|_| Error::Database {
         code: crate::vault::db::NOT_SQLITE,
     })?;
     tx.execute(
-        "INSERT INTO raw_records (batch_id, row_number, fields, outcome, transaction_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![batch, raw.row, fields, outcome, transaction],
+        "INSERT INTO raw_records (batch_id, row_number, fields, outcome, transaction_id, \
+         fingerprint, fingerprint_ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            batch,
+            raw.row,
+            fields,
+            outcome,
+            transaction,
+            read_as.map(|row| row.fingerprint.as_str()),
+            read_as.map(|row| row.ordinal)
+        ],
     )
     .map_err(from_sqlite)?;
     Ok(tx.last_insert_rowid())
@@ -776,7 +816,8 @@ pub struct UndoReport {
     /// row.
     pub restored: u32,
     /// Rows the batch created that were changed after it (their `updated_at` differs from their
-    /// `created_at`): the undo threw those changes away.
+    /// `created_at`), and the batch's questions answered `Merged`: the undo threw those changes
+    /// and answers away.
     pub edited_since: u32,
 }
 
@@ -786,8 +827,9 @@ pub struct UndoReport {
 /// 2. a later batch, not undone, with a change row for a transaction this batch created or
 ///    changed: `import.undo_blocked`, naming the earliest such batch;
 /// 3. rows this batch created whose `updated_at` differs from their `created_at` were changed
-///    since, by the owner or by a link made later; unless `confirm_edited`,
-///    `import.undo_needs_confirmation` with their number;
+///    since, by the owner (new splits included) or by a link made later, and each of the batch's
+///    questions answered `Merged` changed a row outside it: unless `confirm_edited`,
+///    `import.undo_needs_confirmation` with their number, since the undo throws those away;
 /// 4. the batch's change rows put back (`put_back`); a row outside the batch still linked to one
 ///    of its rows is unlinked, or deleted with it when it is a card counter-entry;
 /// 5. the batch's review items, raw records, transactions (with those counter-entries, in one
@@ -844,8 +886,9 @@ fn undo_batch(
 
     let edited: u32 = tx
         .query_row(
-            "SELECT count(*) FROM transactions \
-             WHERE import_batch_id = ?1 AND updated_at != created_at",
+            "SELECT (SELECT count(*) FROM transactions \
+                     WHERE import_batch_id = ?1 AND updated_at != created_at) \
+                  + (SELECT count(*) FROM review_items WHERE batch_id = ?1 AND resolution = 'merged')",
             [batch],
             |r| r.get(0),
         )
@@ -1005,26 +1048,20 @@ fn put_back(
     let mut counter_entries = Vec::new();
     if !linked.is_empty() {
         let uncategorised = system_category(tx, SystemCategory::Uncategorised)?;
-        let (none, when) = (Value::Null, Value::Text(at.to_string()));
+        let none = Value::Null;
         for (id, amount_minor, counter_entry) in linked {
             if counter_entry {
                 counter_entries.push(id);
                 continue;
             }
-            set_columns(
-                tx,
-                id,
-                &[
-                    (Column::TransferPartnerId, &none),
-                    (Column::UpdatedAt, &when),
-                ],
-            )?;
+            set_columns(tx, id, &[(Column::TransferPartnerId, &none)])?;
             let split = NewSplit {
                 category: uncategorised,
                 amount_minor,
                 note: None,
             };
-            set_splits(tx, id, &[split])?;
+            // New splits set `updated_at` to the undo's time too.
+            set_splits(tx, id, &[split], at)?;
             touched.insert(id);
         }
     }
@@ -1034,13 +1071,20 @@ fn put_back(
 /// Puts `fields`, each change row's field and old value, back into row `id`: the plain columns in
 /// one statement, then the amount and the splits together. A splits change with no amount change
 /// keeps the row's amount; an amount change with no splits change cannot be put back alone
-/// (`ledger.split_sum`). An old value that does not read as its column's kind is
-/// `database.failed code=-1`.
+/// (`ledger.split_sum`). A fingerprint goes back with its old ordinal, or, when another row of the
+/// account holds that pair since, with the lowest ordinal free of it (`restore_ordinal`). An old
+/// value that does not read as its column's kind is `database.failed code=-1`.
 fn restore_row(
     tx: &rusqlite::Transaction<'_>,
     id: TransactionId,
     fields: &BTreeMap<String, Option<String>>,
 ) -> Result<()> {
+    let mut fields = fields.clone();
+    if fields.contains_key("fingerprint") || fields.contains_key("fingerprint_ordinal") {
+        let ordinal = restore_ordinal(tx, id, &fields)?;
+        fields.insert("fingerprint_ordinal".to_string(), Some(ordinal.to_string()));
+    }
+    let fields = &fields;
     let mut columns: Vec<(Column, Value)> = Vec::new();
     for (field, old) in fields {
         let column = match field.as_str() {
@@ -1092,6 +1136,49 @@ fn restore_row(
             let splits = stored_splits(splits.as_deref().ok_or_else(not_readable)?)?;
             restore_splits(tx, id, amount_minor, &splits)
         }
+    }
+}
+
+/// The ordinal row `id` takes when an undo puts back its fingerprint or ordinal from `fields`:
+/// the old one (or the row's own, when only the fingerprint changed), unless another row of the
+/// account holds that fingerprint with it since (a row entered again, or a later file's row that
+/// did not match); then the lowest ordinal free of that fingerprint (stage 2 plan, decision 14),
+/// so that the undo goes through. The ordinal only tells twins apart.
+fn restore_ordinal(
+    tx: &rusqlite::Transaction<'_>,
+    id: TransactionId,
+    fields: &BTreeMap<String, Option<String>>,
+) -> Result<u32> {
+    let (account, print, ordinal): (AccountId, String, u32) = tx
+        .query_row(
+            "SELECT account_id, fingerprint, fingerprint_ordinal FROM transactions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(from_sqlite)?
+        .ok_or(Error::TransactionNotFound)?;
+    let print = match fields.get("fingerprint") {
+        Some(old) => old.clone().ok_or_else(not_readable)?,
+        None => print,
+    };
+    let ordinal = match fields.get("fingerprint_ordinal") {
+        Some(old) => u32::try_from(whole_number(old.as_deref().ok_or_else(not_readable)?)?)
+            .map_err(|_| not_readable())?,
+        None => ordinal,
+    };
+    let taken: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 AND fingerprint = ?2 \
+             AND fingerprint_ordinal = ?3 AND id != ?4)",
+            params![account, print, ordinal, id],
+            |r| r.get(0),
+        )
+        .map_err(from_sqlite)?;
+    if taken {
+        lowest_free_ordinal(tx, account, &print, Some(id))
+    } else {
+        Ok(ordinal)
     }
 }
 
