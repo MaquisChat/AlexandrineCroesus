@@ -8,6 +8,7 @@
 pub mod csv;
 pub mod detect;
 pub mod headings;
+pub mod matcher;
 pub mod normalise;
 pub mod numbers;
 pub mod ofx;
