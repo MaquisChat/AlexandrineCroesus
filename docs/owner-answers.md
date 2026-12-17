@@ -35,6 +35,9 @@ numbers, card numbers, balances, passwords or tokens in this file.**
 |---|---|---|---|---|
 | 4 | Which Mac model, and which macOS version? | Decides which text-recognition method is available and confirms the app can run | Built for current macOS on Apple silicon | |
 | 5 | Should reports open in USD or EUR? | The default view | USD | |
+| 16 | When you use your recovery key, should the app also replace the vault's inner key (the data key), as "Rotate keys" does? | A recovery gives you a new passphrase and a new recovery key, but the inner key stays. Someone holding an old backup and your old passphrase could then also open copies made later, if they got hold of them. Replacing it closes that gap; the recovery takes a little longer and lists your older backups to delete (stage 1 security review, findings F1 and F35). The builder recommends replacing it | The inner key is kept; the app says so and points to "Rotate keys" | |
+| 17 | May one sentence of the design (section 9.2) be corrected? It says changing the passphrase "does not protect copies made earlier"; it should also say that someone holding an older copy and the old passphrase can open copies made later too | The design is your approved text. The app's own warning already says the fuller thing (finding F3) | The sentence stays as it is; the review record notes the gap | |
+| 18 | May another sentence of section 9.2 be corrected? It says every database encryption setting is "recorded in the header"; four settings that the database's file format fixes are checked every time the vault opens but are not recorded | Same; the check is as strong either way (finding F9) | The sentence stays as it is; the review record notes the difference | |
 
 ## Needed before stage 4 (bank connections)
 

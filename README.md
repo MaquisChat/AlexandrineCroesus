@@ -7,9 +7,11 @@ Everything is stored encrypted on the owner's own machine.
 an empty app window builds and opens on GitHub's Mac machines. A downloaded
 build would not open on the owner's Mac, so the owner builds the app on that
 Mac instead ([docs/build-on-my-mac.md](docs/build-on-my-mac.md)); stage 0
-closes when that build opens. Stage 1 (the encrypted vault) is built and in
-its security review. Nothing holds money yet. `docs/progress.md` has the
-latest.
+closes when that build opens. Stage 1 (the encrypted vault and a
+command-line tool over it) is built and has been through its security
+review. Nothing holds money yet, and there is nothing to see in the window
+until stage 3.
+`docs/progress.md` has the latest.
 
 ## Where to start
 

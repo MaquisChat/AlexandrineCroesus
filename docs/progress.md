@@ -168,3 +168,166 @@ session in all, about six hours. These are rough guesses, not measurements.
 - None. The owner's machine gets the same versions as GitHub's Mac
   machine: just 1.21.0, pnpm 10.28.0, Node 22 and the Rust toolchain named
   in `rust-toolchain.toml`.
+
+## 2026-12-17 — Stage 1 built, reviewed and closed
+
+**Who:** a Claude cloud session (Linux build machine; Mac work on GitHub's
+Mac machines). Builders, reviewers and fixers were separate AI sessions it
+started; none of the security reviewers wrote stage 1 code.
+
+**Finished** (each task and each fix has its own commit; `git log` shows them)
+
+- Stage 1, tasks 1.1a to 1.12. The vault: a random 32-byte data key from
+  the operating system, wrapped twice with XChaCha20-Poly1305 (under the
+  passphrase through Argon2id, at least 64 MiB, 3 passes, 4 lanes and
+  calibrated on the machine; and under the recovery key) in a plain header
+  with an integrity check. An encrypted database (SQLCipher 4.20.0) opened
+  with a raw key, every setting checked. Documents as `age` files tied to
+  their rows. Backups with a signed manifest; restore that keeps the present
+  state first; key rotation that lists older copies. Every change that
+  replaces more than one file is built beside the vault and swapped in, so
+  an interruption leaves the old state or the new one. Over it, `croesus
+  vault create | verify | change-passphrase | recover | test-recovery |
+  rotate | backup | restore`, within design 9.7. A vault made on Linux is
+  committed as `fixtures/vault-v1`.
+- Four reviews during the build (tasks 1.1a–1.4, 1.5a–1.6c, 1.1b–1.9,
+  1.10–1.11b), each fixed in its own commit.
+- The security review, task 1.12; note 0013 is the record. Of the 20
+  items, 12 passed and 8 failed at `738e67c`. 36 findings, 9 major and 27
+  minor. 33 fixed, each with a test that failed before it, and re-checked
+  by a session that did not write the fix; for most, it undid the fix and
+  saw its test fail. F18 was reopened on re-check: rotation still deleted a file the
+  owner had put in the vault folder. Rotation now refuses such a folder
+  (`vault.folder_holds_other_files`, `27a394c`), re-checked. F16 stopped
+  happening with F14's fix. F6 and F12 stay (below).
+- Notes 0010 to 0013; plan section 8 gained checks 19 to 23 for what no
+  reviewer could check without a Mac or a terminal; owner questions 16 to
+  18.
+- `just ci` passes at the closing commit: about 270 Rust tests and the
+  interface test, the guards and the audit.
+
+**Mac runs** (the Mac build workflow, started by hand through GitHub's
+interface for starting workflows, as in task 0.8)
+
+- 49935278601, `738e67c`: every test passed on the Mac; the app's start
+  check failed because the Intel half, under Rosetta, showed no page within
+  a fixed 10 seconds. The check now waits up to 90 seconds (`f4d351b`, note
+  0009).
+- 49937831987, `f4d351b`: one command-line test failed with `vault.in_use`.
+  A race in the tests: a program being started holds a copy of the test's
+  lock until it runs. Reproduced on Linux in 20 of 25 runs; after the fix
+  (`02693b3`, note 0010) in none of 25.
+- 49940157056, `02693b3`: attempt 1 found no Mac machine and ran nothing;
+  attempt 2 passed both jobs. The Mac's database uses `commoncrypto`
+  (`61901.160.44.702.12`); the Linux-made vault opens on the Mac, and the
+  Linux job opened the Mac-made vault (`vault ok`, `documents: 2`). Apple
+  chip half started in about 3 seconds, Intel half in about 8.
+- 49963233097, `0dd24b3`: passed, building with `just mac-app` as the
+  owner will (note 0009).
+- 49972695668, `de79bcf`, the closing code with every review fix: passed
+  both jobs. On the Mac every test passed (core 205 and the ignored one
+  alone; command-line tool 27 + 3 + 5 + 2), the provider is still
+  `commoncrypto` `61901.160.44.702.12`, and `just mac-app` left a signed
+  universal app in `/Users/Shared/Croesus.app`. The Apple chip half showed
+  its page after about 8 seconds and the Intel half after about 20, both
+  within the 90 allowed. The Linux job opened the Mac-made vault (`vault
+  ok`, `documents: 2`). Download `Croesus-de79bcf09873.zip`, SHA-256
+  `46616128289dfeffa65c223debb82c902ecdb8825edab2aaf2502543810805bb`.
+
+**Open findings** (note 0013, "What changes because of it", has each)
+
+- F6 and F7: copies of a typed passphrase and of keys that libraries leave
+  in memory. Task 3.4, before a session stays open.
+- F12: `age` stops the program if the operating system's randomness fails
+  while a document is sealed. Task 3.2.
+- F27: the Mac's `._` files in a backup on an exFAT drive. Check 18.
+- F1 and F35, F3, F9: owner questions 16, 17 and 18.
+- F26: a failure while tidying after a swap is still an error. Stage plan
+  problem 16.
+- F29, and two narrow cases F18 leaves: accepted in note 0010.
+- Checks 19 to 23 in plan section 8, on the Mac.
+
+**How long it took.** From the first stage 1 commit (2026-12-16 17:18 UTC)
+to the end of the build reviews (23:46 UTC), about six and a half hours;
+the security review, its fixes and re-checks, about four and a half more,
+with the Mac runs alongside. About eleven hours in one session, which
+restarted its machine once. Rough, from commit times.
+
+**Next**
+
+- Stage 2, `docs/plans/stage-2-ledger-import.md`: first the stage 2 plan's
+  review findings (two blockers: deferred-debit card settlements counted
+  twice from the second month; the layout-sample tool copying some values
+  unchanged), then task 2.1.
+- Task 0.9 closes stage 0 when the owner reports that their own build
+  opened.
+- If the owner answers "replace" to question 16, a recovery also replaces
+  the data key; that change gets its own plan step and note before stage 3.
+
+**Owner, please** (none of this blocks stage 2)
+
+- Answer questions 16 to 18 in `docs/owner-answers.md` in the conversation
+  (16 has already been asked there).
+- Follow `docs/build-on-my-mac.md` and say whether the window opened.
+- Say whether the chip family and macOS major version may be written into
+  this public repository (D19); until then they stay out.
+
+**Dependencies changed** (note 0011 lists each with its publication date
+and licence)
+
+- Rust, direct, in the core: `thiserror` 2.0.21, `zeroize` 1.9.2, `rand`
+  0.10.4, `unicode-normalization` 0.1.26, `zxcvbn` 3.1.1, `argon2` 0.6.0,
+  `blake2` 0.11.0 (only to turn on its wiping), `libc` 0.2.191,
+  `chacha20poly1305` 0.11.0, `poly1305` 0.9.1 (only to turn on its
+  wiping; added by the security review), `hmac` 0.13.0, `serde` 1.0.228,
+  `serde_json` 1.0.157, `time` 0.3.55, `rusqlite` 0.43.0 (bundled SQLCipher
+  4.20.0, SQLite 3.54.1), `age` 0.13.0; `sha2` 0.11.1 with wiping on. In
+  the command-line tool: `clap` 4.6.10, `rpassword` 7.5.5, `zeroize` and
+  `time`. Tests only, in all three crates: `tempfile` 3.27.0. The generator
+  now depends on the core and `time`. `hkdf` was added as a direct
+  dependency and later removed; it is still in the lock, under `age`.
+- **Used by key-handling code:** `zeroize`, `rand`, `argon2`,
+  `chacha20poly1305`, `hmac`, `sha2`, `rusqlite` (receives the database
+  key), `age` (the document key), `unicode-normalization` and `zxcvbn` (see
+  the passphrase), `rpassword` (reads it), `libc` (turns off memory dumps).
+  `blake2` and `poly1305` are called by no code of ours; their lines only
+  turn on wiping inside `argon2` and `chacha20poly1305`.
+- Nothing was added to network code; there is none yet.
+- `Cargo.lock` went from 409 to 540 packages. One young version is
+  excepted as a security fix: `p521` 0.14.1 (RUSTSEC-2026-0662) until
+  2026-12-24T00:52:03Z; `serde_json` 1.0.157 stays excepted (note 0005).
+- `cargo audit` warns of two unmaintained crates, neither failing the
+  audit: `basic-toml` 0.1.10 (RUSTSEC-2026-0374), new, used only while
+  compiling `age`'s translations; and `chrono` (stage 0).
+- The interface's lock file did not change.
+
+**Report for the owner**
+
+Stage 1 is finished: Croesus now has its locked safe, the encrypted vault,
+though there is still nothing to see in the window until stage 3.
+Everything you keep in the vault is encrypted with a random key that only your passphrase or your
+recovery key can unlock, and guessing a passphrase is made deliberately
+slow. The vault can make signed backups, restore from one while keeping a
+copy of what was there, and replace all its keys; if any of these is cut
+off halfway, the vault opens in either the old state or the new one,
+apart from two rare cases where it first asks you to move a file of your
+own out of the vault folder. A
+small command-line tool drives all of this for testing, and it takes a
+real vault's passphrase only from a hidden prompt. About 270 automated
+tests run on every change, including a search of the disk for planted test
+words that must never appear unencrypted. On GitHub's Mac machines every
+test passes, a vault made on Linux opens on the Mac, and a vault made on
+the Mac opens on Linux. Separate AI reviewers, who wrote none of the code,
+checked the vault against 20 security points and found 36 problems, 9 of
+them serious. The serious ones included backups that could hold blanks if
+the database had a damaged spot, and a key leaving a copy in memory when
+moved; only invented data has ever been used. 33 are fixed, each with a
+test that failed before the fix, and another reviewer re-checked each
+fix, most by undoing it and watching its test fail; one more went away
+with another fix.
+Two stay for now because they sit inside outside libraries, and stage 3
+deals with both. Five checks need a real Mac and are now on the list
+before stage 3 ends. Three questions are yours: whether using your
+recovery key should also replace the vault's inner key (I recommend yes),
+and two small wording fixes to the design. Next I start stage 2, reading
+bank and card files, while stage 0 waits for your own Mac build to open.

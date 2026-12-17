@@ -454,8 +454,11 @@ building local bootstrap jimsh0` and a warning that it cannot determine
 The crypto provider, as `vault_versions.rs` prints it
 (`cargo test -p croesus-core --test vault_versions -- --nocapture`): on
 Linux `openssl`, `cipher_provider_version` `OpenSSL 3.0.13 30 Jan 2024`. On
-the Mac: not yet run; the builder records it here from the Mac workflow's
-`Test` step after the push (note 0012).
+the Mac (GitHub's image `macos-26-arm64` 20261207.0551.1, Mac workflow run
+49940157056, attempt 2, commit `02693b3`, step "Show the database's crypto
+provider"): `commoncrypto`, `cipher_provider_version`
+`61901.160.44.702.12`. The name is the one `vault_versions.rs` expected, so
+nothing was corrected (note 0012).
 
 ## Keys and network
 

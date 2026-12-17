@@ -502,9 +502,9 @@ passphrase and a tampered header both fail; a security review is done.
   Proves it: the old passphrase-derived key no longer opens anything; interrupting at each step leaves a working vault.
 - [x] **1.10 Command-line tool.** `crates/cli/`. `vault create | verify | change-passphrase | recover | test-recovery | rotate | backup | restore`, within design 9.7. Crash output is a code location only and memory dumps are switched off (design 9.3).
   Proves it: end-to-end tests on invented vaults; a real vault never accepts a passphrase from anything but the prompt.
-- [ ] **1.11 Leak, interruption and cross-machine tests.** `crates/core/tests/`, `fixtures/vault-v1/`. Marker search over the data and temporary folders; a vault made on Linux committed as a fixture and opened by the Mac job; the database version pinned by a test.
+- [x] **1.11 Leak, interruption and cross-machine tests.** `crates/core/tests/`, `fixtures/vault-v1/`. Marker search over the data and temporary folders; a vault made on Linux committed as a fixture and opened by the Mac job; the database version pinned by a test.
   Proves it: `just test`; the Mac workflow opens the Linux fixture and its own vault is opened on Linux.
-- [ ] **1.12 Security review and close.** A reviewer who did not write the code checks the vault against design 9.2 and 9.3 and the review focus. Findings are fixed or recorded in `docs/decisions/`. Short report to the owner.
+- [x] **1.12 Security review and close.** A reviewer who did not write the code checks the vault against design 9.2 and 9.3 and the review focus. Findings are fixed or recorded in `docs/decisions/`. Short report to the owner.
 
 ---
 
@@ -670,6 +670,11 @@ From design section 15. Do each before the task shown.
 | 16 | No personal tier at the business aggregators; any new service for individuals | Builder | 4.1 |
 | 17 | GitHub's Mac build allowance for a private repository | Builder | 0.8, if the repository is made private |
 | 18 | Which hidden files the Mac writes into a backup folder it has shown on a drive formatted FAT or exFAT (AppleDouble `._` files). Restore and delete accept `.DS_Store` but refuse any other file the manifest does not list (stage 1 security review, finding F27) | Owner, on the Mac | 3.12 |
+| 19 | On the Mac's disk, which ignores the case of letters and the form of accents in names: a backup destination or restore source that names the vault folder in another spelling is still refused as inside the vault (stage 1 security review, not checked: no reviewer had a Mac) | Builder, Mac workflow | 3.12 |
+| 20 | On a drive formatted exFAT (a disk image is enough) and on a network drive: what flushing a folder (`F_FULLFSYNC`) and making a file private do there, and which code a backup or restore gives when either fails (stage 1 security review, not checked) | Builder, Mac workflow, for exFAT; owner, for a network drive only if they use one | 3.12 |
+| 21 | Whether the Finder writes `.DS_Store` into a backup folder it has shown. Restore and delete accept it; check 18 covers the other hidden files (stage 1 security review, not checked) | Owner, on the Mac | 3.12 |
+| 22 | Whether Terminal's saved window contents, restored after a restart, keep a recovery key that `croesus vault create` printed, and how to clear them; on an invented vault (stage 1 security review, not checked) | Owner, on the Mac | 3.13 |
+| 23 | The hidden passphrase prompt of `croesus` in Terminal: nothing typed is shown, and a pasted passphrase works; on an invented vault (stage 1 security review, not checked: the reviewers had no terminal) | Owner, on the Mac | 3.13 |
 
 ## 9. Where each part of the design is built
 

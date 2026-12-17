@@ -22,6 +22,11 @@
   hands the session back. A further session of the same kind, not a
   builder, re-checked it at `27a394c` (below). The fix holds. All 33 fixes
   now hold, and no finding is reopened.
+- **2026-12-17, task 1.12. The stage is closed.** `just ci` passed at
+  `de79bcf`; plan section 8 gained checks 19 to 23 for what no reviewer
+  could check; the three questions the review leaves for the owner (F1 and
+  F35, F3, F9) are questions 16 to 18 in `docs/owner-answers.md`, each with
+  the fallback the build follows until it is answered.
 - **Who reviewed.** The reviewers were independent AI sessions, none of
   which wrote stage 1 code, each given only the repository and task 1.12.
   Five sessions shared the 20 items and a search for flaws outside the
@@ -336,15 +341,22 @@ F18 is fixed. What it leaves is accepted in note 0010 and listed below.
     note 0010, carried by no task.
   - SQLCipher reads a damaged page as zeros without an error: stage plan
     problem 11. Backups now check their source first.
-  - Not checked by any reviewer, for lack of a Mac or of a real vault:
+  - Not checked by any reviewer, for lack of a Mac or of a terminal. Each
+    is now a check in plan section 8 (added when the stage closed):
     - on APFS, which ignores case and accent form, whether
-      `refuse_inside_vault` sees two spellings of one folder as the same;
+      `refuse_inside_vault` sees two spellings of one folder as the same:
+      check 19, builder, Mac workflow, before 3.12;
     - flushing a folder (`F_FULLFSYNC`) and `chmod` on exFAT or network
-      drives;
-    - whether the Finder writes `.DS_Store` into a backup folder;
-    - whether Terminal's saved window contents keep a printed recovery key;
-    - the hidden prompt on a real vault;
-    - the Mac workflow's result for 1.11b.
-
-    No task carries these yet. They could become rows in plan section 8
-    for the owner, on the Mac, before tasks 3.4 and 3.12.
+      drives: check 20, before 3.12;
+    - whether the Finder writes `.DS_Store` into a backup folder: check 21,
+      owner, before 3.12;
+    - whether Terminal's saved window contents keep a printed recovery key:
+      check 22, owner, before 3.13;
+    - the hidden prompt of `croesus` in a terminal: check 23, owner, before
+      3.13.
+  - The Mac workflow's result for 1.11b, open when this record was written,
+    is known: run 49940157056 (commit `02693b3`), attempt 2, passed both
+    jobs, and the Mac's database uses `commoncrypto` (notes 0011 and 0012).
+    The review's fixes came after that commit. Run 49972695668 on
+    `de79bcf`, which holds every fix, also passed both jobs
+    (`docs/progress.md`).

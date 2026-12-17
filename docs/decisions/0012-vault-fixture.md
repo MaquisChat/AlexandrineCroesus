@@ -86,3 +86,15 @@ sees nothing.
   vault are recorded when the builder starts the run after the push; if the
   Mac reports another provider name, `vault_versions.rs` is corrected and
   this note says so.
+- 2026-12-17, task 1.11b, step 4 on the Mac: the Mac reported the provider
+  `commoncrypto` (version `61901.160.44.702.12`, note 0011), as
+  `vault_versions.rs` expected; nothing was corrected. Run 49940157056
+  (commit `02693b3`), attempt 2, passed both jobs: on the Mac every test
+  passed, `linux_made_vault_v1_opens_here` and
+  `fixture_recovery_key_is_accepted` among them, and the Linux job printed
+  `vault ok` and `documents: 2` for the Mac-made vault. Three earlier tries
+  did not get that far, none for a reason in the vault format: 49935278601
+  (`738e67c`) passed every test and failed the app's start check (note
+  0009, 2026-12-17); 49937831987 (`f4d351b`) failed on a race in the
+  command-line tests (note 0010, 2026-12-17); attempt 1 of 49940157056 found
+  no Mac machine and ran no step.
