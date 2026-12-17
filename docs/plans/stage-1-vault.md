@@ -190,7 +190,7 @@ WrongRecoveryKey "vault.wrong_recovery_key"              RecoveryKeyLength "vaul
 RecoveryKeyGroups { groups: Vec<u8> } "vault.recovery_key_groups"   HeaderDatabaseMismatch "vault.header_database_mismatch"
 DatabaseTooNew "vault.database_too_new"                  UpgradeNeedsBackup "vault.upgrade_needs_backup"
 InUse "vault.in_use"                                     RealVaultInDevBuild "vault.real_vault_in_dev_build"
-RepairUnclear "vault.repair_unclear"                     ReauthRequired "vault.reauth_required"
+RepairUnclear { folder: &'static str } "vault.repair_unclear"   ReauthRequired "vault.reauth_required"   (folder: added by the security review, F29)
 ReauthExpired "vault.reauth_expired"                     SettingOutOfRange { key: &'static str } "settings.out_of_range"
 DocumentTooLarge "document.too_large"                    DocumentNotFound "document.not_found"
 DocumentCorrupt "document.corrupt"                       BackupInvalid { reason: &'static str } "backup.invalid"
@@ -804,14 +804,14 @@ pub(crate) fn remove_tree_marker_last(dir: &Path, marker: &str) -> Result<()>;  
 4. If O exists, rename it to T (`Discard`) or to `dest` (`KeepAs`); flush the parent and, for `KeepAs`, `parent_of(dest)`. This rename is the commit. Point `swap.committed`.
 5. Delete T; remove `R/COMPLETE`; flush R.
 
-The repair table. `repair_siblings` first applies row 1, then returns the result of the first of rows 2 to 5 that matches; when none matches it returns `FinishedCleanup` if row 1 deleted something and `Nothing` otherwise. `repair_in_root` applies rows 6 and 7 in turn and returns row 6's result when it matched, else `Nothing`.
+The repair table. `repair_siblings` first checks, before it changes anything, that each folder it would delete or move holds nothing a swap does not put there (`swap::holds_only_vault_files`: the regular files `vault.json`, `vault.json.prev`, `vault.json.new`, `croesus.db`, `croesus.db-journal`, `manifest.json`, `vault.lock`, `COMPLETE` and `.DS_Store`, and `vault/` with document files, with or without `.partial`, and `.DS_Store`; links and anything not a folder count as something else): T if it exists, N if it exists, O if it exists, and R when it holds `COMPLETE` beside an O. The first that fails is `Err(RepairUnclear { folder })` with `"trash"`, `"rotating"`, `"old"` or `"root"`, and nothing changes (added by the security review, finding F29: a folder of the owner's named `<root>.trash` or `<root>.rotating` was deleted, one named `<root>.old` moved into place, and a copy kept as `<root>.old` gave `vault.repair_unclear` with no hint). It then applies row 1, then returns the result of the first of rows 2 to 5 that matches; when none matches it returns `FinishedCleanup` if row 1 deleted something and `Nothing` otherwise. `repair_in_root` applies rows 6 and 7 in turn and returns row 6's result when it matched, else `Nothing`.
 
 | Row | Found | Meaning | Action | Result |
 |---|---|---|---|---|
 | 1 | T exists | cleanup after a commit did not finish | delete T | see above |
 | 2 | O exists, R holds `COMPLETE` | new folder in place, not committed | `remove_tree_marker_last(R)`; rename O → R; delete N if present | `RolledBack` |
 | 3 | O exists; R is absent or `is_empty_or_absent(R)` | stopped between the two renames, or a roll-back of row 2 stopped after it emptied R | remove R if present; rename O → R; delete N if present | `RolledBack` |
-| 4 | O exists, R holds anything else | not a state this code makes | change nothing | `Err(RepairUnclear)` |
+| 4 | O exists, R holds anything else | not a state this code makes (a copy of the vault kept as `<root>.old`, for one) | change nothing | `Err(RepairUnclear { folder: "old" })` |
 | 5 | N exists | build or marker step interrupted | `remove_tree_marker_last(N)` | `DiscardedUnfinished` |
 | 6 | `R/COMPLETE` exists | committed, marker left behind | remove the marker | `FinishedCleanup` |
 | 7 | `R/vault.json.new` exists | a header write stopped before its rename | remove it | `Nothing` |
@@ -835,13 +835,19 @@ The repair table. `repair_siblings` first applies row 1, then returns the result
 #[cfg(debug_assertions)] #[test] fn interrupted_swap_ends_old_or_new() {
     for (point, expect, repair) in [("swap.marker_written", "old", Repair::DiscardedUnfinished), ("swap.old_renamed", "old", Repair::RolledBack),
                                     ("swap.new_renamed", "old", Repair::RolledBack), ("swap.committed", "new", Repair::FinishedCleanup)] {
-        /* fresh R/g == "old", N/g == "new"; lock = SwapLock::acquire(&paths); fault::arm(point); install(&paths, &lock, Discard) is Err(InjectedFault) */
-        assert_eq!(both(&paths, &lock), repair); assert_eq!(std::fs::read_to_string(paths.root().join("g")).unwrap(), expect);
+        /* fresh R/G == "old", N/G == "new" (G = "croesus.db", a name a vault folder holds; "g" before finding F29); lock = SwapLock::acquire(&paths); fault::arm(point); install(&paths, &lock, Discard) is Err(InjectedFault) */
+        assert_eq!(both(&paths, &lock), repair); assert_eq!(std::fs::read_to_string(paths.root().join(G)).unwrap(), expect);
         for gone in [paths.sibling(".rotating"), paths.sibling(".old"), paths.sibling(".trash"), paths.root().join("COMPLETE")] { assert!(!gone.exists()); }
         assert_eq!(both(&paths, &lock), Repair::Nothing); } }
-#[test] fn repair_finishes_a_roll_back_that_was_cut_short() { /* O/g == "old", N/g == "new", R an empty folder (then: R holding only ".DS_Store"):
-       repair_siblings is RolledBack; R/g == "old"; no O and no N is left */ }
-#[test] fn repair_refuses_an_unclear_state() { /* R/g and O/g both present, no R/COMPLETE: Err(Error::RepairUnclear); both folders unchanged */ }
+#[test] fn repair_finishes_a_roll_back_that_was_cut_short() { /* O/G == "old", N/G == "new", R an empty folder (then: R holding only ".DS_Store"):
+       repair_siblings is RolledBack; R/G == "old"; no O and no N is left */ }
+#[test] fn repair_refuses_an_unclear_state() { /* R/g and O/g both present, no R/COMPLETE: Err(Error::RepairUnclear { folder: "old" }); both folders unchanged */ }
+// Added by the security review (finding F29).
+#[test] fn repair_touches_no_folder_it_did_not_make() { /* R/vault.json present beside, in turn: T holding notes.txt (folder "trash"), N holding
+       notes.txt ("rotating"), O holding notes.txt ("old"), O holding vault.json and croesus.db ("old", row 4), N holding croesus.db and notes.txt
+       ("rotating"): repair_siblings is Err(RepairUnclear { folder }) and both folders are unchanged (T was deleted before). O holding notes.txt
+       with no R: the same with "old", and no R is made. A file, not a folder, named <root>.trash: "trash", the file kept. A T holding vault.json,
+       vault.json.prev, croesus.db, vault.lock, .DS_Store and vault/ with a document file and the same name with .partial: FinishedCleanup, T gone */ }
 #[test] fn repair_removes_a_stale_new_header_only_under_the_vault_lock() { /* R/vault.json.new present: repair_siblings is Nothing and the file is still there;
        repair_in_root is Nothing and the file is gone */ }
 #[test] fn repair_is_refused_while_another_holder_swaps() { let _held = SwapLock::acquire(&paths).unwrap(); assert!(matches!(repair_interrupted(&paths), Err(Error::InUse))); }
@@ -1440,7 +1446,7 @@ DETACH DATABASE rotated;
 `rotate`, in order (R, N as in task 1.6a):
 1. Check the passphrase against the current header: `derive_key_a`, `wrap::unwrap` (`None` → `WrongPassphrase`). This is the re-entry, so no `Reauth` is taken.
 2. `SwapLock` (busy → `InUse`). A failure in step 1 or 2 has changed nothing and hands the session back: `RotateFailed { session: Some(..) }`, so a mistyped passphrase does not lock the vault. From step 3 on a failure returns `session: None`: the vault is locked, and the next unlock repairs what was left and opens the old state or the new one.
-3. Delete N if it exists.
+3. Delete N if it exists. One that holds anything a swap does not put there (`swap::holds_only_vault_files`) is kept: `Err(RepairUnclear { folder: "rotating" })` (added by the security review, finding F29).
 4. Make a new data key, hashing salt, recovery key, recovery salt and document key. The vault id, kind, hashing settings, `created_at` and `passphrase_set_at` stay; `key_generation` goes up by 1.
 5. `create_private_dir(N)` and `N/vault`; `db::export_rekeyed` from the session's connection into `N/croesus.db` under the new database sub-key. Point `rotate.database_exported`.
 6. Open `N/croesus.db` with `db::open` and, in one transaction: `write_identity(id, new generation)`; replace the `document-key` row of `secrets`; for each `documents` row read the old file, `open_document` with the old key, `seal_document` with the new key, write it into `N/vault` under a new random name, update `vault_file` and `cipher_sha256`; `log::record_at(KeysRotated)`. Commit; close. Point `rotate.documents_reencrypted`.
@@ -1488,8 +1494,12 @@ Where the plan was silent (note 0010, task 1.9):
 // Added by task 1.9 (note 0010): each fails when the rule it names is removed (checked).
 #[test] fn a_time_with_no_rfc_3339_form_hands_the_session_back() { /* rotate at year -1: Err(Io { op: "time", .. }), the session comes back at
     key generation 1, vault.json unchanged, no <root>.rotating, the old recovery key still opens the vault */ }
-#[test] fn rotation_keeps_the_rest_and_logs_it() { /* a <root>.rotating holding a file "stray"; a third document whose row is deleted; rotate at
-    t0 + 1 hour: no "stray" in the root, no <root>.rotating, unlock_at is Err(InUse); format, vault id, kind, created_at, passphrase_set_at,
+#[test] fn rotation_deletes_no_staged_folder_it_did_not_make() { /* added by the security review (finding F29): a <root>.rotating holding
+    "notes.txt": rotate is Err(RepairUnclear { folder: "rotating" }) and the file is kept; unlock_at gives the same error until the folder is
+    removed, then opens at key generation 1 */ }
+#[test] fn rotation_keeps_the_rest_and_logs_it() { /* a <root>.rotating holding croesus.db and vault/<32 zeros>.age, as a rotation cut short leaves
+    it (a file "stray" before finding F29); a third document whose row is deleted; rotate at
+    t0 + 1 hour: no vault/<32 zeros>.age in the root, no <root>.rotating, unlock_at is Err(InUse); format, vault id, kind, created_at, passphrase_set_at,
     the hashing settings and the database section of vault.json unchanged; both salts, both wrap ciphertexts and header_check changed;
     key_generation 2; another document key; one secrets row; one log row "vault.keys_rotated" and still one "vault.created";
     user_version is db::MIGRATIONS.len(); vault/ holds two files; document 2 reads back; the next put is DocumentId(4) */ }

@@ -69,9 +69,11 @@ pub enum Error {
     /// A development build was asked to open a real vault.
     #[error("vault.real_vault_in_dev_build")]
     RealVaultInDevBuild,
-    /// An interrupted swap left a state the repair cannot decide on.
-    #[error("vault.repair_unclear")]
-    RepairUnclear,
+    /// An interrupted swap left a state the repair cannot decide on, or a folder the swap
+    /// names that it did not make; `folder` names it: `root`, `old`, `rotating` or `trash` (the
+    /// field was added by the stage 1 security review, finding F29).
+    #[error("vault.repair_unclear folder={folder}")]
+    RepairUnclear { folder: &'static str },
     #[error("vault.reauth_required")]
     ReauthRequired,
     #[error("vault.reauth_expired")]
@@ -131,7 +133,7 @@ impl Error {
             Error::UpgradeNeedsBackup => "vault.upgrade_needs_backup",
             Error::InUse => "vault.in_use",
             Error::RealVaultInDevBuild => "vault.real_vault_in_dev_build",
-            Error::RepairUnclear => "vault.repair_unclear",
+            Error::RepairUnclear { .. } => "vault.repair_unclear",
             Error::ReauthRequired => "vault.reauth_required",
             Error::ReauthExpired => "vault.reauth_expired",
             Error::SettingOutOfRange { .. } => "settings.out_of_range",
@@ -215,7 +217,7 @@ mod tests {
             Error::UpgradeNeedsBackup,
             Error::InUse,
             Error::RealVaultInDevBuild,
-            Error::RepairUnclear,
+            Error::RepairUnclear { folder: "old" },
             Error::ReauthRequired,
             Error::ReauthExpired,
             Error::SettingOutOfRange {

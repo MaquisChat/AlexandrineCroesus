@@ -63,8 +63,6 @@ const PREVIOUS_HEADER_FILE: &str = "vault.json.prev";
 const DOCUMENTS_FOLDER: &str = "vault";
 /// The lock file in a vault's root, which `copy_whole` leaves out.
 const LOCK_FILE: &str = "vault.lock";
-/// The file the Mac's Finder leaves in a folder it has shown (one of `swap::IGNORED`).
-const FINDER_FILE: &str = ".DS_Store";
 /// The manifest format this program writes and reads.
 const MANIFEST_FORMAT: u32 = 1;
 /// The first field of the manifest's canonical bytes.
@@ -661,11 +659,11 @@ fn build_staged(backup: &Path, manifest: &Manifest, paths: &VaultPaths) -> Resul
 /// files the manifest lists (`"extra_file"`); it is removed `manifest.json` last. For any other
 /// kind (added by the stage 1 security review, findings F15 and F28): its header loads
 /// (`header::load`; `"header"`) and names this session's vault (`BackupOtherVault`); it may
-/// hold nothing but the regular files `vault.json`, `vault.json.prev`, `vault.json.new`,
-/// `croesus.db`, `croesus.db-journal`, `manifest.json`, `vault.lock`, `COMPLETE` and
-/// `.DS_Store` and the folder `vault` with regular files named as `DocumentStore::put` names
-/// them, with or without `.partial`, and `.DS_Store` (`"extra_file"`); it is removed with the
-/// header file it loaded from last. Then the folder that holds it is
+/// hold nothing but what a vault folder holds (`swap::holds_only_vault_files`: the regular files
+/// `vault.json`, `vault.json.prev`, `vault.json.new`, `croesus.db`, `croesus.db-journal`,
+/// `manifest.json`, `vault.lock`, `COMPLETE` and `.DS_Store`, and the folder `vault` with
+/// regular files named as `DocumentStore::put` names them, with or without `.partial`, and
+/// `.DS_Store`) (`"extra_file"`); it is removed with the header file it loaded from last. Then the folder that holds it is
 /// flushed, so that a deletion cut short can be run again. No signature is checked: a copy made
 /// before the keys were rotated no longer verifies, and those are what rotation asks the owner
 /// to delete.
@@ -696,55 +694,14 @@ pub fn delete(
     if found.vault_id != session.vault_id() {
         return Err(Error::BackupOtherVault);
     }
-    holds_only_vault_files(backup)?;
+    if !swap::holds_only_vault_files(backup)? {
+        return Err(invalid("extra_file"));
+    }
     let marker = match source {
         header::HeaderSource::Current => HEADER_FILE,
         header::HeaderSource::Previous => PREVIOUS_HEADER_FILE,
     };
     remove_tree_marker_last(backup, marker)
-}
-
-/// The folder `folder` and its `vault/` hold nothing but the files a vault folder, a whole copy
-/// or a backup has (`delete`'s list), each a regular file (`"extra_file"`). Links are not
-/// followed. In `vault/`, a document file may also end `.partial`, as an interrupted
-/// `DocumentStore::put` leaves it until the next unlock sweeps it; and either folder may hold
-/// the file the Mac's Finder leaves in a folder it has shown.
-fn holds_only_vault_files(folder: &Path) -> Result<()> {
-    const ROOT_FILES: [&str; 9] = [
-        HEADER_FILE,
-        PREVIOUS_HEADER_FILE,
-        "vault.json.new",
-        DATABASE_FILE,
-        "croesus.db-journal",
-        MANIFEST_FILE,
-        LOCK_FILE,
-        swap::MARKER,
-        FINDER_FILE,
-    ];
-    let in_documents = |name: &str| {
-        name == FINDER_FILE
-            || is_document_file_name(name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(name))
-    };
-    for entry in fs::read_dir(folder).map_err(io_error("read_dir"))? {
-        let entry = entry.map_err(io_error("read_dir"))?;
-        let kind = entry.file_type().map_err(io_error("file_type"))?;
-        let name = entry.file_name();
-        match name.to_str() {
-            Some(name) if kind.is_file() && ROOT_FILES.contains(&name) => {}
-            Some(DOCUMENTS_FOLDER) if kind.is_dir() => {
-                for inner in fs::read_dir(entry.path()).map_err(io_error("read_dir"))? {
-                    let inner = inner.map_err(io_error("read_dir"))?;
-                    let document = inner.file_type().map_err(io_error("file_type"))?.is_file()
-                        && inner.file_name().to_str().is_some_and(in_documents);
-                    if !document {
-                        return Err(invalid("extra_file"));
-                    }
-                }
-            }
-            _ => return Err(invalid("extra_file")),
-        }
-    }
-    Ok(())
 }
 
 /// Whether a backup is due: none yet, or 24 hours or more since `last`.

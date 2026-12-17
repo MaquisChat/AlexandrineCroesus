@@ -84,7 +84,9 @@ impl fmt::Debug for RotateFailed {
 ///    the session back, so a mistyped passphrase does not lock the vault. From step 3 on a
 ///    failure returns no session: the vault is locked, and the next unlock repairs what was
 ///    left and opens the old state or the new one;
-/// 3. N deleted if it exists (marker last, as the repair deletes it);
+/// 3. N deleted if it exists (marker last, as the repair deletes it); one that holds anything
+///    a swap does not put there (`swap::holds_only_vault_files`) is kept and is
+///    `RepairUnclear { folder: "rotating" }` (security review, finding F29);
 /// 4. a new data key, hashing salt, recovery key, recovery salt and document key. The vault
 ///    id, kind, format, hashing settings, `created_at` and `passphrase_set_at` stay;
 ///    `key_generation` goes up by 1;
@@ -155,6 +157,11 @@ fn rebuild(
     let paths = session.paths().clone();
     let staged = VaultPaths::new(paths.sibling(swap::NEW));
     if swap::exists(staged.root())? {
+        // A folder of that name the swap did not make is not deleted (security review,
+        // finding F29).
+        if !swap::holds_only_vault_files(staged.root())? {
+            return Err(Error::RepairUnclear { folder: "rotating" });
+        }
         remove_tree_marker_last(staged.root(), swap::MARKER)?;
     }
 
@@ -606,6 +613,35 @@ mod tests {
         test_recovery_key(&paths, &rk).unwrap();
     }
 
+    // Added by the stage 1 security review (finding F29): a folder named `<root>.rotating` that
+    // holds a file of the owner's is not deleted by step 3; rotation stops, and so does the
+    // repair at the next unlock, naming the folder, until it is moved away.
+    #[test]
+    fn rotation_deletes_no_staged_folder_it_did_not_make() {
+        let (_tmp, paths, s, _rk) = vault_with_two_documents();
+        let stray = paths.sibling(".rotating");
+        std::fs::create_dir(&stray).unwrap();
+        std::fs::write(stray.join("notes.txt"), b"invented notes").unwrap();
+        let failed = rotate(s, &Passphrase::new(P1), t0()).unwrap_err();
+        assert!(
+            matches!(failed.error, Error::RepairUnclear { folder: "rotating" }),
+            "{:?}",
+            failed.error
+        );
+        drop(failed);
+        assert_eq!(
+            std::fs::read(stray.join("notes.txt")).unwrap(),
+            b"invented notes"
+        );
+        assert!(matches!(
+            unlock_at(&paths, &Passphrase::new(P1), t0()),
+            Err(Error::RepairUnclear { folder: "rotating" })
+        ));
+        std::fs::remove_dir_all(&stray).unwrap();
+        let s = unlock_at(&paths, &Passphrase::new(P1), t0()).unwrap();
+        assert_eq!(s.key_generation(), 1);
+    }
+
     // Not in the plan's list (task 1.9, note 0010): what rotation keeps, what it replaces and
     // logs, the leftover staged folder of step 3, and the new session holding the vault.
     #[test]
@@ -613,9 +649,18 @@ mod tests {
         let (_tmp, paths, s, _rk) = vault_with_two_documents();
         let old_header = json(&std::fs::read(paths.header()).unwrap());
         let old_key = document_key(&s);
+        // What a rotation cut short leaves in N: a database and a document file. (Before the
+        // security review, finding F29, N held a file of any name; such a folder is now kept,
+        // `rotation_deletes_no_staged_folder_it_did_not_make`.)
         let stale = paths.sibling(".rotating");
-        std::fs::create_dir(&stale).unwrap();
-        std::fs::write(stale.join("stray"), b"left by something else").unwrap();
+        let left = format!("{}.age", "0".repeat(32));
+        std::fs::create_dir_all(stale.join("vault")).unwrap();
+        std::fs::write(stale.join("croesus.db"), b"left by an earlier rotation").unwrap();
+        std::fs::write(
+            stale.join("vault").join(&left),
+            b"left by an earlier rotation",
+        )
+        .unwrap();
         // A third document whose row is then deleted: its id is not handed out again, and its
         // file, which no row names, is not carried over.
         assert_eq!(s.documents().put(b"third", t0()).unwrap(), DocumentId(3));
@@ -627,7 +672,7 @@ mod tests {
         // An hour later, so that a time that should stay would show a change.
         let later = t0() + time::SignedDuration::hours(1);
         let Rotated { session: s, .. } = rotate(s, &Passphrase::new(P1), later).unwrap();
-        assert!(!paths.root().join("stray").exists());
+        assert!(!paths.documents().join(&left).exists());
         assert!(!stale.exists());
         assert!(matches!(
             unlock_at(&paths, &Passphrase::new(P1), t0()),

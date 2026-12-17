@@ -327,6 +327,11 @@ impl VaultSession {
   Every sensitive operation in design 9.2 takes a `&Reauth` parameter, so it
   cannot be called without one.
 - A debug build refuses to open a vault whose kind is `Real`.
+- The vault folder holds only the files stage 1 puts there (`swap::holds_only_vault_files`
+  lists them). A later stage that puts another file or folder in it adds the name there in
+  the same commit: otherwise the repair after an interrupted swap refuses the folder
+  (`vault.repair_unclear`) and `backup::delete` refuses a set-aside copy of it
+  (`backup.invalid reason=extra_file`) (stage 1 security review, findings F15, F28, F29).
 - Database changes are numbered files in `crates/core/migrations/`, applied in
   order, each in one transaction, tracked by `PRAGMA user_version`. A file is
   never edited after it is merged. A backup is taken before any is applied to a

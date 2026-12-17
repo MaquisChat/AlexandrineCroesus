@@ -1529,3 +1529,34 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   `swap.rs` (it failed before: unlock through `<root>/sub/..` succeeded)
   and `a_folder_given_as_dot_is_refused` in `vault_cli.rs` (it failed
   before: `verify --dir .` printed `vault ok` and left `..swap.lock`).
+- 2026-12-17, stage 1 security review, finding F29 (minor): the repair
+  acted on any folder with one of the swap's names. A folder of the
+  owner's named `<root>.trash` or `<root>.rotating` was deleted at the next
+  unlock (row 1, row 5, and rotation's step 3), one named `<root>.old`
+  beside an absent root was moved into its place (row 3), and a copy kept
+  as `<root>.old` gave `vault.repair_unclear` with no hint (row 4). Now
+  `repair_siblings` first checks each folder it would delete or move (T, N,
+  O, and R when it holds `COMPLETE` beside an O) with
+  `swap::holds_only_vault_files`, the check `backup::delete` used (moved
+  from `backup.rs`): only a vault folder's own files, `vault/` with
+  document files (also `….partial`) and the Finder's `.DS_Store`; a link
+  or a file in the folder's place fails. The first that fails is
+  `vault.repair_unclear folder=<trash|rotating|old|root>` (`RepairUnclear`
+  gains the field), with nothing changed; row 4 names `old`. Rotation's
+  step 3 does the same for a `<root>.rotating` that appears after the
+  unlock. Not done: the finding's suggested record of the swap's own state
+  beside the root, which would change every swap and the fault matrix for
+  a minor finding. Still so, and accepted: an exact copy of the vault kept
+  under `<root>.trash` or `<root>.rotating` holds only vault files and is
+  deleted; and a swap interrupted while the vault folder held a file of
+  the owner's now stops at the repair, naming the folder, until that file
+  is moved. `docs/plan.md` section 5.4 tells later stages to add any new
+  file in the vault folder to the list. The swap tests `interrupted_swap_ends_old_or_new`
+  and `repair_finishes_a_roll_back_that_was_cut_short` now put
+  `croesus.db` where they put `g`, and `rotation_keeps_the_rest_and_logs_it`
+  leaves a database and a document file in `<root>.rotating` where it left
+  `stray`; their assertions are unchanged. New tests
+  `repair_touches_no_folder_it_did_not_make` in `swap.rs` (it failed
+  before: the owner's `<root>.trash` was deleted, `Ok(FinishedCleanup)`)
+  and `rotation_deletes_no_staged_folder_it_did_not_make` in `rotate.rs`
+  (it failed before: rotation succeeded and deleted the folder).
