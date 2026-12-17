@@ -115,6 +115,59 @@ The loop was tried on Linux, with a stand-in program, in three cases: the
 page loads after two seconds, no page, and the program stops. Each gave the
 expected result.
 
+## 2026-12-17: the owner's result, and building on the owner's Mac
+
+The owner downloaded the app from run 49848237734 (commit c011ad2) and
+reported on 2026-12-16 that it did not open, and, on a second try, that
+System Settings > Privacy & Security showed no "Open Anyway" button. They
+quoted no message. Owner's Mac: answered in the conversation, not recorded
+(public repository); D19 stands. As task 0.8 step 8 says, nothing was done
+to get around macOS's check. The two fallbacks of design section 15
+check 3 were explained in plain words: a build on the owner's own Mac, or a
+paid Apple developer account (about $99 a year) whose signing key would
+stay on the owner's Mac. **On 2026-12-17 the owner chose to build on their
+own Mac.**
+
+What this adds:
+
+- `docs/build-on-my-mac.md`, the owner's steps. The owner builds in a
+  separate standard (not administrator) macOS account, "Croesus Build", so
+  that the build code of about 650 open-source packages never runs in the
+  account where the real vault will live (in the spirit of `AGENTS.md`
+  rule 5). The finished app is left in `/Users/Shared/Croesus.app`, and the
+  owner copies it into Applications from their own account. An app built
+  on the Mac carries no "downloaded" mark, so macOS does not ask for
+  approval. The Mac workflow checks that the copy has no such mark, but
+  only the owner's Mac can confirm that it opens.
+- `scripts/setup-mac.sh` no longer needs an administrator account. When
+  `/usr/local/bin` cannot be written and `sudo` would ask for a password,
+  it installs `just` 1.21.0 (still checked by its SHA-256) into
+  `~/.cargo/bin`. When npm's global folder cannot be written, it installs
+  pnpm 10.28.0 into `~/.cargo/pnpm-10.28.0` and links it from
+  `~/.cargo/bin`. rustup's installer has already put `~/.cargo/bin` on
+  the PATH (rustup's own user guide, installation page, read on
+  2026-12-17). Each tool's version is checked after it is installed. On
+  GitHub's Mac machine nothing changes: `sudo` works there without a
+  password and npm's folder can be written. The standard-account branch
+  has not yet run anywhere; the owner's first build is its first run.
+- `just mac-app`: on a Mac, it runs `scripts/setup-mac.sh`, `just setup`
+  and `just build-app`, then replaces `/Users/Shared/Croesus.app` with the
+  new bundle. The Mac workflow's build step now runs `just mac-app`, so
+  every run builds the app the way the owner does. The bundle check also
+  verifies the signature of the copy in `/Users/Shared` and fails if it
+  carries the `com.apple.quarantine` mark.
+- Facts read for the owner's steps on 2026-12-17: the rustup install
+  command, from rustup's user guide (`doc/user-guide/src/installation/`
+  in rust-lang/rustup); the current Node 22 release, v22.24.0 of
+  2026-12-07 (LTS), from `nodejs.org/dist/index.json`. Its installer is
+  `node-v22.24.0.pkg`, SHA-256 `b6997016…60ae` in that release's
+  `SHASUMS256.txt`. `xcode-select --install` is the command
+  `scripts/setup-mac.sh` already names.
+
+Task 0.8 is ticked because the choice is recorded. Stage 0's last check, an
+empty app opening on the owner's Mac, now waits for the owner's first local
+build; task 0.9 closes the stage when they report it.
+
 ## Why
 
 Only a Mac can say whether the app builds, signs and opens there, and the

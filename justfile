@@ -40,6 +40,21 @@ build: ui-build
 build-app: ui-build
     TAURI_APP_PATH=crates/app ui/node_modules/.bin/tauri build {{ if os() == "macos" { "--target universal-apple-darwin --bundles app" } else { "" } }} -- --locked
 
+# On a Mac: prepare it, build the app and leave it in /Users/Shared/Croesus.app (docs/build-on-my-mac.md).
+mac-app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ "$(uname -s)" = Darwin ] || { echo "mac-app: this target is for a Mac" >&2; exit 1; }
+    bash scripts/setup-mac.sh
+    {{ just_executable() }} setup
+    {{ just_executable() }} build-app
+    app=target/universal-apple-darwin/release/bundle/macos/Croesus.app
+    test -d "$app"
+    out=/Users/Shared/Croesus.app
+    if [ -e "$out" ]; then rm -rf "$out"; fi
+    ditto "$app" "$out"
+    echo "mac-app: Croesus is ready in $out"
+
 # Start the built app on a virtual display; it must stay up ten seconds and load the bundled page (Linux).
 smoke-app:
     #!/usr/bin/env bash

@@ -31,8 +31,8 @@ jobs:
       - name: Keep the Mac-made vault
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: mac-vault, path: "${{ runner.temp }}/mac-vault", if-no-files-found: error, retention-days: 7 }
-      - name: Build the app
-        run: just build-app
+      - name: Build the app the way the owner does (docs/build-on-my-mac.md)
+        run: just mac-app
       - name: Check the bundle
         run: |
           test -d "$APP"
@@ -41,6 +41,10 @@ jobs:
           case "$archs" in *arm64*) ;; *) echo "no Apple-chip code in the app" >&2; exit 1 ;; esac
           case "$archs" in *x86_64*) ;; *) echo "no Intel code in the app" >&2; exit 1 ;; esac
           codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --verify --deep --strict --verbose=2 /Users/Shared/Croesus.app
+          if xattr -r /Users/Shared/Croesus.app | grep -q com.apple.quarantine; then
+            echo "the copy left for the owner is marked as downloaded" >&2; exit 1
+          fi
       - name: Start it once on each kind of chip (the Intel half through Rosetta)
         run: |
           # Waits up to 90 seconds for the page, because Rosetta translates the Intel half on its first start (note 0009, 2026-12-17).

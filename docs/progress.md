@@ -129,3 +129,42 @@ session in all, about six hours. These are rough guesses, not measurements.
 - `cargo audit` warning: `chrono` is unmaintained (RUSTSEC-2026-0543), deep
   in the window toolkit's graph; no fixed version exists. `cargo deny`
   reports it only for crates we name directly, so it does not fail.
+
+## 2026-12-17 — The owner's Mac: building on their own Mac
+
+**Finished**
+
+- Task 0.8. The owner tried the download from Mac run 49848237734 (commit
+  c011ad2): it did not open, and System Settings showed no "Open Anyway"
+  button. Owner's Mac: answered in the conversation, not recorded (public
+  repository). Nothing was done to get around macOS's check. Of the two
+  fallbacks (design section 15, check 3), the owner chose to build on their
+  own Mac (note 0009).
+- `docs/build-on-my-mac.md`: the owner's steps. A one-time setup in a
+  separate standard account, "Croesus Build", so that package build code
+  never runs where the vault will live. Then one command per version,
+  `just mac-app`, which leaves the app in `/Users/Shared/Croesus.app` for
+  the owner to copy into Applications.
+- `scripts/setup-mac.sh` now works without an administrator account, and
+  the Mac workflow builds with `just mac-app` (note 0009).
+
+**Half done**
+
+- Stage 1 task 1.12 (security review) is being finished in parallel; its
+  entry follows when it closes.
+
+**Next**
+
+- Task 0.9 closes stage 0 when the owner reports that their own build
+  opened.
+
+**Owner, please**
+
+- Follow `docs/build-on-my-mac.md` when you have about an hour, and say
+  whether the window opened. Nothing else waits on it until stage 3.
+
+**Dependencies changed**
+
+- None. The owner's machine gets the same versions as GitHub's Mac
+  machine: just 1.21.0, pnpm 10.28.0, Node 22 and the Rust toolchain named
+  in `rust-toolchain.toml`.
