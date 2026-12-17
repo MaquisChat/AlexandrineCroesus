@@ -1187,7 +1187,7 @@ pub fn create(session: &VaultSession, destination: &Path, now: OffsetDateTime) -
 pub fn verify(session: &VaultSession, backup: &Path) -> Result<()>;   // verify_with_key with the session's data key
 pub fn describe_backup(backup: &Path) -> Result<UnverifiedBackup>;    // reads vault.json and manifest.json only; nothing is proven until the backup is unlocked
 pub fn list(destination: &Path) -> Result<Vec<UnverifiedBackup>>;     // every describable folder named Croesus-backup-* (not *.partial), oldest first; a missing destination gives an empty list
-pub fn backup_due(now: OffsetDateTime, last: Option<OffsetDateTime>) -> bool;   // true when last is None or now - last >= 24 hours
+pub fn backup_due(now: OffsetDateTime, last: Option<OffsetDateTime>) -> bool;   // true when last is None, now - last >= 24 hours, or last > now (finding F36)
 pub(crate) fn folder_name(now: OffsetDateTime) -> String;             // "Croesus-backup-" + UTC time as YYYYMMDDTHHMMSSZ
 pub(crate) fn write(conn: &rusqlite::Connection, header: &Header, data_key: &SecretBytes<32>, root: &VaultPaths, destination: &Path,
                     now: OffsetDateTime) -> Result<BackupInfo>;
@@ -1236,7 +1236,7 @@ Where the plan was silent (note 0010, task 1.8a):
 - `write` first checks `now` with `settings::time_text` (nothing is touched before). In step 1 an existing destination is left as it is (only a missing one is created private). In step 5 a row whose file name is not of the form `put` gives, or whose file is missing or not a regular file, is `DocumentCorrupt`, so a row cannot make a backup read or write outside `vault/`. A failure other than an injected fault leaves P for the next `write` to delete, as an interruption does. In step 8 the verification's error is returned even when the folder cannot be deleted.
 - `verify_with_key`: links are not followed (`manifest.json` that is not a regular file is `"manifest"`, `vault.json` `"missing_file"`); the size is compared before a file is read, so a file of another size is not hashed; besides `manifest.json` the folder may hold the folder `vault`; a listed file that cannot be read is `io.failed`; every failure in step 5 is `"database"` and every failure in step 6 `"identity"`.
 - `folder_name` formats the time in UTC; every caller first checks that `now` has an RFC 3339 form. `list` sorts by the manifest's time, then by path, and skips links and names that are not UTF-8.
-- `backup_due` is as written: a `last` in the future (a clock that was wrong) is not due until 24 hours after it. Stage 3 (task 3.12) shows the age of the newest backup.
+- `backup_due` is as written: a `last` in the future (a clock that was wrong) is not due until 24 hours after it. Stage 3 (task 3.12) shows the age of the newest backup. Changed by the security review (finding F36): a `last` in the future is due, or the daily backup stops for as long as the clock was ahead; the backup then taken records the present time.
 - [x] **Step 1: Write the failing test**
 ```rust
 // backup.rs

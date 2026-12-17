@@ -1647,3 +1647,13 @@ of tasks 1.1a to 1.4, the `zeroize` features in the root `Cargo.toml` and in
   still passes: it is whole. New test
   `restore_refuses_a_backup_this_build_cannot_open` (`backup.rs`); it
   failed before (`Ok`, with the present vault backed up and replaced).
+- 2026-12-17, stage 1 security review, finding F36 (minor): `backup_due`
+  was as task 1.8a left it open for stage 3: a `last_backup_at` written
+  while the clock was ahead made no backup due until 24 hours after that
+  future time, so design 9.6's daily backup would stop for as long as the
+  clock had been wrong. A `last` later than `now` is now due; the backup
+  then taken records `now`, so the next is due 24 hours later. This
+  settles what the task 1.8a entry of 2026-12-16 left open, and task 3.12
+  in `docs/plan.md` says the app follows `backup_due`. New test
+  `a_last_backup_dated_in_the_future_is_due` (`backup.rs`); it failed
+  before (`false` one second ahead).

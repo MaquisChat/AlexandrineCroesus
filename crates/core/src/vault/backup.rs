@@ -717,9 +717,14 @@ pub fn delete(
     remove_tree_marker_last(backup, marker)
 }
 
-/// Whether a backup is due: none yet, or 24 hours or more since `last`.
+/// Whether a backup is due: none yet, 24 hours or more since `last`, or `last` later than
+/// `now`. A `last` in the future was written while the clock was ahead; waiting for it would
+/// stop the daily backup for as long as the clock was wrong (security review, finding F36).
+/// The backup then taken records `now`, so the next one is due 24 hours later.
 pub fn backup_due(now: OffsetDateTime, last: Option<OffsetDateTime>) -> bool {
-    last.is_none_or(|last| now - last >= SignedDuration::seconds(BACKUP_INTERVAL_SECONDS))
+    last.is_none_or(|last| {
+        last > now || now - last >= SignedDuration::seconds(BACKUP_INTERVAL_SECONDS)
+    })
 }
 
 /// Writes a backup of the vault at `root`, whose open database is `conn`, header `header` and
@@ -1565,6 +1570,19 @@ mod tests {
             t0() + SignedDuration::seconds(86_400),
             Some(t0())
         ));
+    }
+
+    // Added by the stage 1 security review (finding F36): a last backup written while the clock
+    // was ahead made no backup due until 24 hours after that future time.
+    #[test]
+    fn a_last_backup_dated_in_the_future_is_due() {
+        for ahead in [
+            SignedDuration::seconds(1),
+            SignedDuration::hours(25),
+            SignedDuration::days(365),
+        ] {
+            assert!(backup_due(t0(), Some(t0() + ahead)), "{ahead:?}");
+        }
     }
 
     // Not in the plan's list: pins `list`. Oldest first; a folder still being written, a
