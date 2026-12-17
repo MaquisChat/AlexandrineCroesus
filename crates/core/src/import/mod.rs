@@ -11,6 +11,7 @@ pub mod headings;
 pub mod numbers;
 pub mod ofx;
 pub mod profile;
+pub mod qif;
 pub mod shape;
 
 use crate::error::{Error, Result};

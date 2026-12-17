@@ -165,6 +165,80 @@
   structure and markup failures, a card statement in another currency, and
   lower-case tags; the depth and field-size limits exactly; the header
   details above; numeric references that stay as written.
+- **2026-12-17, task 2.6. The QIF layout handled here comes from general
+  knowledge of the format, not from a source read for this project**
+  (`crates/core/src/import/qif.rs`, which begins with the same sentence).
+  Unconfirmed with it: the header lines `!Type:Bank`, `!Type:CCard` and
+  `!Type:Cash` (the three list types read), `!Option:`, `!Clear:` and
+  `!Account` with its block up to `^`; `^` ending a record; the field codes
+  `D` (date), `T` and `U` (amount), `P` (payee), `M` (memo), and `N`, `L`
+  and the rest kept unread; dates as three numbers divided by `/`, `-`, `.`
+  or `'`, with spaces around them, a two-digit year and day and month in
+  either order; amounts with `,` and `.` as marks and a leading minus.
+- **2026-12-17, task 2.6. Builder choices in the QIF reader** that the stage
+  plan leaves open:
+  - Blank lines, and lines of white space only, are skipped and kept nowhere.
+    A line starting `^` ends a record, whatever follows on it. A field code is
+    the line's first character, whatever it is.
+  - The keys `!Type:`, `!Account`, `!Option:` and `!Clear:` are matched as
+    written, as `sniff_kind` matches them; `!Account` is the whole line. A list
+    type's name is compared without regard to ASCII case or the white space
+    around it, so `!Type: bank ` starts a list.
+  - A file holds one list of records. A second `!Type:` line, an `!Account`
+    after the list has started, any other line starting `!`, a record before
+    the list, and a file with no list (an empty file, or one whose `!Account`
+    block never ends) are `import.qif.type`. Reason: one import goes into one
+    account, and what follows a second header may be another account's
+    records. `!Option:` and `!Clear:` lines are skipped anywhere outside a
+    record.
+  - A record not ended by `^` before a `!` line or the end of the file, a
+    record with no lines, and a record with two `D`, two `T` or two `U` lines
+    are `import.qif.record`. Reason: a lost `^` joins two records, and reading
+    one date and one amount would drop the other purchase without a trace.
+    `P` and `M` are read from their first line; every line stays in the raw
+    record.
+  - A `T` and a `U` "differ" when they read differently, so `T-1.00` and
+    `U-1` agree. The description is `P`, then a space and `M` when `M` is not
+    blank; `M` alone when `P` is absent or blank; otherwise empty. Both texts
+    are kept as written, spaces included.
+  - An amount is trimmed of white space first. One kind of mark written more
+    than once (`1,234,567`) is `amount.malformed`: alone, a mark is read only
+    as the decimal mark, which is written once. A mark with no digit before
+    it, a currency sign, a leading `+` or a space inside the number is
+    `amount.malformed`; a value too large is `amount.overflow`, as in task
+    2.1.
+  - A date's parts are trimmed of white space, and its two dividers may
+    differ (`9/ 2'26`). A year last has two or four digits; day and month one
+    or two.
+  - When both orders fit every date and read every date alike (year-first
+    dates, or a day equal to its month), no order is asked for: there is no
+    guess to make. A stated order that fits every date is used even when the
+    file alone would not need it.
+  - The records are checked before the dates, so a broken file is refused
+    before any question is asked. `import.qif.dates` names the first record
+    after which no order fits the dates read so far, so for `13/02/2026`
+    followed by `02/13/2026` it is the second.
+  - Every failure the reader raises names the profile `qif`; the size and
+    decoding failures come from the shared functions and name none.
+    `import.qif.type` carries no row; `import.qif.record` and
+    `import.qif.dates` carry the record's number and the shape of each of its
+    fields' texts.
+  - The stage plan is corrected: step 2's expected failure (Rust 1.97
+    reports `cannot find function` `qif_amount` and `unresolved import`
+    `AmountReading` in the inline test, and `unresolved import` of
+    `DateOrder`, `QifOutcome` and `read_qif` in the integration tests, rather
+    than "`read_qif` is not defined"); step 3's amount rule gains
+    `amount.overflow` and the repeated mark; step 3's date rule gains the
+    case of dates that read alike in both orders.
+- **2026-12-17, task 2.6. Tests added beside the plan's**, inline in
+  `qif.rs`: every line kept in the raw record, each row field, `U` alone, a
+  `T` and `U` that agree and that conflict, an ambiguous amount, the
+  description rules and line endings; the skipped headers, an empty list,
+  and every `import.qif.type` case above; every `import.qif.record` case and
+  `import.qif.dates` with its record number, shapes and no value in the
+  error; each date form and order, dates that need no order, a stated order,
+  and a broken record refused before the question; more amounts; Windows-1252
+  text and a UTF-16 mark.
 
 ## Why
 
@@ -197,4 +271,7 @@ sees nothing yet; stage 3's mapping screen (task 3.6) shows the proposal.
 Task 2.5 adds `crates/core/src/import/ofx.rs` and its tests in
 `crates/core/tests/readers.rs`, declares the module in `import/mod.rs` and
 makes the byte-order mark's constant in `detect.rs` visible to the crate; no
+dependency changed.
+Task 2.6 adds `crates/core/src/import/qif.rs` and its tests in
+`crates/core/tests/readers.rs` and declares the module in `import/mod.rs`; no
 dependency changed.

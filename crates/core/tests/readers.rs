@@ -9,6 +9,7 @@ use croesus_core::import::csv::{CsvOutcome, read_csv};
 use croesus_core::import::headings::Role;
 use croesus_core::import::ofx::read_ofx;
 use croesus_core::import::profile::built_in;
+use croesus_core::import::qif::{DateOrder, QifOutcome, read_qif};
 use croesus_core::import::{ParsedRow, ReadFile, RowReading};
 use croesus_core::money::Currency;
 
@@ -265,4 +266,56 @@ fn broken_files_fail_or_degrade_as_stated() {
     ] {
         assert_eq!(dated(&ofx(file, Currency::Eur).unwrap()), dated(&good));
     }
+}
+
+#[test]
+fn bank_file_finds_its_own_date_order() {
+    let QifOutcome::Read(r) = read_qif(&fixture("bank/us-qif-1.qif"), None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.profile_id, "qif");
+    assert!(!r.stable_ids);
+    assert_eq!(parsed(&r).len(), expected_rows("us-qif-1.qif"));
+    assert!(parsed(&r).iter().any(|p| p.posted_date == ymd(2026, 9, 24)));
+}
+
+#[test]
+fn ambiguous_dates_import_nothing_until_the_order_is_given() {
+    let bytes = fixture("bank/broken/qif-ambiguous-dates.qif");
+    assert!(matches!(
+        read_qif(&bytes, None).unwrap(),
+        QifOutcome::NeedsDateOrder
+    ));
+    let first = |order| match read_qif(&bytes, Some(order)).unwrap() {
+        QifOutcome::Read(r) => parsed(&r)[0].posted_date,
+        _ => panic!(),
+    };
+    assert_eq!(first(DateOrder::DayFirst), ymd(2026, 4, 3));
+    assert_eq!(first(DateOrder::MonthFirst), ymd(2026, 3, 4));
+}
+
+#[test]
+fn mixed_dates_and_other_types_fail() {
+    assert_eq!(
+        read_qif(&fixture("bank/broken/qif-mixed-dates.qif"), None)
+            .err()
+            .unwrap()
+            .code(),
+        "import.qif.dates"
+    );
+    assert_eq!(
+        read_qif(&fixture("bank/broken/qif-investment.qif"), None)
+            .err()
+            .unwrap()
+            .code(),
+        "import.qif.type"
+    );
+    // A stated order that does not fit is refused, not bent.
+    assert_eq!(
+        read_qif(&fixture("bank/us-qif-1.qif"), Some(DateOrder::DayFirst))
+            .err()
+            .unwrap()
+            .code(),
+        "import.qif.dates"
+    );
 }

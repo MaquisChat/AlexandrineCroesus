@@ -696,7 +696,7 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
 - Consumes: `ReadFile`, `RawRecord`, `ParsedRow`, `RowReading`, `ImportFailure`, `decode`, `MAX_FILE_BYTES` (2.4); `AmountReading`, `time::ymd` (2.1).
 - Produces: `pub enum DateOrder { DayFirst, MonthFirst }`, `pub enum QifOutcome { Read(ReadFile), NeedsDateOrder }`, `pub fn read_qif(bytes: &[u8], order: Option<DateOrder>) -> Result<QifOutcome>;` with `profile_id == "qif"`, `stable_ids == false`, every `source_id` `None`. `ImportFailed` codes and stages: as listed in 2.4 (`qif.type`, `qif.records`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 ```rust
 // qif.rs (private helper under test: fn qif_amount(text: &str) -> AmountReading)
 #[test] fn amounts_are_read_only_when_one_reading_is_possible() {
@@ -720,14 +720,14 @@ fn dated(r: &ReadFile) -> Vec<(time::Date, i64)> { parsed(r).iter().map(|p| (p.p
     assert_eq!(read_qif(&fixture("bank/us-qif-1.qif"), Some(DateOrder::DayFirst)).err().unwrap().code(), "import.qif.dates");   // a stated order that does not fit is refused, not bent
 }
 ```
-- [ ] **Step 2: Run and see them fail.** `cargo test --locked -p croesus-core --lib -- import::qif && cargo test --locked -p croesus-core --test readers` does not compile: `read_qif` is not defined.
-- [ ] **Step 3: Implement `read_qif` in `import/qif.rs`,** starting the file with the same two comment lines as `ofx.rs` (with "QIF" for "OFX and QFX"), and add that sentence to the decision note.
+- [x] **Step 2: Run and see them fail.** With `pub mod qif;` declared and the file holding only the test, `cargo test --locked -p croesus-core --lib -- import::qif && cargo test --locked -p croesus-core --test readers` does not compile: `cannot find function` `qif_amount` and `unresolved import` `AmountReading` in the inline test; run on its own, the integration test reports `unresolved import` of `DateOrder`, `QifOutcome` and `read_qif` (Rust 1.97; corrected 2026-12-17, note 0015).
+- [x] **Step 3: Implement `read_qif` in `import/qif.rs`,** starting the file with the same two comment lines as `ofx.rs` (with "QIF" for "OFX and QFX"), and add that sentence to the decision note.
   1. `check_size`, then decode with `decode(bytes, None)`. Lines are trimmed of line endings only. `!Type:Bank`, `!Type:CCard` and `!Type:Cash` start a list of records; `!Option:` and `!Clear:` lines are skipped; after `!Account`, lines up to the next `^` are skipped; any other `!Type:` is `import.qif.type`.
   2. A record is the lines up to `^`; its first character is the field code, the rest the text. Every line goes into the raw record as (code, text). `D` is the date, `T` the amount (`U` is used when there is no `T`; a `T` and `U` that differ make the row `NeedsReview("qif.amount_conflict")`), `P` then a space and `M` the description. `N`, `L` and every other code are kept in the raw record only. A record with no `D`, or with neither `T` nor `U`, is `import.qif.record`.
-  3. Amount: optional leading `-`; digits with at most `,` and `.` as marks. No mark: whole units. One kind of mark, once, followed by 1 or 2 digits: the decimal mark. Both kinds, the later one once and followed by exactly 2 digits, the earlier one only between 3-digit groups: the later is the decimal mark. One kind of mark followed by exactly 3 digits: `amount.ambiguous`. Anything else: `amount.malformed`.
-  4. Date: three numbers divided by `/`, `-`, `.` or `'`, spaces allowed around them; a two-digit year means 2000 plus it; a first part of four digits is year, month, day. Order for the others: try `DayFirst` and `MonthFirst` over every record. Only one fits every date: use it. Both fit: return `NeedsDateOrder` unless `order` is given. Neither fits, or the given `order` does not fit every date: `import.qif.dates`.
-- [ ] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::qif && cargo test --locked -p croesus-core --test readers`
-- [ ] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add best-effort QIF reader"`
+  3. Amount: optional leading `-`; digits with at most `,` and `.` as marks. No mark: whole units. One kind of mark, once, followed by 1 or 2 digits: the decimal mark. Both kinds, the later one once and followed by exactly 2 digits, the earlier one only between 3-digit groups: the later is the decimal mark. One kind of mark followed by exactly 3 digits: `amount.ambiguous`. Anything else: `amount.malformed`. (2026-12-17, note 0015: a value too large for the ledger is `amount.overflow`, as in task 2.1; one kind of mark written more than once, as in `1,234,567`, is `amount.malformed`.)
+  4. Date: three numbers divided by `/`, `-`, `.` or `'`, spaces allowed around them; a two-digit year means 2000 plus it; a first part of four digits is year, month, day. Order for the others: try `DayFirst` and `MonthFirst` over every record. Only one fits every date: use it. Both fit: return `NeedsDateOrder` unless `order` is given. Neither fits, or the given `order` does not fit every date: `import.qif.dates`. (2026-12-17, note 0015: when both fit and read every date alike, as year-first dates or a day equal to its month do, no order is needed and none is asked for.)
+- [x] **Step 4: Run and see them pass.** `cargo test --locked -p croesus-core --lib -- import::qif && cargo test --locked -p croesus-core --test readers`
+- [x] **Step 5: Commit.** `git add crates/core docs/decisions docs/plan.md docs/plans/stage-2-ledger-import.md && git commit -m "Add best-effort QIF reader"`
 
 ### Task 2.7: Normalising and fingerprints
 **Files:**
